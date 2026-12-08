@@ -12,6 +12,7 @@ use std::str::FromStr;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
+mod dao;
 mod descriptor;
 mod discovery;
 mod indexer;
@@ -19,6 +20,10 @@ mod light;
 mod signing;
 mod transfer;
 
+pub use dao::{
+    DaoDepositError, DaoDepositRequest, PreparedDaoDeposit, SignedDaoDeposit, prepare_dao_deposit,
+    sign_prepared_dao_deposit,
+};
 pub use descriptor::{AccountDescriptor, DescriptorError, DescriptorNetwork, RecoveryRequirement};
 pub use discovery::{
     AddressActivity, AddressActivitySource, BranchScan, DiscoveryError, DiscoveryOptions,
