@@ -16,3 +16,6 @@ neuron-legacy.workspace = true
 rpassword = "7.5"
 serde_json.workspace = true
 zeroize = "1.8"
+
+[dev-dependencies]
+ckb-jsonrpc-types = "1.2"

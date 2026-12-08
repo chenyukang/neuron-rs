@@ -1,23 +1,25 @@
 use ckb_sdk::types::NetworkType;
+use ckb_types::H256;
 use ckb_types::core::EpochNumberWithFraction;
 use ckb_types::packed::{Byte32, OutPoint};
 use ckb_types::prelude::*;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use neuron_core::{
-    AccountDescriptor, AddressActivitySource, Branch, DaoClaimRequest, DaoDepositRequest,
-    DaoPrepareRequest, DescriptorError, DescriptorNetwork, DiscoveryOptions, DiscoveryReport,
-    IndexerAddressSource, LightClientAddressSource, MessageSignatureFormat, NeuronAccount,
-    PostQuantumKey, SendAllRequest, TransferRequest, discover_account, prepare_dao_claim,
-    prepare_dao_deposit, prepare_dao_withdrawal, prepare_post_quantum_transfer, prepare_send_all,
-    prepare_transfer, sign_neuron_message, sign_prepared_dao_claim, sign_prepared_dao_deposit,
-    sign_prepared_dao_withdrawal, sign_prepared_post_quantum_transfer, sign_prepared_transfer,
-    verify_neuron_message,
+    AccountDescriptor, AddressActivitySource, AddressInventory, Branch, DaoClaimRequest,
+    DaoDepositRequest, DaoPrepareRequest, DescriptorError, DescriptorNetwork, DiscoveryOptions,
+    DiscoveryReport, IndexerAddressSource, LightClientAddressSource, MessageSignatureFormat,
+    NeuronAccount, PostQuantumKey, SendAllRequest, TokenBalance, TransferRequest, discover_account,
+    prepare_dao_claim, prepare_dao_deposit, prepare_dao_withdrawal, prepare_post_quantum_transfer,
+    prepare_send_all, prepare_transfer, sign_neuron_message, sign_prepared_dao_claim,
+    sign_prepared_dao_deposit, sign_prepared_dao_withdrawal, sign_prepared_post_quantum_transfer,
+    sign_prepared_transfer, transaction_status, verify_neuron_message,
 };
 use neuron_vault::{
     create, create_post_quantum_key, generate_phrase, unlock, unlock_post_quantum_key,
 };
 use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 use zeroize::Zeroizing;
 
 #[derive(Parser)]
@@ -39,6 +41,15 @@ enum Command {
         signature: String,
         #[arg(long)]
         message_file: Option<PathBuf>,
+    },
+    /// Check whether a transaction is pending, committed, rejected, or unknown.
+    TransactionStatus {
+        #[arg(long)]
+        node_url: String,
+        #[arg(long, value_enum)]
+        network: Network,
+        #[arg(long)]
+        tx_hash: String,
     },
     /// Manage an encrypted recovery phrase vault.
     Wallet {
@@ -98,6 +109,18 @@ enum Command {
         index: u32,
         #[arg(long, default_value_t = 10_000)]
         max_cells: u32,
+    },
+    /// Scan both HD branches and list balances across discovered addresses.
+    DescriptorAccountInventory {
+        path: PathBuf,
+        #[arg(long)]
+        node_url: String,
+        #[arg(long, default_value_t = 20)]
+        gap_limit: u32,
+        #[arg(long, default_value_t = 1_000)]
+        max_addresses_per_branch: u32,
+        #[arg(long, default_value_t = 1_000)]
+        max_cells_per_address: u32,
     },
     /// Work with a locally running CKB light client.
     Light {
@@ -420,6 +443,20 @@ fn run() -> Result<(), String> {
                 .map_err(|error| error.to_string())?
             );
         }
+        Command::TransactionStatus {
+            node_url,
+            network,
+            tx_hash,
+        } => {
+            let hash = H256::from_str(tx_hash.trim_start_matches("0x"))
+                .map_err(|_| "Invalid transaction hash".to_string())?;
+            let report = transaction_status(&node_url, network.into(), hash)
+                .map_err(|error| error.to_string())?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&report).map_err(|error| error.to_string())?
+            );
+        }
         Command::Wallet { command } => run_wallet(command)?,
         Command::DescriptorAddress {
             path,
@@ -539,6 +576,91 @@ fn run() -> Result<(), String> {
                 serde_json::to_string_pretty(&serde_json::json!({
                     "address": address,
                     "inventory": inventory,
+                }))
+                .map_err(|error| error.to_string())?
+            );
+        }
+        Command::DescriptorAccountInventory {
+            path,
+            node_url,
+            gap_limit,
+            max_addresses_per_branch,
+            max_cells_per_address,
+        } => {
+            if max_cells_per_address == 0 {
+                return Err("Cell cap per address must be greater than zero".into());
+            }
+            let descriptor = load_descriptor(&path)?;
+            let network = descriptor.network().into();
+            let source = IndexerAddressSource::connect(&node_url, network, 10)
+                .map_err(|error| error.to_string())?;
+            let mut rows = Vec::new();
+            let mut inventories = Vec::new();
+            let scanned_addresses: u32;
+            if let Some(account) = descriptor
+                .neuron_account()
+                .map_err(|error| error.to_string())?
+            {
+                let report = discover_account(
+                    &account,
+                    &source,
+                    network,
+                    DiscoveryOptions {
+                        gap_limit,
+                        max_addresses_per_branch,
+                    },
+                )
+                .map_err(|error| error.to_string())?;
+                if !report.complete() {
+                    return Err("Account discovery reached the address cap before the unused gap; increase --max-addresses-per-branch".into());
+                }
+                scanned_addresses = report
+                    .receiving
+                    .scanned_addresses
+                    .checked_add(report.change.scanned_addresses)
+                    .ok_or("Address count overflow")?;
+                for used in report.receiving.used.iter().chain(&report.change.used) {
+                    let inventory = source
+                        .address_inventory(&used.address, max_cells_per_address)
+                        .map_err(|error| error.to_string())?;
+                    rows.push(serde_json::json!({
+                        "branch": match used.branch { Branch::Receiving => "receiving", Branch::Change => "change" },
+                        "index": used.index,
+                        "address": used.address,
+                        "inventory": &inventory,
+                    }));
+                    inventories.push(inventory);
+                }
+            } else {
+                let address = descriptor
+                    .post_quantum_address()
+                    .map_err(|error| error.to_string())?;
+                let inventory = source
+                    .address_inventory(&address, max_cells_per_address)
+                    .map_err(|error| error.to_string())?;
+                rows.push(serde_json::json!({"address": address, "inventory": &inventory}));
+                inventories.push(inventory);
+                scanned_addresses = 1;
+            }
+            let (total_shannons, tokens) = aggregate_inventories(&inventories)?;
+            let tip_min = inventories
+                .iter()
+                .map(|item| item.balance.indexer_tip)
+                .min();
+            let tip_max = inventories
+                .iter()
+                .map(|item| item.balance.indexer_tip)
+                .max();
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "scanned_addresses": scanned_addresses,
+                    "live_capacity_shannons": total_shannons,
+                    "tokens": tokens,
+                    "addresses": rows,
+                    "indexer_tip_min": tip_min,
+                    "indexer_tip_max": tip_max,
+                    "atomic_snapshot": false,
                 }))
                 .map_err(|error| error.to_string())?
             );
@@ -1509,6 +1631,44 @@ fn read_message(path: Option<&Path>) -> Result<String, String> {
     Ok(message)
 }
 
+fn aggregate_inventories(
+    inventories: &[AddressInventory],
+) -> Result<(u64, Vec<TokenBalance>), String> {
+    let mut total_shannons = 0u64;
+    let mut tokens: Vec<TokenBalance> = Vec::new();
+    for inventory in inventories {
+        total_shannons = total_shannons
+            .checked_add(inventory.balance.total_shannons)
+            .ok_or("Account capacity overflow")?;
+        for token in &inventory.tokens {
+            if let Some(existing) = tokens
+                .iter_mut()
+                .find(|item| item.type_script == token.type_script)
+            {
+                let total = existing
+                    .amount
+                    .parse::<u128>()
+                    .map_err(|error| error.to_string())?
+                    .checked_add(
+                        token
+                            .amount
+                            .parse::<u128>()
+                            .map_err(|error| error.to_string())?,
+                    )
+                    .ok_or("Account token amount overflow")?;
+                existing.amount = total.to_string();
+                existing.live_cells = existing
+                    .live_cells
+                    .checked_add(token.live_cells)
+                    .ok_or("Account token cell count overflow")?;
+            } else {
+                tokens.push(token.clone());
+            }
+        }
+    }
+    Ok((total_shannons, tokens))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1539,6 +1699,46 @@ mod tests {
                 "--amount-shannons",
                 "7000000000"
             ]))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn account_inventory_sums_exact_token_types_without_json_precision_loss() {
+        let script: ckb_jsonrpc_types::Script = serde_json::from_value(serde_json::json!({
+            "code_hash": "0x5e7a36a77e68eecc013dfa2fe6a23f3b6c344b04005808694ae6dd45eea4cfd5",
+            "hash_type": "type",
+            "args": format!("0x{}", "11".repeat(32)),
+        }))
+        .unwrap();
+        let make_inventory = |capacity, amount: &str| AddressInventory {
+            balance: neuron_core::AddressBalance {
+                total_shannons: capacity,
+                ..Default::default()
+            },
+            tokens: vec![TokenBalance {
+                kind: neuron_core::TokenKind::Sudt,
+                type_script: script.clone(),
+                amount: amount.into(),
+                live_cells: 1,
+            }],
+            unrecognized_typed_cells: 0,
+            cells: vec![],
+        };
+        let inventories = [
+            make_inventory(100, "18446744073709551616"),
+            make_inventory(200, "5"),
+        ];
+        let (capacity, tokens) = aggregate_inventories(&inventories).unwrap();
+        assert_eq!(capacity, 300);
+        assert_eq!(tokens.len(), 1);
+        assert_eq!(tokens[0].amount, "18446744073709551621");
+        assert_eq!(tokens[0].live_cells, 2);
+        assert!(
+            aggregate_inventories(&[
+                make_inventory(100, &u128::MAX.to_string()),
+                make_inventory(200, "1")
+            ])
             .is_err()
         );
     }

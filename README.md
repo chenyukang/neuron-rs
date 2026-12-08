@@ -27,9 +27,11 @@ cargo run -p neuron-cli -- descriptor-scan /path/to/public-account.json --node-u
 cargo run -p neuron-cli -- descriptor-history /path/to/public-account.json --node-url http://127.0.0.1:8114 --index 0
 cargo run -p neuron-cli -- descriptor-dao /path/to/public-account.json --node-url http://127.0.0.1:8114 --index 0
 cargo run -p neuron-cli -- descriptor-inventory /path/to/public-account.json --node-url http://127.0.0.1:8114 --index 0
+cargo run -p neuron-cli -- descriptor-account-inventory /path/to/public-account.json --node-url http://127.0.0.1:8114
 cargo run -p neuron-cli -- wallet receive /path/to/new-wallet.json --network testnet
 cargo run -p neuron-cli -- wallet message-sign /path/to/new-wallet.json --network testnet --message-file /path/to/message.txt
 cargo run -p neuron-cli -- message-verify --address ckt1... --signature 0x... --message-file /path/to/message.txt
+cargo run -p neuron-cli -- transaction-status --node-url http://127.0.0.1:8114 --network testnet --tx-hash 0x...
 cargo run -p neuron-cli -- wallet balance /path/to/new-wallet.json --node-url https://testnet.ckb.dev --network testnet
 cargo run -p neuron-cli -- wallet plan /path/to/new-wallet.json --node-url http://127.0.0.1:8114 --network testnet --receiver ckt1... --amount-shannons 10000000000
 cargo run -p neuron-cli -- wallet plan /path/to/new-wallet.json --node-url http://127.0.0.1:8114 --network testnet --receiver ckt1... --all
@@ -62,7 +64,11 @@ All wallet commands and `discover` are unreviewed development previews. **Use on
 
 `wallet balance` classifies live capacity at one derived address into plain, DAO, typed, and untyped data cells. It also groups recognized sUDT and xUDT balances by the exact type script. Token amounts are decimal strings because they can exceed JavaScript's integer range; unknown typed cells are counted separately, and malformed recognized token cells fail the scan. `descriptor-inventory` provides the same inventory without unlocking a vault, including for a post-quantum descriptor. It also lists each cell's outpoint, block number, capacity, category, type script, data length, and recognized token amount. Raw cell data is not printed. Script recognition uses the deployments in [Simple UDT RFC 25](https://github.com/nervosnetwork/rfcs/blob/master/rfcs/0025-simple-udt/0025-simple-udt.md) and [Extensible UDT RFC 52](https://github.com/nervosnetwork/rfcs/blob/master/rfcs/0052-extensible-udt/0052-extensible-udt.md). Neither command reads token metadata or guarantees that a typed cell is spendable. A single complete indexer page is accepted if the block recorded before the query remains canonical. A multi-page scan retries an advancing indexer tip for up to three attempts, then fails rather than returning a mixed snapshot. It also fails if the configured cell limit is reached. The full-node adapter and an empty-address balance query passed a read-only public testnet probe; a funded-address test is still pending.
 
+`descriptor-account-inventory` discovers both Neuron HD branches, then sums the live capacity and recognized token balances across used addresses. It refuses an incomplete gap scan. The report includes each address's inventory and the minimum and maximum indexer tips seen. These sequential queries are **not an atomic chain snapshot**; a new block can arrive between addresses. It supports a single-address post-quantum descriptor as well.
+
 `descriptor-history` lists committed transactions matching one exact lock address, newest first, with the input and output indexes involving that lock. It does not include mempool transactions or calculate transferred amounts. The result reports whether the configured entry cap truncated the history. The query is bounded to the indexer's starting block height and checks that block's hash after scanning; normal new blocks can arrive without invalidating the result.
+
+`transaction-status` checks one hash on a synced full node and reports pending, proposed, committed, rejected, or unknown. It preserves the node's rejection reason and checks the canonical block hash for a committed result. Unknown only means the selected node cannot currently find the transaction; it is not proof that a submission never reached the network.
 
 `descriptor-dao` lists live DAO deposit cells and phase-one withdrawal cells at one address. It reads phase-one cells' original deposit block number from the 8-byte cell data. Reported capacity is nominal cell capacity; `wallet dao-claim-plan` calculates compensation and unlock epoch for a selected position.
 

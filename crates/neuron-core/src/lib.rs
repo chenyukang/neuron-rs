@@ -21,6 +21,7 @@ mod message;
 mod post_quantum;
 mod post_quantum_tx;
 mod signing;
+mod status;
 mod transfer;
 
 pub use dao::{
@@ -52,6 +53,7 @@ pub use post_quantum_tx::{
     sign_prepared_post_quantum_transfer, sign_transaction as sign_post_quantum_transaction,
 };
 pub use signing::{SignError, SignedTransfer, sign_prepared_transfer};
+pub use status::{TransactionStatusError, TransactionStatusReport, transaction_status};
 pub use transfer::{
     PreparedTransfer, SendAllRequest, TransferError, TransferRequest,
     prepare_post_quantum_transfer, prepare_send_all, prepare_transfer,
