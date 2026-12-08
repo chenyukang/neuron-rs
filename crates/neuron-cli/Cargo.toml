@@ -6,5 +6,10 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+clap = { version = "4.6", features = ["derive"] }
+ckb-sdk = "5"
+neuron-core = { path = "../neuron-core" }
 neuron-legacy.workspace = true
+rpassword = "7.5"
 serde_json.workspace = true
+zeroize = "1.8"

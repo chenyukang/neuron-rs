@@ -31,3 +31,11 @@ Source baseline: `nervosnetwork/neuron` commit `f246c39daef8da80363b479d13d34b42
 - Desktop: settings, localization, themes, updates, diagnostics, signed installers.
 
 Each item needs a fixture or end-to-end acceptance test before it is marked complete.
+
+## Current implementation
+
+- Neuron account-0 receiving and change address derivation matches Lumos 0.23.0 reference vectors.
+- A full-node indexer adapter verifies the genesis hash, node sync state, and indexer lag before performing exact lock-script searches.
+- Discovery scans both branches with a configurable unused-address gap and reports when its safety cap prevents completion.
+- The CLI offers an opt-in development scan using a masked mnemonic prompt. Use disposable test mnemonics only.
+- The GPUI shell compiles on macOS. Windows and Linux builds, live-chain recovery, secure key storage, signing, light-client discovery, and asset classification remain unverified or unimplemented.
