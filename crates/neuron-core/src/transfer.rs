@@ -217,10 +217,38 @@ pub(crate) fn build_balanced_transfer(
     header_deps: &dyn HeaderDepResolver,
     tx_deps: &dyn TransactionDependencyProvider,
 ) -> Result<TransactionView, ckb_sdk::tx_builder::TxBuilderError> {
+    build_balanced_transfer_with_placeholder(
+        sender_lock,
+        output,
+        PlaceholderFee {
+            rate: fee_rate,
+            lock_bytes: 65,
+        },
+        collector,
+        cell_deps,
+        header_deps,
+        tx_deps,
+    )
+}
+
+struct PlaceholderFee {
+    rate: u64,
+    lock_bytes: usize,
+}
+
+fn build_balanced_transfer_with_placeholder(
+    sender_lock: Script,
+    output: CellOutput,
+    fee: PlaceholderFee,
+    collector: &mut dyn CellCollector,
+    cell_deps: &dyn CellDepResolver,
+    header_deps: &dyn HeaderDepResolver,
+    tx_deps: &dyn TransactionDependencyProvider,
+) -> Result<TransactionView, ckb_sdk::tx_builder::TxBuilderError> {
     let placeholder = WitnessArgs::new_builder()
-        .lock(Some(Bytes::from(vec![0u8; 65])).pack())
+        .lock(Some(Bytes::from(vec![0u8; fee.lock_bytes])).pack())
         .build();
-    let balancer = CapacityBalancer::new_simple(sender_lock, placeholder, fee_rate);
+    let balancer = CapacityBalancer::new_simple(sender_lock, placeholder, fee.rate);
     let builder = CapacityTransferBuilder::new(vec![(output, Bytes::default())]);
     builder.build_balanced(
         collector,
@@ -289,6 +317,50 @@ mod tests {
             prepare_transfer(&request),
             Err(TransferError::UnsupportedLock)
         ));
+    }
+
+    #[test]
+    fn post_quantum_fee_reserves_the_full_witness_size() {
+        let descriptor = crate::AccountDescriptor::sphincs_plus_single(
+            crate::DescriptorNetwork::Testnet,
+            49,
+            &[7u8; 32],
+        )
+        .unwrap();
+        let sender =
+            Script::from(&Address::from_str(&descriptor.post_quantum_address().unwrap()).unwrap());
+        let receiver = Script::from(&Address::from_str(request().receiver).unwrap());
+        let mut context = Context::default();
+        context.add_simple_live_cell(random_out_point(), sender.clone(), Some(200 * 100_000_000));
+        let dep = CellDep::new_builder()
+            .out_point(random_out_point())
+            .dep_type(DepType::Code)
+            .build();
+        context.add_cell_dep(dep.clone(), CellOutput::default(), Bytes::default(), None);
+        context.add_cell_dep_map(ScriptId::from(&sender), dep);
+        let output = CellOutput::new_builder()
+            .capacity(100 * 100_000_000u64)
+            .lock(receiver)
+            .build();
+        let tx = build_balanced_transfer_with_placeholder(
+            sender,
+            output,
+            PlaceholderFee {
+                rate: 1_000,
+                lock_bytes: 5 + crate::PQ_PUBLIC_KEY_BYTES + crate::PQ_SIGNATURE_BYTES,
+            },
+            &mut context.to_live_cells_context(),
+            &context,
+            &context,
+            &context,
+        )
+        .unwrap();
+        let witness = WitnessArgs::from_slice(&tx.witnesses().get(0).unwrap().raw_data()).unwrap();
+        assert_eq!(
+            witness.lock().to_opt().unwrap().raw_data().len(),
+            5 + crate::PQ_PUBLIC_KEY_BYTES + crate::PQ_SIGNATURE_BYTES
+        );
+        context.verify_tx_fee(&tx, 1_000).unwrap();
     }
 
     #[test]

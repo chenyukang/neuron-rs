@@ -207,5 +207,18 @@ mod tests {
         assert_eq!(&lock_bytes[5..37], &key.public_bytes());
         let signature: &[u8; SIGNATURE_BYTES] = lock_bytes[37..].try_into().unwrap();
         assert!(key.verify_message(&digest, signature));
+        assert_eq!(
+            crate::post_quantum_tx::message_all(&signed, &inputs, &lock).unwrap(),
+            digest
+        );
+        assert!(matches!(
+            crate::post_quantum_tx::sign_transaction(&signed, &inputs, &lock, &key),
+            Err(crate::PostQuantumTransactionError::ExistingLock)
+        ));
+        let other_key = PostQuantumKey::generate().unwrap();
+        assert!(matches!(
+            crate::post_quantum_tx::sign_transaction(&tx, &inputs, &lock, &other_key),
+            Err(crate::PostQuantumTransactionError::WrongKey)
+        ));
     }
 }
