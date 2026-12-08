@@ -3,12 +3,14 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use neuron_core::{
     AccountDescriptor, AddressActivitySource, Branch, DaoDepositRequest, DescriptorError,
     DescriptorNetwork, DiscoveryOptions, DiscoveryReport, IndexerAddressSource,
-    LightClientAddressSource, NeuronAccount, TransferRequest, discover_account,
+    LightClientAddressSource, NeuronAccount, PostQuantumKey, TransferRequest, discover_account,
     prepare_dao_deposit, prepare_transfer, sign_prepared_dao_deposit, sign_prepared_transfer,
 };
-use neuron_vault::{create, generate_phrase, unlock};
+use neuron_vault::{
+    create, create_post_quantum_key, generate_phrase, unlock, unlock_post_quantum_key,
+};
 use std::io::{IsTerminal, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
 
 #[derive(Parser)]
@@ -115,6 +117,26 @@ enum WalletCommand {
     New { path: PathBuf },
     /// Import an existing English BIP-39 phrase into a new vault file.
     Import { path: PathBuf },
+    /// Generate a separate post-quantum key in a new encrypted vault.
+    PqNew {
+        path: PathBuf,
+        #[arg(long, value_enum)]
+        network: Network,
+    },
+    /// Import a separately backed-up post-quantum key from a masked prompt.
+    PqImport {
+        path: PathBuf,
+        #[arg(long, value_enum)]
+        network: Network,
+    },
+    /// Print the public descriptor of an encrypted post-quantum key.
+    PqDescriptor {
+        path: PathBuf,
+        #[arg(long, value_enum)]
+        network: Network,
+    },
+    /// Reveal the raw post-quantum recovery key on a terminal.
+    PqExport { path: PathBuf },
     /// Print a versioned, public watch-only descriptor for a vault account.
     Descriptor {
         path: PathBuf,
@@ -525,6 +547,63 @@ fn run_wallet(command: WalletCommand) -> Result<(), String> {
             create(&path, &phrase, &password).map_err(|error| error.to_string())?;
             println!("Encrypted vault created: {}", path.display());
         }
+        WalletCommand::PqNew { path, network } => {
+            let password = prompt_new_password()?;
+            let key = PostQuantumKey::generate().map_err(|error| error.to_string())?;
+            create_post_quantum_key(&path, &key.secret_bytes(), &password)
+                .map_err(|error| error.to_string())?;
+            print_post_quantum_identity(&key, network)?;
+            println!(
+                "Encrypted post-quantum key vault created: {}",
+                path.display()
+            );
+            println!(
+                "Back up the vault file and password separately. Use wallet pq-export to make an offline raw-key backup."
+            );
+        }
+        WalletCommand::PqImport { path, network } => {
+            let text = Zeroizing::new(
+                rpassword::prompt_password("Post-quantum recovery key (128 hex characters): ")
+                    .map_err(|error| format!("Could not read recovery key: {error}"))?,
+            );
+            let secret = parse_post_quantum_secret(&text)?;
+            let key =
+                PostQuantumKey::from_secret_bytes(&secret).map_err(|error| error.to_string())?;
+            drop(text);
+            drop(secret);
+            let password = prompt_new_password()?;
+            create_post_quantum_key(&path, &key.secret_bytes(), &password)
+                .map_err(|error| error.to_string())?;
+            print_post_quantum_identity(&key, network)?;
+            println!(
+                "Encrypted post-quantum key vault created: {}",
+                path.display()
+            );
+        }
+        WalletCommand::PqDescriptor { path, network } => {
+            let key = unlock_post_quantum_vault(&path)?;
+            print_post_quantum_identity(&key, network)?;
+        }
+        WalletCommand::PqExport { path } => {
+            if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+                return Err("An interactive terminal is required to export a recovery key".into());
+            }
+            print!("Type EXPORT to reveal the raw recovery key on this terminal: ");
+            std::io::stdout()
+                .flush()
+                .map_err(|error| error.to_string())?;
+            let mut confirmation = String::new();
+            std::io::stdin()
+                .read_line(&mut confirmation)
+                .map_err(|error| format!("Could not read export confirmation: {error}"))?;
+            if confirmation.trim_end() != "EXPORT" {
+                return Err("Recovery key export cancelled".into());
+            }
+            let key = unlock_post_quantum_vault(&path)?;
+            let secret = Zeroizing::new(hex::encode(&key.secret_bytes()[..]));
+            println!("Raw post-quantum recovery key (keep offline and private):");
+            println!("{}", secret.as_str());
+        }
         WalletCommand::Descriptor { path, network } => {
             let password = Zeroizing::new(
                 rpassword::prompt_password("Vault password: ")
@@ -833,4 +912,54 @@ fn prompt_new_password() -> Result<Zeroizing<String>, String> {
         return Err("Vault passwords do not match".into());
     }
     Ok(password)
+}
+
+fn parse_post_quantum_secret(text: &str) -> Result<Zeroizing<[u8; 64]>, String> {
+    let mut secret = Zeroizing::new([0u8; 64]);
+    hex::decode_to_slice(text.trim(), &mut secret[..])
+        .map_err(|_| "Post-quantum recovery key must be exactly 128 hex characters".to_string())?;
+    Ok(secret)
+}
+
+fn unlock_post_quantum_vault(path: &Path) -> Result<PostQuantumKey, String> {
+    let password = Zeroizing::new(
+        rpassword::prompt_password("Vault password: ")
+            .map_err(|error| format!("Could not read vault password: {error}"))?,
+    );
+    let secret = unlock_post_quantum_key(path, &password).map_err(|error| error.to_string())?;
+    drop(password);
+    PostQuantumKey::from_secret_bytes(&secret).map_err(|error| error.to_string())
+}
+
+fn print_post_quantum_identity(key: &PostQuantumKey, network: Network) -> Result<(), String> {
+    let descriptor = key
+        .descriptor(network.into())
+        .map_err(|error| error.to_string())?;
+    println!(
+        "Post-quantum address: {}",
+        descriptor
+            .post_quantum_address()
+            .map_err(|error| error.to_string())?
+    );
+    println!(
+        "Public descriptor:\n{}",
+        descriptor.to_json().map_err(|error| error.to_string())?
+    );
+    println!(
+        "Do not fund this address yet; transaction building and contract validation are incomplete."
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn post_quantum_secret_import_requires_exact_hex_length() {
+        let secret = parse_post_quantum_secret(&"ab".repeat(64)).unwrap();
+        assert_eq!(&secret[..], &[0xab; 64]);
+        assert!(parse_post_quantum_secret(&"ab".repeat(63)).is_err());
+        assert!(parse_post_quantum_secret(&"zz".repeat(64)).is_err());
+    }
 }

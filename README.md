@@ -15,6 +15,10 @@ The core now generates SLH-DSA-SHA2-128s key pairs with the pinned FIPS 205 impl
 cargo test --workspace
 cargo run -p neuron-cli -- wallet new /path/to/new-wallet.json
 cargo run -p neuron-cli -- wallet import /path/to/new-wallet.json
+cargo run -p neuron-cli -- wallet pq-new /path/to/new-pq-wallet.json --network testnet
+cargo run -p neuron-cli -- wallet pq-export /path/to/new-pq-wallet.json
+cargo run -p neuron-cli -- wallet pq-import /path/to/restored-pq-wallet.json --network testnet
+cargo run -p neuron-cli -- wallet pq-descriptor /path/to/new-pq-wallet.json --network testnet
 cargo run -p neuron-cli -- wallet descriptor /path/to/new-wallet.json --network testnet > /path/to/public-account.json
 cargo run -p neuron-cli -- descriptor-address /path/to/public-account.json --index 0
 cargo run -p neuron-cli -- descriptor-scan /path/to/public-account.json --node-url http://127.0.0.1:8114
@@ -35,6 +39,8 @@ cargo run -p neuron-desktop
 ```
 
 All wallet commands and `discover` are unreviewed development previews. **Use only disposable test wallets, not real funds.** `wallet new` displays a 24-word phrase only in a terminal; write it down offline and verify the backup before funding it. The password and imported phrase are entered through masked prompts, never as command-line arguments. Vault files are created without replacing existing files. On Unix, they have mode `0600`; Windows file access controls have not been validated. The vault format is versioned, but no external security review or recovery drill has been completed.
+
+`wallet pq-new` creates an independent SLH-DSA key and encrypted vault. Back up the vault file and its password; `wallet pq-export` reveals a 128-character raw key only after terminal confirmation for a separate offline backup. `wallet pq-import` accepts that key through a masked prompt and rejects a malformed key before creating a vault. A Neuron mnemonic cannot recreate it. This path has unit tests, but no spendable on-chain transaction has been validated.
 
 `discover` checks the full node's reported sync status and indexer before prompting. The phrase is not saved by that command. The node sees the derived addresses being queried. Discovery requires a synced full node with its built-in indexer; it does not currently support the light-client RPC format. The reported live capacity includes capacity occupied by asset and DAO cells, so it is not a spendable-balance calculation. The reported indexer tip is measured before the scan, not a frozen chain snapshot. The node's sync status is not independent proof that its tip matches the wider network.
 

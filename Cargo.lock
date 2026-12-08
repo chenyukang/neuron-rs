@@ -5328,6 +5328,7 @@ version = "0.1.0"
 dependencies = [
  "ckb-sdk",
  "clap",
+ "hex",
  "neuron-core",
  "neuron-legacy",
  "neuron-vault",
