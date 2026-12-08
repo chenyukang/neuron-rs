@@ -1,0 +1,39 @@
+# Neuron feature parity matrix
+
+Reference: `nervosnetwork/neuron` at `f246c39daef8da80363b479d13d34b42a364c225`.
+This is the scope baseline, not a release readiness claim. A row is complete only
+after the behavior works in the desktop wallet on all supported platforms,
+the relevant recovery or transaction fixtures pass, and its live acceptance
+gate passes. Offline CLI fixtures are marked as partial.
+
+| Area | Original Neuron owner | Rust state | Next acceptance gate |
+| --- | --- | --- | --- |
+| Mnemonic wallet creation and import | `services/wallets.ts`, `components/ImportMnemonic` | CLI vault and matching account-0 addresses | Desktop create, import, backup drill |
+| Keystore import/export and recovery | `components/ImportKeystore`, `services/wallets.ts` | Mnemonic recovery only | Legacy keystore fixture and rollback drill |
+| HD receiving and change addresses | `services/addresses.ts` | Two-branch derivation and gap discovery | Funded account-wide recovery fixture |
+| Watch-only accounts | `services/wallets.ts` | Public account descriptor and scans | Desktop account import and persistence |
+| Ledger wallet | `services/hardware/ledger.ts`, `components/ImportHardware` | Absent | Device-backed address and signing tests |
+| Balance and receive | `services/cells.ts`, `components/Balance` | Single-address capacity and token inventory; CLI receive | Account-wide balance and desktop receive |
+| Plain CKB send and send all | `services/tx/transaction-generator.ts`, `components/SendFieldset` | Testnet plan/sign/send; single-address send all | Funded testnet round trip and desktop flow |
+| Fee selection and transaction review | `components/TransactionFeePanel`, `services/tx/transaction-service.ts` | Fee rate and cap; terminal review | Recommended fee source and desktop review |
+| Committed history and details | `services/tx/transaction-service.ts`, `components/HistoryDetailPage` | Exact-address grouped history | Account-wide direction and amount fixtures |
+| Pending, failed, and amended transactions | `services/tx/failed-transaction.ts`, `services/amend-transaction.ts` | Absent | Mempool, replacement, and restart fixtures |
+| DAO deposit, prepare, claim | `components/NervosDAO`, `services/transaction-sender.ts` | CLI offline plans and testnet signatures | Funded full DAO cycle and desktop flow |
+| Multisig configuration and spending | `services/multisig.ts`, `components/MultisigAddressCreateDialog` | Absent | Legacy config import and multi-party signing fixture |
+| Offline transaction signing | `services/offline-sign.ts`, `components/OfflineSign` | Plans and signatures are printed as JSON | Portable unsigned package and offline signer fixture |
+| Personal message signing | `services/sign-message.ts`, `components/SignAndVerify` | CLI sign and old/new verify; Lumos signature vector | Desktop flow and Neuron UI comparison |
+| sUDT and xUDT | `services/asset-account-service.ts`, `components/SUDTAccountPile` | Read-only exact-type balances | Token issue, receive, send, and capacity fixtures |
+| Anyone Can Pay and Cheque | `services/anyone-can-pay.ts`, `services/asset-account-service.ts` | Absent | Script-specific live transaction fixtures |
+| NFT and Spore | `components/NFTSend`, `components/SpecialAssetList` | Unknown typed cells only | Standard-specific inventory and transfer fixtures |
+| Cell management | `services/live-cell-service.ts`, `components/CellManagement` | Read-only per-cell list; no manual selection | Cell selection and protection rules |
+| Full node and indexer | `services/node.ts`, `services/ckb-runner.ts` | Custom synced full-node RPC adapter | Bundled lifecycle and rescan |
+| Light client | `services/light-runner.ts`, `services/sync-progress.ts` | Guarded read adapter and registration | Batch discovery and live sync recovery |
+| Network and data settings | `services/settings.ts`, `components/Settings`, `components/DataSetting` | Desktop RPC and network controls | Persisted settings and safe reset |
+| Localization and themes | `locales`, `components/LanguageDialog`, `components/Settings` | English only | Translations, theme, accessibility checks |
+| Updates and packages | `electron-builder.yml`, `scripts/notarize.js` | Local macOS compile and CI matrix | All CI runners, signed installers, update channel |
+| Post-quantum migration | New scope; official SLH-DSA lock deployment | Separate key recovery, descriptor, plan, offline sign | Funded testnet spend, migration, and security review |
+
+Source paths in the second column are relative to `packages/neuron-wallet/src`
+except the UI components and `electron-builder.yml`, which are also under
+`packages/neuron-wallet` or `packages/neuron-ui/src` in the reference checkout.
+The original source remains the authority for detailed behavior within each row.

@@ -23,6 +23,9 @@ Source baseline: `nervosnetwork/neuron` commit `f246c39daef8da80363b479d13d34b42
 
 ## Feature coverage target
 
+The [feature parity matrix](feature-matrix.md) tracks each original Neuron area,
+its Rust state, and the acceptance gate needed before calling it complete.
+
 - Wallets: mnemonic and keystore import/export, HD addresses, watch-only data, Ledger, backup, recovery.
 - CKB: balance, receive, send, send all, fees, history, pending and failed transactions.
 - Connectivity: bundled full node, bundled light client, custom RPC, sync and rescan.
@@ -52,5 +55,6 @@ Each item needs a fixture or end-to-end acceptance test before it is marked comp
 - A read-only DAO position query distinguishes deposit cells from phase-one withdrawal cells and records the original deposit block number. A public testnet query of an empty address passed; funded-position fixtures, compensation, maturity, and withdrawal transaction builders remain pending.
 - A guarded DAO deposit builder checks minimum occupied capacity, plain selected inputs, the exact DAO output and dependency, and the fee. Testnet signing uses the existing reviewed secp256k1 path and remains unbroadcast. DAO withdrawal phase one plans and signs one live deposit cell with a separate plain-cell fee payer. An SDK fixture caught and fixed a witness-size fee undercount: the first DAO input now has a 65-byte placeholder before balancing, and the signed transaction passes the fee check. Phase two calculates compensation from the deposit and preparation headers, sets the 180-epoch lock, and pays the fee from the claim. A fixture checks the signed fee and the CLI refuses signing before maturity. No funded DAO round trip has run.
 - A bounded inventory scan now recognizes the official sUDT and xUDT deployments on each network and sums token amounts by exact type script using checked `u128` arithmetic. It exposes decimal-string balances through `wallet balance` and the watch-only `descriptor-inventory` command. Unknown typed cells remain unclassified. Funded-address and token-transfer fixtures remain pending.
+- The descriptor inventory includes per-cell outpoints, block numbers, capacity, type scripts, data length, and recognized token amounts without printing raw cell data. This is read-only groundwork for cell selection and protection; no manual cell-management operation is available yet.
 - Plain CKB `--all` transfer planning collects mature plain cells at one exact HD address, creates one receiver output, and calculates the fee with a full signing witness placeholder. A two-input fixture verifies the signed fee and that no change output remains. It is still subject to the same testnet-only signing and live round-trip gate.
 - Neuron personal message signing uses the original `Nervos Message:` prefix and recoverable secp256k1 signature format. Verification accepts the current hex form and the earlier base64 form with its unprefixed digest. A separate CLI command verifies either format without a private key. An independent `@ckb-lumos/lumos` 0.23.0 signature vector matches the Rust output; a running Neuron desktop test remains pending.
