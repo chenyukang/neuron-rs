@@ -153,16 +153,11 @@ fn valid_id(id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use tempfile::TempDir;
 
-    fn fixture_root() -> PathBuf {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root =
-            std::env::temp_dir().join(format!("neuron-legacy-test-{}-{nonce}", std::process::id()));
-        fs::create_dir_all(root.join("wallets")).unwrap();
+    fn fixture_root() -> TempDir {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir_all(root.path().join("wallets")).unwrap();
         root
     }
 
@@ -170,34 +165,32 @@ mod tests {
     fn inspects_without_reading_keystore_contents() {
         let root = fixture_root();
         fs::write(
-            root.join("wallets/wallets.json"),
+            root.path().join("wallets/wallets.json"),
             r#"{"current":"a-1","wallets":[{"id":"a-1","name":"Main","extendedKey":"secret-like-data","isHD":true},{"id":"ledger_2","name":"Cold","device":{"manufacturer":"Ledger"}}]}"#,
         ).unwrap();
-        fs::write(root.join("wallets/a-1.json"), "not valid JSON").unwrap();
-        fs::create_dir_all(root.join("cells")).unwrap();
-        fs::write(root.join("cells/full-abc.sqlite"), "not a database").unwrap();
-        let report = inspect_profile(&root).unwrap();
+        fs::write(root.path().join("wallets/a-1.json"), "not valid JSON").unwrap();
+        fs::create_dir_all(root.path().join("cells")).unwrap();
+        fs::write(root.path().join("cells/full-abc.sqlite"), "not a database").unwrap();
+        let report = inspect_profile(root.path()).unwrap();
         assert_eq!(report.wallets.len(), 2);
         assert_eq!(report.wallets[0].kind, WalletKind::FileBacked);
         assert!(report.wallets[0].has_keystore_file);
         assert_eq!(report.wallets[1].kind, WalletKind::Hardware);
         assert_eq!(report.chain_cache_count, 1);
         assert!(!format!("{report:?}").contains("secret-like-data"));
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn rejects_wallet_id_that_could_escape_profile() {
         let root = fixture_root();
         fs::write(
-            root.join("wallets/wallets.json"),
+            root.path().join("wallets/wallets.json"),
             r#"{"wallets":[{"id":"../outside","name":"Bad"}]}"#,
         )
         .unwrap();
         assert!(matches!(
-            inspect_profile(&root),
+            inspect_profile(root.path()),
             Err(InspectError::InvalidWalletId)
         ));
-        fs::remove_dir_all(root).unwrap();
     }
 }
