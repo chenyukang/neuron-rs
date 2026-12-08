@@ -2,8 +2,8 @@ use ckb_sdk::types::NetworkType;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use neuron_core::{
     AccountDescriptor, AddressActivitySource, Branch, DescriptorError, DescriptorNetwork,
-    DiscoveryOptions, IndexerAddressSource, LightClientAddressSource, NeuronAccount,
-    TransferRequest, discover_account, prepare_transfer, sign_prepared_transfer,
+    DiscoveryOptions, DiscoveryReport, IndexerAddressSource, LightClientAddressSource,
+    NeuronAccount, TransferRequest, discover_account, prepare_transfer, sign_prepared_transfer,
 };
 use neuron_vault::{create, generate_phrase, unlock};
 use std::io::{IsTerminal, Write};
@@ -33,6 +33,16 @@ enum Command {
         branch: BranchArg,
         #[arg(long, default_value_t = 0)]
         index: u32,
+    },
+    /// Scan a public account descriptor through a synced full-node indexer.
+    DescriptorScan {
+        path: PathBuf,
+        #[arg(long)]
+        node_url: String,
+        #[arg(long, default_value_t = 20)]
+        gap_limit: u32,
+        #[arg(long, default_value_t = 1_000)]
+        max_addresses_per_branch: u32,
     },
     /// Work with a locally running CKB light client.
     Light {
@@ -196,13 +206,7 @@ fn run() -> Result<(), String> {
             branch,
             index,
         } => {
-            let metadata = std::fs::metadata(&path).map_err(|error| error.to_string())?;
-            if metadata.len() > 16 * 1024 {
-                return Err("Account descriptor is too large".into());
-            }
-            let json = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
-            let descriptor =
-                AccountDescriptor::from_json(&json).map_err(|error| error.to_string())?;
+            let descriptor = load_descriptor(&path)?;
             let address = match descriptor.post_quantum_address() {
                 Ok(address) => {
                     if index != 0 || !matches!(branch, BranchArg::Receiving) {
@@ -218,6 +222,50 @@ fn run() -> Result<(), String> {
                 Err(error) => return Err(error.to_string()),
             };
             println!("{address}");
+        }
+        Command::DescriptorScan {
+            path,
+            node_url,
+            gap_limit,
+            max_addresses_per_branch,
+        } => {
+            let descriptor = load_descriptor(&path)?;
+            let source = IndexerAddressSource::connect(&node_url, descriptor.network().into(), 10)
+                .map_err(|error| error.to_string())?;
+            eprintln!(
+                "Indexer ready at block {}. The node will see the addresses you query.",
+                source.initial_indexer_tip()
+            );
+            if let Some(account) = descriptor
+                .neuron_account()
+                .map_err(|error| error.to_string())?
+            {
+                let report = discover_account(
+                    &account,
+                    &source,
+                    descriptor.network().into(),
+                    DiscoveryOptions {
+                        gap_limit,
+                        max_addresses_per_branch,
+                    },
+                )
+                .map_err(|error| error.to_string())?;
+                print_discovery_report(&source, &report)?;
+            } else {
+                let address = descriptor
+                    .post_quantum_address()
+                    .map_err(|error| error.to_string())?;
+                let activity = source
+                    .activity(&address)
+                    .map_err(|error| error.to_string())?;
+                println!("Post-quantum address: {address}");
+                println!("History found: {}", activity.has_history);
+                println!(
+                    "Live capacity: {} shannons",
+                    activity.live_capacity_shannons
+                );
+                println!("Watch-only: this wallet cannot sign for this address.");
+            }
         }
         Command::Light { command } => run_light(command)?,
         Command::Discover {
@@ -257,27 +305,44 @@ fn run() -> Result<(), String> {
                 },
             )
             .map_err(|error| error.to_string())?;
-            println!("Indexer tip before scan: {}", source.initial_indexer_tip());
-            for branch in [&report.receiving, &report.change] {
-                println!(
-                    "{:?}: {} addresses checked",
-                    branch.branch, branch.scanned_addresses
-                );
-                for item in &branch.used {
-                    println!(
-                        "  {}: {} (live capacity: {} shannons)",
-                        item.index, item.address, item.live_capacity_shannons
-                    );
-                }
-            }
-            println!(
-                "Total live capacity in discovered locks: {} shannons",
-                report.live_capacity_shannons
-            );
-            if !report.complete() {
-                return Err("Discovery is incomplete: the address cap was reached before the unused-address gap. Increase --max-addresses-per-branch and scan again.".into());
-            }
+            print_discovery_report(&source, &report)?;
         }
+    }
+    Ok(())
+}
+
+fn load_descriptor(path: &PathBuf) -> Result<AccountDescriptor, String> {
+    let metadata = std::fs::metadata(path).map_err(|error| error.to_string())?;
+    if metadata.len() > 16 * 1024 {
+        return Err("Account descriptor is too large".into());
+    }
+    let json = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
+    AccountDescriptor::from_json(&json).map_err(|error| error.to_string())
+}
+
+fn print_discovery_report(
+    source: &IndexerAddressSource,
+    report: &DiscoveryReport,
+) -> Result<(), String> {
+    println!("Indexer tip before scan: {}", source.initial_indexer_tip());
+    for branch in [&report.receiving, &report.change] {
+        println!(
+            "{:?}: {} addresses checked",
+            branch.branch, branch.scanned_addresses
+        );
+        for item in &branch.used {
+            println!(
+                "  {}: {} (live capacity: {} shannons)",
+                item.index, item.address, item.live_capacity_shannons
+            );
+        }
+    }
+    println!(
+        "Total live capacity in discovered locks: {} shannons",
+        report.live_capacity_shannons
+    );
+    if !report.complete() {
+        return Err("Discovery is incomplete: the address cap was reached before the unused-address gap. Increase --max-addresses-per-branch and scan again.".into());
     }
     Ok(())
 }

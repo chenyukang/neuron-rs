@@ -16,6 +16,7 @@ cargo run -p neuron-cli -- wallet new /path/to/new-wallet.json
 cargo run -p neuron-cli -- wallet import /path/to/new-wallet.json
 cargo run -p neuron-cli -- wallet descriptor /path/to/new-wallet.json --network testnet > /path/to/public-account.json
 cargo run -p neuron-cli -- descriptor-address /path/to/public-account.json --index 0
+cargo run -p neuron-cli -- descriptor-scan /path/to/public-account.json --node-url http://127.0.0.1:8114
 cargo run -p neuron-cli -- wallet receive /path/to/new-wallet.json --network testnet
 cargo run -p neuron-cli -- wallet balance /path/to/new-wallet.json --node-url https://testnet.ckb.dev --network testnet
 cargo run -p neuron-cli -- wallet plan /path/to/new-wallet.json --node-url http://127.0.0.1:8114 --network testnet --receiver ckt1... --amount-shannons 10000000000
