@@ -1,0 +1,154 @@
+//! Neuron-compatible account discovery primitives.
+//!
+//! This crate does not persist or log a mnemonic or private key. It only
+//! derives public addresses; secure storage and signing are separate work.
+
+use bip39::{Language, Mnemonic};
+use bitcoin::Network as BitcoinNetwork;
+use bitcoin::bip32::{DerivationPath, Xpriv, Xpub};
+use bitcoin::secp256k1::Secp256k1;
+use ckb_sdk::types::{Address, AddressPayload, NetworkType};
+use std::str::FromStr;
+use thiserror::Error;
+use zeroize::Zeroizing;
+
+pub const NEURON_ACCOUNT_PATH: &str = "m/44'/309'/0'";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Branch {
+    Receiving,
+    Change,
+}
+
+impl Branch {
+    fn path_component(self) -> u32 {
+        match self {
+            Self::Receiving => 0,
+            Self::Change => 1,
+        }
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum DeriveError {
+    #[error("Invalid English BIP-39 mnemonic")]
+    InvalidMnemonic(#[from] bip39::Error),
+    #[error("Could not derive a CKB account key: {0}")]
+    Bip32(#[from] bitcoin::bip32::Error),
+    #[error("Could not decode a derived public key: {0}")]
+    PublicKey(#[from] secp256k1::Error),
+}
+
+/// Public account key for Neuron's fixed account-0 derivation path.
+///
+/// Constructing this from a mnemonic uses private key material temporarily.
+/// The returned value contains only a public key and chain code.
+pub struct NeuronAccount {
+    public: Xpub,
+}
+
+impl NeuronAccount {
+    pub fn from_mnemonic(phrase: &str) -> Result<Self, DeriveError> {
+        let mnemonic = Mnemonic::parse_in(Language::English, phrase)?;
+        let seed = Zeroizing::new(mnemonic.to_seed(""));
+        let secp = Secp256k1::new();
+        let master = Xpriv::new_master(BitcoinNetwork::Bitcoin, &seed[..])?;
+        let account_path = DerivationPath::from_str(NEURON_ACCOUNT_PATH)?;
+        let account = master.derive_priv(&secp, &account_path)?;
+        Ok(Self {
+            public: Xpub::from_priv(&secp, &account),
+        })
+    }
+
+    pub fn address(
+        &self,
+        branch: Branch,
+        index: u32,
+        network: NetworkType,
+    ) -> Result<String, DeriveError> {
+        let secp = Secp256k1::new();
+        let path = DerivationPath::from_str(&format!("{}/{}", branch.path_component(), index))?;
+        let public = self.public.derive_pub(&secp, &path)?.public_key;
+        let ckb_public = secp256k1::PublicKey::from_slice(&public.serialize())?;
+        let payload = AddressPayload::from_pubkey(&ckb_public);
+        Ok(Address::new(network, payload, true).to_string())
+    }
+}
+
+/// Derive the address Neuron generates for an English BIP-39 mnemonic.
+///
+/// Neuron passes an empty BIP-39 passphrase to Lumos and uses account 0.
+/// The `index` is deliberately explicit: recovery must scan both branches
+/// with a documented gap policy instead of assuming index 0 holds all funds.
+pub fn derive_neuron_address(
+    phrase: &str,
+    branch: Branch,
+    index: u32,
+    network: NetworkType,
+) -> Result<String, DeriveError> {
+    NeuronAccount::from_mnemonic(phrase)?.address(branch, index, network)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Generated independently with @ckb-lumos/lumos 0.23.0, the version used
+    // by the Neuron source baseline. This is a public BIP-39 test phrase.
+    const TEST_PHRASE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+    #[test]
+    fn receiving_address_matches_neuron_lumos() {
+        let address =
+            derive_neuron_address(TEST_PHRASE, Branch::Receiving, 0, NetworkType::Mainnet).unwrap();
+        assert_eq!(
+            address,
+            "ckb1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqgedakp7g0hm0cdlq298xuyqpvl4ja0cfqhp5jft"
+        );
+    }
+
+    #[test]
+    fn change_address_matches_neuron_lumos() {
+        let address =
+            derive_neuron_address(TEST_PHRASE, Branch::Change, 0, NetworkType::Mainnet).unwrap();
+        assert_eq!(
+            address,
+            "ckb1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqdc6cuqhv36wqkdhcxma8he7uxjdgrevjqk6nqxy"
+        );
+    }
+
+    #[test]
+    fn invalid_mnemonic_is_rejected() {
+        assert!(matches!(
+            derive_neuron_address("not a mnemonic", Branch::Receiving, 0, NetworkType::Mainnet),
+            Err(DeriveError::InvalidMnemonic(_))
+        ));
+    }
+
+    #[test]
+    fn testnet_receiving_index_one_matches_neuron_lumos() {
+        let address =
+            derive_neuron_address(TEST_PHRASE, Branch::Receiving, 1, NetworkType::Testnet).unwrap();
+        assert_eq!(
+            address,
+            "ckt1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqfqrpw26nleemn5xkyx9jpxpvxh73770dszlwgms"
+        );
+    }
+
+    #[test]
+    fn public_account_derives_multiple_addresses_without_the_mnemonic() {
+        let account = NeuronAccount::from_mnemonic(TEST_PHRASE).unwrap();
+        assert_eq!(
+            account
+                .address(Branch::Change, 0, NetworkType::Mainnet)
+                .unwrap(),
+            "ckb1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqdc6cuqhv36wqkdhcxma8he7uxjdgrevjqk6nqxy"
+        );
+        assert_eq!(
+            account
+                .address(Branch::Receiving, 1, NetworkType::Testnet)
+                .unwrap(),
+            "ckt1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqfqrpw26nleemn5xkyx9jpxpvxh73770dszlwgms"
+        );
+    }
+}
