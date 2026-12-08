@@ -5343,8 +5343,9 @@ dependencies = [
 name = "neuron-desktop"
 version = "0.1.0"
 dependencies = [
+ "ckb-sdk",
  "gpui-kit",
- "neuron-legacy",
+ "neuron-core",
 ]
 
 [[package]]
