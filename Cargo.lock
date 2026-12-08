@@ -5327,6 +5327,7 @@ name = "neuron-cli"
 version = "0.1.0"
 dependencies = [
  "ckb-sdk",
+ "ckb-types",
  "clap",
  "hex",
  "neuron-core",
