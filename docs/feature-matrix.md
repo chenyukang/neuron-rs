@@ -14,7 +14,7 @@ gate passes. Offline CLI fixtures are marked as partial.
 | Watch-only accounts | `services/wallets.ts` | Public account descriptor and scans | Desktop account import and persistence |
 | Ledger wallet | `services/hardware/ledger.ts`, `components/ImportHardware` | Absent | Device-backed address and signing tests |
 | Balance and receive | `services/cells.ts`, `components/Balance` | Account-wide read-only inventory with non-atomic tips; CLI receive | Snapshot-capable balance and desktop receive |
-| Plain CKB send and send all | `services/tx/transaction-generator.ts`, `components/SendFieldset` | Testnet plan/sign/send; single-address send all | Funded testnet round trip and desktop flow |
+| Plain CKB send and send all | `services/tx/transaction-generator.ts`, `components/SendFieldset` | Funded testnet send and single-address send all committed; official post-quantum receiver supported | Desktop flow and independent security review |
 | Fee selection and transaction review | `components/TransactionFeePanel`, `services/tx/transaction-service.ts` | Fee rate and cap; terminal review | Recommended fee source and desktop review |
 | Committed history and details | `services/tx/transaction-service.ts`, `components/HistoryDetailPage` | Exact-address grouped history | Account-wide direction and amount fixtures |
 | Pending, failed, and amended transactions | `services/tx/failed-transaction.ts`, `services/amend-transaction.ts` | Single-hash node status lookup; no local tracking | Mempool, replacement, and restart fixtures |
@@ -31,7 +31,7 @@ gate passes. Offline CLI fixtures are marked as partial.
 | Network and data settings | `services/settings.ts`, `components/Settings`, `components/DataSetting` | Desktop RPC and network controls | Persisted settings and safe reset |
 | Localization and themes | `locales`, `components/LanguageDialog`, `components/Settings` | English only | Translations, theme, accessibility checks |
 | Updates and packages | `electron-builder.yml`, `scripts/notarize.js` | Local macOS compile and CI matrix | All CI runners, signed installers, update channel |
-| Post-quantum migration | New scope; official SLH-DSA lock deployment | Separate key recovery, descriptor, plan, offline sign | Funded testnet spend, migration, and security review |
+| Post-quantum migration | New scope; official SLH-DSA lock deployment | Separate key recovery; funded testnet migration and spend committed with live VM validation | Guided desktop flow, recovery drill, and security review |
 
 Source paths in the second column are relative to `packages/neuron-wallet/src`
 except the UI components and `electron-builder.yml`, which are also under
