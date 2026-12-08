@@ -1,5 +1,5 @@
 use crate::{AddressActivity, AddressActivitySource};
-use ckb_jsonrpc_types::{JsonBytes, ScriptHashType};
+use ckb_jsonrpc_types::{JsonBytes, OutPoint, ScriptHashType};
 use ckb_sdk::constants::DAO_TYPE_HASH;
 use ckb_sdk::rpc::ckb_indexer::{
     CellType, Order, ScriptType, SearchKey, SearchKeyFilter, SearchMode, Tx,
@@ -15,6 +15,7 @@ use thiserror::Error;
 const MAINNET_GENESIS: &str = "0x92b197aa1fba0f63633922c61c92375c9c074a93e85963554f5499fe1450d0e5";
 const TESTNET_GENESIS: &str = "0x10639e0895502b5688a6be8cf69460d76541bfa4821629d86d62ba0aae3f9606";
 const RPC_TIMEOUT: Duration = Duration::from_secs(15);
+const LIVE_SNAPSHOT_ATTEMPTS: usize = 3;
 
 #[derive(Debug, Error)]
 pub enum IndexerError {
@@ -40,6 +41,14 @@ pub enum IndexerError {
     InvalidAddress,
     #[error("Address balance scan limit must be greater than zero")]
     InvalidBalanceLimit,
+    #[error("DAO position scan limit must be greater than zero")]
+    InvalidDaoLimit,
+    #[error("Address has more DAO cells than the scan limit; increase the limit and retry")]
+    DaoCellLimit,
+    #[error("DAO cell has invalid 8-byte phase data")]
+    MalformedDaoCell,
+    #[error("Indexer tip changed during the DAO position scan; retry")]
+    DaoTipChanged,
     #[error("Address has more live cells than the scan limit; increase the limit and retry")]
     BalanceCellLimit,
     #[error("Indexer omitted cell data requested for balance classification")]
@@ -79,6 +88,28 @@ pub struct AddressBalance {
     pub data_shannons: u64,
     pub total_shannons: u64,
     pub live_cells: u32,
+    pub indexer_tip: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DaoPhase {
+    Deposited,
+    PreparingWithdrawal,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DaoPosition {
+    pub out_point: OutPoint,
+    pub capacity_shannons: u64,
+    pub block_number: u64,
+    pub phase: DaoPhase,
+    pub deposit_block_number: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DaoPositions {
+    pub positions: Vec<DaoPosition>,
     pub indexer_tip: u64,
 }
 
@@ -189,6 +220,20 @@ impl IndexerAddressSource {
         address: &str,
         max_cells: u32,
     ) -> Result<AddressBalance, IndexerError> {
+        for attempt in 1..=LIVE_SNAPSHOT_ATTEMPTS {
+            match self.address_balance_once(address, max_cells) {
+                Err(IndexerError::BalanceTipChanged) if attempt < LIVE_SNAPSHOT_ATTEMPTS => {}
+                result => return result,
+            }
+        }
+        unreachable!("snapshot retry loop always returns on its final attempt")
+    }
+
+    fn address_balance_once(
+        &self,
+        address: &str,
+        max_cells: u32,
+    ) -> Result<AddressBalance, IndexerError> {
         if max_cells == 0 {
             return Err(IndexerError::InvalidBalanceLimit);
         }
@@ -208,6 +253,7 @@ impl IndexerAddressSource {
             ..Default::default()
         };
         let mut cursor = None;
+        let mut pages = 0;
         loop {
             let limit = max_cells
                 .saturating_sub(balance.live_cells)
@@ -216,6 +262,8 @@ impl IndexerAddressSource {
             let page =
                 self.indexer
                     .get_cells(search.clone(), Order::Asc, limit.into(), cursor.clone())?;
+            pages += 1;
+            let short_page = page.objects.len() < limit as usize;
             if page.objects.is_empty() {
                 break;
             }
@@ -243,6 +291,9 @@ impl IndexerAddressSource {
                     .checked_add(capacity)
                     .ok_or(IndexerError::BalanceOverflow)?;
             }
+            if short_page {
+                break;
+            }
             if cursor.as_ref() == Some(&page.last_cursor) {
                 return Err(IndexerError::RepeatedCursor);
             }
@@ -252,7 +303,11 @@ impl IndexerAddressSource {
             .indexer
             .get_indexer_tip()?
             .ok_or(IndexerError::IndexerNotReady)?;
-        if before.block_hash != after.block_hash || before.block_number != after.block_number {
+        if (before.block_hash != after.block_hash || before.block_number != after.block_number)
+            && (pages != 1
+                || self.node.get_block_hash(before.block_number)?.as_ref()
+                    != Some(&before.block_hash))
+        {
             return Err(IndexerError::BalanceTipChanged);
         }
         Ok(balance)
@@ -329,6 +384,123 @@ impl IndexerAddressSource {
             indexer_tip: before.block_number.value(),
             complete,
         })
+    }
+
+    /// List live Nervos DAO cells under one exact lock script.
+    /// Capacity is nominal cell capacity, not claimable value.
+    pub fn dao_positions(
+        &self,
+        address: &str,
+        max_cells: u32,
+    ) -> Result<DaoPositions, IndexerError> {
+        for attempt in 1..=LIVE_SNAPSHOT_ATTEMPTS {
+            match self.dao_positions_once(address, max_cells) {
+                Err(IndexerError::DaoTipChanged) if attempt < LIVE_SNAPSHOT_ATTEMPTS => {}
+                result => return result,
+            }
+        }
+        unreachable!("snapshot retry loop always returns on its final attempt")
+    }
+
+    fn dao_positions_once(
+        &self,
+        address: &str,
+        max_cells: u32,
+    ) -> Result<DaoPositions, IndexerError> {
+        if max_cells == 0 {
+            return Err(IndexerError::InvalidDaoLimit);
+        }
+        let address = Address::from_str(address).map_err(|_| IndexerError::InvalidAddress)?;
+        if address.network() != self.network {
+            return Err(IndexerError::InvalidAddress);
+        }
+        let before = self
+            .indexer
+            .get_indexer_tip()?
+            .ok_or(IndexerError::IndexerNotReady)?;
+        let lock: ckb_jsonrpc_types::Script = ckb_types::packed::Script::from(&address).into();
+        let dao_script = ckb_jsonrpc_types::Script {
+            code_hash: DAO_TYPE_HASH,
+            hash_type: ScriptHashType::Type,
+            args: JsonBytes::from_vec(Vec::new()),
+        };
+        let mut search = exact_lock_search(lock);
+        search.filter = Some(SearchKeyFilter {
+            script: Some(dao_script.clone()),
+            ..Default::default()
+        });
+        search.with_data = Some(true);
+        let mut positions = Vec::new();
+        let mut cursor = None;
+        let mut pages = 0;
+        loop {
+            let limit = max_cells
+                .saturating_sub(positions.len() as u32)
+                .saturating_add(1)
+                .min(100);
+            let page =
+                self.indexer
+                    .get_cells(search.clone(), Order::Asc, limit.into(), cursor.clone())?;
+            pages += 1;
+            let short_page = page.objects.len() < limit as usize;
+            if page.objects.is_empty() {
+                break;
+            }
+            for cell in page.objects {
+                // Secondary-script filters can use prefix matching; verify
+                // the complete DAO type script before displaying a position.
+                if cell.output.type_.as_ref() != Some(&dao_script) {
+                    continue;
+                }
+                if positions.len() >= max_cells as usize {
+                    return Err(IndexerError::DaoCellLimit);
+                }
+                let data = cell.output_data.ok_or(IndexerError::MissingCellData)?;
+                let (phase, deposit_block_number) = dao_phase(&data)?;
+                positions.push(DaoPosition {
+                    out_point: cell.out_point,
+                    capacity_shannons: cell.output.capacity.value(),
+                    block_number: cell.block_number.value(),
+                    phase,
+                    deposit_block_number,
+                });
+            }
+            if short_page {
+                break;
+            }
+            if cursor.as_ref() == Some(&page.last_cursor) {
+                return Err(IndexerError::RepeatedCursor);
+            }
+            cursor = Some(page.last_cursor);
+        }
+        let after = self
+            .indexer
+            .get_indexer_tip()?
+            .ok_or(IndexerError::IndexerNotReady)?;
+        if (before.block_hash != after.block_hash || before.block_number != after.block_number)
+            && (pages != 1
+                || self.node.get_block_hash(before.block_number)?.as_ref()
+                    != Some(&before.block_hash))
+        {
+            return Err(IndexerError::DaoTipChanged);
+        }
+        Ok(DaoPositions {
+            positions,
+            indexer_tip: before.block_number.value(),
+        })
+    }
+}
+
+fn dao_phase(data: &JsonBytes) -> Result<(DaoPhase, Option<u64>), IndexerError> {
+    let bytes: [u8; 8] = data
+        .as_bytes()
+        .try_into()
+        .map_err(|_| IndexerError::MalformedDaoCell)?;
+    let deposit_block_number = u64::from_le_bytes(bytes);
+    if deposit_block_number == 0 {
+        Ok((DaoPhase::Deposited, None))
+    } else {
+        Ok((DaoPhase::PreparingWithdrawal, Some(deposit_block_number)))
     }
 }
 
@@ -410,6 +582,7 @@ mod tests {
         source.activity(&address).unwrap();
         source.address_balance(&address, 100).unwrap();
         source.address_history(&address, 100).unwrap();
+        source.dao_positions(&address, 100).unwrap();
     }
 
     #[test]
@@ -484,6 +657,22 @@ mod tests {
         assert!(matches!(
             grouped_history_entry(ungrouped),
             Err(IndexerError::HistoryNotGrouped)
+        ));
+    }
+
+    #[test]
+    fn dao_phase_data_matches_rfc() {
+        assert_eq!(
+            dao_phase(&JsonBytes::from_vec([0u8; 8].to_vec())).unwrap(),
+            (DaoPhase::Deposited, None)
+        );
+        assert_eq!(
+            dao_phase(&JsonBytes::from_vec(42u64.to_le_bytes().to_vec())).unwrap(),
+            (DaoPhase::PreparingWithdrawal, Some(42))
+        );
+        assert!(matches!(
+            dao_phase(&JsonBytes::from_vec(vec![0; 7])),
+            Err(IndexerError::MalformedDaoCell)
         ));
     }
 
