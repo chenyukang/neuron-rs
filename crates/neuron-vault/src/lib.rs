@@ -1,4 +1,4 @@
-//! Versioned encryption for a Neuron-compatible recovery phrase.
+//! Versioned encryption for Neuron-compatible and post-quantum secrets.
 //!
 //! A vault is a backup of the BIP-39 phrase, not a copy of Neuron's local
 //! profile. The format is deliberately independent of the desktop UI.
@@ -16,11 +16,14 @@ use tempfile::NamedTempFile;
 use thiserror::Error;
 use zeroize::{Zeroize, Zeroizing};
 
-const FORMAT_VERSION: u32 = 1;
+const MNEMONIC_FORMAT_VERSION: u32 = 1;
+const POST_QUANTUM_FORMAT_VERSION: u32 = 2;
+const POST_QUANTUM_SECRET_BYTES: usize = 64;
 const MEMORY_KIB: u32 = 64 * 1024;
 const ITERATIONS: u32 = 3;
 const LANES: u32 = 1;
-const AAD: &[u8] = b"neuron-rs mnemonic vault v1";
+const MNEMONIC_AAD: &[u8] = b"neuron-rs mnemonic vault v1";
+const POST_QUANTUM_AAD: &[u8] = b"neuron-rs slh-dsa-sha2-128s vault v2";
 const MAX_FILE_BYTES: u64 = 16 * 1024;
 const MAX_PASSWORD_BYTES: usize = 1024 * 1024;
 
@@ -84,15 +87,47 @@ pub fn generate_phrase() -> Result<Zeroizing<String>, VaultError> {
 /// Create a vault exclusively. Existing files are never replaced.
 /// The phrase is normalized to canonical English BIP-39 spelling before encryption.
 pub fn create(path: &Path, phrase: &str, password: &str) -> Result<(), VaultError> {
-    validate_password(password)?;
-    if password.chars().count() < 12 {
-        return Err(VaultError::WeakPassword);
-    }
     let canonical = Zeroizing::new(
         Mnemonic::parse_in(Language::English, phrase)
             .map_err(|_| VaultError::InvalidPhrase)?
             .to_string(),
     );
+    create_encrypted(
+        path,
+        canonical.as_bytes(),
+        password,
+        MNEMONIC_FORMAT_VERSION,
+        MNEMONIC_AAD,
+    )
+}
+
+/// Encrypt a separately generated SLH-DSA-SHA2-128s secret key.
+/// This vault is not recoverable from a Neuron mnemonic.
+pub fn create_post_quantum_key(
+    path: &Path,
+    secret: &[u8; POST_QUANTUM_SECRET_BYTES],
+    password: &str,
+) -> Result<(), VaultError> {
+    create_encrypted(
+        path,
+        secret,
+        password,
+        POST_QUANTUM_FORMAT_VERSION,
+        POST_QUANTUM_AAD,
+    )
+}
+
+fn create_encrypted(
+    path: &Path,
+    plaintext: &[u8],
+    password: &str,
+    version: u32,
+    aad: &[u8],
+) -> Result<(), VaultError> {
+    validate_password(password)?;
+    if password.chars().count() < 12 {
+        return Err(VaultError::WeakPassword);
+    }
     if path.symlink_metadata().is_ok() {
         return Err(VaultError::AlreadyExists);
     }
@@ -106,13 +141,13 @@ pub fn create(path: &Path, phrase: &str, password: &str) -> Result<(), VaultErro
         .encrypt(
             XNonce::from_slice(&nonce),
             Payload {
-                msg: canonical.as_bytes(),
-                aad: AAD,
+                msg: plaintext,
+                aad,
             },
         )
         .map_err(|_| VaultError::Encryption)?;
     let envelope = Envelope {
-        version: FORMAT_VERSION,
+        version,
         kdf: "argon2id-0x13".into(),
         memory_kib: MEMORY_KIB,
         iterations: ITERATIONS,
@@ -152,6 +187,40 @@ pub fn create(path: &Path, phrase: &str, password: &str) -> Result<(), VaultErro
 
 /// Unlock a vault into a zeroizing string. A caller should keep this lifetime short.
 pub fn unlock(path: &Path, password: &str) -> Result<Zeroizing<String>, VaultError> {
+    let plaintext = unlock_encrypted(path, password, MNEMONIC_FORMAT_VERSION, MNEMONIC_AAD)?;
+    let phrase = Zeroizing::new(
+        String::from_utf8(plaintext.to_vec()).map_err(|_| VaultError::InvalidFormat)?,
+    );
+    Mnemonic::parse_in(Language::English, phrase.as_str())
+        .map_err(|_| VaultError::InvalidFormat)?;
+    Ok(phrase)
+}
+
+/// Unlock a post-quantum secret into a zeroizing fixed-size buffer.
+/// Callers must validate it with the FIPS 205 key parser before use.
+pub fn unlock_post_quantum_key(
+    path: &Path,
+    password: &str,
+) -> Result<Zeroizing<[u8; POST_QUANTUM_SECRET_BYTES]>, VaultError> {
+    let plaintext = unlock_encrypted(
+        path,
+        password,
+        POST_QUANTUM_FORMAT_VERSION,
+        POST_QUANTUM_AAD,
+    )?;
+    let bytes: [u8; POST_QUANTUM_SECRET_BYTES] = plaintext
+        .as_slice()
+        .try_into()
+        .map_err(|_| VaultError::InvalidFormat)?;
+    Ok(Zeroizing::new(bytes))
+}
+
+fn unlock_encrypted(
+    path: &Path,
+    password: &str,
+    version: u32,
+    aad: &[u8],
+) -> Result<Zeroizing<Vec<u8>>, VaultError> {
     validate_password(password)?;
     if path.symlink_metadata()?.file_type().is_symlink() {
         return Err(VaultError::UnsafePath);
@@ -185,7 +254,7 @@ pub fn unlock(path: &Path, password: &str) -> Result<Zeroizing<String>, VaultErr
     }
     let envelope: Envelope =
         serde_json::from_slice(&bytes).map_err(|_| VaultError::InvalidFormat)?;
-    if envelope.version != FORMAT_VERSION
+    if envelope.version != version
         || envelope.kdf != "argon2id-0x13"
         || envelope.memory_kib != MEMORY_KIB
         || envelope.iterations != ITERATIONS
@@ -207,17 +276,12 @@ pub fn unlock(path: &Path, password: &str) -> Result<Zeroizing<String>, VaultErr
                 XNonce::from_slice(&nonce),
                 Payload {
                     msg: &ciphertext,
-                    aad: AAD,
+                    aad,
                 },
             )
             .map_err(|_| VaultError::AuthenticationFailed)?,
     );
-    let phrase = Zeroizing::new(
-        String::from_utf8(plaintext.to_vec()).map_err(|_| VaultError::InvalidFormat)?,
-    );
-    Mnemonic::parse_in(Language::English, phrase.as_str())
-        .map_err(|_| VaultError::InvalidFormat)?;
-    Ok(phrase)
+    Ok(plaintext)
 }
 
 fn validate_password(password: &str) -> Result<(), VaultError> {
@@ -270,6 +334,35 @@ mod tests {
         let text = fs::read_to_string(path).unwrap();
         assert!(!text.contains("abandon"));
         assert!(!text.contains("test password 123"));
+    }
+
+    #[test]
+    fn post_quantum_secret_uses_separate_vault_version_and_aad() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("post-quantum.json");
+        let secret = [7u8; POST_QUANTUM_SECRET_BYTES];
+        create_post_quantum_key(&path, &secret, "strong password").unwrap();
+        assert_eq!(
+            *unlock_post_quantum_key(&path, "strong password").unwrap(),
+            secret
+        );
+        assert!(matches!(
+            unlock(&path, "strong password"),
+            Err(VaultError::InvalidFormat)
+        ));
+        assert!(matches!(
+            unlock_post_quantum_key(&path, "incorrect password"),
+            Err(VaultError::AuthenticationFailed)
+        ));
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(!text.contains(&STANDARD_NO_PAD.encode(secret)));
+        let mut envelope: serde_json::Value = serde_json::from_str(&text).unwrap();
+        envelope["version"] = serde_json::Value::from(MNEMONIC_FORMAT_VERSION);
+        fs::write(&path, serde_json::to_vec(&envelope).unwrap()).unwrap();
+        assert!(matches!(
+            unlock_post_quantum_key(&path, "strong password"),
+            Err(VaultError::InvalidFormat)
+        ));
     }
 
     #[test]

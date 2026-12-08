@@ -12,6 +12,7 @@ blake2b-ref = "0.3"
 ckb-sdk = "5"
 ckb-types = "1.1"
 ckb-jsonrpc-types = "1.2"
+fips205 = { version = "=0.4.1", default-features = false, features = ["default-rng", "slh_dsa_sha2_128s"] }
 hex = "0.4"
 secp256k1 = "0.30"
 serde.workspace = true
@@ -21,4 +22,6 @@ zeroize = "1.8"
 
 [dev-dependencies]
 ckb-sdk = { version = "5", features = ["test"] }
+neuron-vault = { path = "../neuron-vault" }
 serde_json.workspace = true
+tempfile = "3.27"
