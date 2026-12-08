@@ -13,11 +13,11 @@ gate passes. Offline CLI fixtures are marked as partial.
 | HD receiving and change addresses | `services/addresses.ts` | Two-branch derivation and gap discovery | Funded account-wide recovery fixture |
 | Watch-only accounts | `services/wallets.ts` | Public account descriptor and scans | Desktop account import and persistence |
 | Ledger wallet | `services/hardware/ledger.ts`, `components/ImportHardware` | Absent | Device-backed address and signing tests |
-| Balance and receive | `services/cells.ts`, `components/Balance` | Single-address capacity and token inventory; CLI receive | Account-wide balance and desktop receive |
+| Balance and receive | `services/cells.ts`, `components/Balance` | Account-wide read-only inventory with non-atomic tips; CLI receive | Snapshot-capable balance and desktop receive |
 | Plain CKB send and send all | `services/tx/transaction-generator.ts`, `components/SendFieldset` | Testnet plan/sign/send; single-address send all | Funded testnet round trip and desktop flow |
 | Fee selection and transaction review | `components/TransactionFeePanel`, `services/tx/transaction-service.ts` | Fee rate and cap; terminal review | Recommended fee source and desktop review |
 | Committed history and details | `services/tx/transaction-service.ts`, `components/HistoryDetailPage` | Exact-address grouped history | Account-wide direction and amount fixtures |
-| Pending, failed, and amended transactions | `services/tx/failed-transaction.ts`, `services/amend-transaction.ts` | Absent | Mempool, replacement, and restart fixtures |
+| Pending, failed, and amended transactions | `services/tx/failed-transaction.ts`, `services/amend-transaction.ts` | Single-hash node status lookup; no local tracking | Mempool, replacement, and restart fixtures |
 | DAO deposit, prepare, claim | `components/NervosDAO`, `services/transaction-sender.ts` | CLI offline plans and testnet signatures | Funded full DAO cycle and desktop flow |
 | Multisig configuration and spending | `services/multisig.ts`, `components/MultisigAddressCreateDialog` | Absent | Legacy config import and multi-party signing fixture |
 | Offline transaction signing | `services/offline-sign.ts`, `components/OfflineSign` | Plans and signatures are printed as JSON | Portable unsigned package and offline signer fixture |
