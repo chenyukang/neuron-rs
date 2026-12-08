@@ -11,4 +11,6 @@ Fund recovery takes priority over old Neuron profile compatibility.
 
 Post-quantum accounts use a separate, versioned key and backup format. Restoring an old mnemonic recovers old locks; protecting those funds with a post-quantum lock requires an explicit on-chain transfer.
 
+Version 1 public account descriptors now identify the network and either Neuron's account-0 xpub or a single-signer SLH-DSA public key and parameter ID. They contain no secret material. A Neuron descriptor requires the original BIP-39 mnemonic to recover signing authority; an SLH-DSA descriptor requires a separate backed-up secret key. The latter currently derives a watch-only address using the official deployed lock metadata and cannot sign, receive safely, or migrate funds through this wallet yet.
+
 The current Rust code proves address derivation against Lumos 0.23.0 vectors, can scan exact lock scripts through a synced full-node indexer, and can encrypt an English mnemonic in a new vault file. It can classify broad live-cell categories and sign a reviewed, single-address plain CKB transfer on testnet. It does not yet implement asset-specific balances, a broadcast flow, or a recovery UI.

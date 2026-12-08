@@ -6,12 +6,16 @@ An early Rust rewrite of the [Neuron](https://github.com/nervosnetwork/neuron) C
 
 The current milestone validates Neuron-compatible address derivation, scans address activity through a full-node indexer, and provides a GPUI desktop shell. An encrypted vault uses Argon2id and XChaCha20-Poly1305 with exclusive file creation. An optional read-only inspector can summarize an existing Neuron profile; it never opens keystore contents or chain databases. No legacy profile files are modified.
 
+Public account descriptors are versioned and can represent a Neuron account xpub or a single-signer SLH-DSA public key. The SLH-DSA option currently derives only a watch-only address using the [official quantum-resistant lock](https://github.com/nervosnetwork/quantum-resistant-lock-script); it does not create or protect a post-quantum secret key, sign, or migrate funds. A Neuron mnemonic does not recover a post-quantum account.
+
 ## Build and run
 
 ```sh
 cargo test --workspace
 cargo run -p neuron-cli -- wallet new /path/to/new-wallet.json
 cargo run -p neuron-cli -- wallet import /path/to/new-wallet.json
+cargo run -p neuron-cli -- wallet descriptor /path/to/new-wallet.json --network testnet > /path/to/public-account.json
+cargo run -p neuron-cli -- descriptor-address /path/to/public-account.json --index 0
 cargo run -p neuron-cli -- wallet receive /path/to/new-wallet.json --network testnet
 cargo run -p neuron-cli -- wallet balance /path/to/new-wallet.json --node-url https://testnet.ckb.dev --network testnet
 cargo run -p neuron-cli -- wallet plan /path/to/new-wallet.json --node-url http://127.0.0.1:8114 --network testnet --receiver ckt1... --amount-shannons 10000000000

@@ -12,12 +12,14 @@ use std::str::FromStr;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
+mod descriptor;
 mod discovery;
 mod indexer;
 mod light;
 mod signing;
 mod transfer;
 
+pub use descriptor::{AccountDescriptor, DescriptorError, DescriptorNetwork, RecoveryRequirement};
 pub use discovery::{
     AddressActivity, AddressActivitySource, BranchScan, DiscoveryError, DiscoveryOptions,
     DiscoveryReport, UsedAddress, discover_account,
@@ -84,6 +86,14 @@ impl NeuronAccount {
         Ok(Self {
             public: Xpub::from_priv(&secp, &account.0),
         })
+    }
+
+    pub fn account_xpub(&self) -> Xpub {
+        self.public
+    }
+
+    pub(crate) fn from_xpub(public: Xpub) -> Self {
+        Self { public }
     }
 
     pub fn address(

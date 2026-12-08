@@ -8,10 +8,14 @@ rust-version.workspace = true
 [dependencies]
 bip39 = { version = "2.2", features = ["zeroize"] }
 bitcoin = "0.32"
+blake2b-ref = "0.3"
 ckb-sdk = "5"
 ckb-types = "1.1"
 ckb-jsonrpc-types = "1.2"
+hex = "0.4"
 secp256k1 = "0.30"
+serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 zeroize = "1.8"
 
