@@ -40,10 +40,13 @@ cargo run -p neuron-cli -- wallet sign /path/to/new-wallet.json --node-url http:
 cargo run -p neuron-cli -- wallet send /path/to/new-wallet.json --node-url http://127.0.0.1:8114 --network testnet --receiver ckt1... --amount-shannons 10000000000
 cargo run -p neuron-cli -- wallet dao-deposit-plan /path/to/new-wallet.json --node-url http://127.0.0.1:8114 --network testnet --amount-shannons 12000000000
 cargo run -p neuron-cli -- wallet dao-deposit-sign /path/to/new-wallet.json --node-url http://127.0.0.1:8114 --network testnet --amount-shannons 12000000000
+cargo run -p neuron-cli -- wallet dao-deposit-send /path/to/new-wallet.json --node-url http://127.0.0.1:8114 --network testnet --amount-shannons 12000000000
 cargo run -p neuron-cli -- wallet dao-prepare-plan /path/to/new-wallet.json --node-url http://127.0.0.1:8114 --network testnet --deposit-tx-hash 0x... --deposit-index 0
 cargo run -p neuron-cli -- wallet dao-prepare-sign /path/to/new-wallet.json --node-url http://127.0.0.1:8114 --network testnet --deposit-tx-hash 0x... --deposit-index 0
+cargo run -p neuron-cli -- wallet dao-prepare-send /path/to/new-wallet.json --node-url http://127.0.0.1:8114 --network testnet --deposit-tx-hash 0x... --deposit-index 0
 cargo run -p neuron-cli -- wallet dao-claim-plan /path/to/new-wallet.json --node-url http://127.0.0.1:8114 --network testnet --prepared-tx-hash 0x... --prepared-index 0
 cargo run -p neuron-cli -- wallet dao-claim-sign /path/to/new-wallet.json --node-url http://127.0.0.1:8114 --network testnet --prepared-tx-hash 0x... --prepared-index 0
+cargo run -p neuron-cli -- wallet dao-claim-send /path/to/new-wallet.json --node-url http://127.0.0.1:8114 --network testnet --prepared-tx-hash 0x... --prepared-index 0
 cargo run -p neuron-cli -- inspect /path/to/Neuron/profile
 cargo run -p neuron-cli -- legacy-keystore-descriptor /path/to/neuron-keystore.json --network testnet > /path/to/public-account.json
 cargo run -p neuron-cli -- wallet keystore-import /path/to/neuron-keystore.json /path/to/imported-master-vault.json --network testnet
@@ -77,7 +80,7 @@ All wallet commands and `discover` are unreviewed development previews. **Use on
 
 `descriptor-dao` lists live DAO deposit cells and phase-one withdrawal cells at one address. It reads phase-one cells' original deposit block number from the 8-byte cell data. Reported capacity is nominal cell capacity; `wallet dao-claim-plan` calculates compensation and unlock epoch for a selected position.
 
-`wallet dao-deposit-plan` builds an unsigned deposit to the selected derived address. It checks occupied capacity, plain inputs, the exact DAO output data and script dependency, and the fee. `wallet dao-deposit-sign` requires a reviewed testnet transaction and an interactive `SIGN` confirmation, then prints the signed transaction without submitting it. SDK fixture tests cover construction and witness signing; no funded testnet deposit has been submitted.
+`wallet dao-deposit-plan` builds an unsigned deposit to the selected derived address. It checks occupied capacity, plain inputs, the exact DAO output data and script dependency, and the fee. `wallet dao-deposit-sign` requires a reviewed testnet transaction and an interactive `SIGN` confirmation, then prints the signed transaction without submitting it. The matching `*-send` commands require `SEND`, validate the signed transaction on the node, and submit on testnet. A funded deposit and withdrawal-preparation transaction committed; the claim plan and immaturity guard passed, but a mature claim requires waiting 180 epochs. See [testnet evidence](docs/testnet-evidence.md).
 
 `wallet dao-prepare-plan` builds phase one of DAO withdrawal for one live deposit outpoint. It checks the owning lock, zero-filled deposit data, the deposit block, DAO output capacity and data, selected fee inputs, and the final fee. The fee fixture signs the transaction and verifies that the signed witness still meets the requested fee rate. `wallet dao-prepare-sign` requires `SIGN` on testnet, runs `estimate_cycles`, and prints the transaction without submitting it.
 

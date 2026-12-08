@@ -8,6 +8,7 @@ rust-version.workspace = true
 [dependencies]
 clap = { version = "4.6", features = ["derive"] }
 ckb-sdk = "5"
+ckb-jsonrpc-types = "1.2"
 ckb-types = "1.1"
 hex = "0.4"
 neuron-core = { path = "../neuron-core" }
@@ -16,6 +17,3 @@ neuron-legacy.workspace = true
 rpassword = "7.5"
 serde_json.workspace = true
 zeroize = "1.8"
-
-[dev-dependencies]
-ckb-jsonrpc-types = "1.2"

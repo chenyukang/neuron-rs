@@ -18,7 +18,7 @@ gate passes. Offline CLI fixtures are marked as partial.
 | Fee selection and transaction review | `components/TransactionFeePanel`, `services/tx/transaction-service.ts` | Fee rate and cap; terminal review | Recommended fee source and desktop review |
 | Committed history and details | `services/tx/transaction-service.ts`, `components/HistoryDetailPage` | Exact-address grouped history | Account-wide direction and amount fixtures |
 | Pending, failed, and amended transactions | `services/tx/failed-transaction.ts`, `services/amend-transaction.ts` | Single-hash node status lookup; no local tracking | Mempool, replacement, and restart fixtures |
-| DAO deposit, prepare, claim | `components/NervosDAO`, `services/transaction-sender.ts` | CLI offline plans and testnet signatures | Funded full DAO cycle and desktop flow |
+| DAO deposit, prepare, claim | `components/NervosDAO`, `services/transaction-sender.ts` | Funded testnet deposit and phase-one withdrawal committed; phase-two plan and maturity guard verified | Mature claim after 180 epochs, desktop flow, security review |
 | Multisig configuration and spending | `services/multisig.ts`, `components/MultisigAddressCreateDialog` | Absent | Legacy config import and multi-party signing fixture |
 | Offline transaction signing | `services/offline-sign.ts`, `components/OfflineSign` | Plans and signatures are printed as JSON | Portable unsigned package and offline signer fixture |
 | Personal message signing | `services/sign-message.ts`, `components/SignAndVerify` | CLI sign and old/new verify; Lumos signature vector | Desktop flow and Neuron UI comparison |
