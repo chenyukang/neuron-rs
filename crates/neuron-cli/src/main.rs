@@ -1,11 +1,14 @@
 use ckb_sdk::types::NetworkType;
+use ckb_types::packed::{Byte32, OutPoint};
+use ckb_types::prelude::*;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use neuron_core::{
-    AccountDescriptor, AddressActivitySource, Branch, DaoDepositRequest, DescriptorError,
-    DescriptorNetwork, DiscoveryOptions, DiscoveryReport, IndexerAddressSource,
+    AccountDescriptor, AddressActivitySource, Branch, DaoDepositRequest, DaoPrepareRequest,
+    DescriptorError, DescriptorNetwork, DiscoveryOptions, DiscoveryReport, IndexerAddressSource,
     LightClientAddressSource, NeuronAccount, PostQuantumKey, TransferRequest, discover_account,
-    prepare_dao_deposit, prepare_post_quantum_transfer, prepare_transfer,
-    sign_prepared_dao_deposit, sign_prepared_post_quantum_transfer, sign_prepared_transfer,
+    prepare_dao_deposit, prepare_dao_withdrawal, prepare_post_quantum_transfer, prepare_transfer,
+    sign_prepared_dao_deposit, sign_prepared_dao_withdrawal, sign_prepared_post_quantum_transfer,
+    sign_prepared_transfer,
 };
 use neuron_vault::{
     create, create_post_quantum_key, generate_phrase, unlock, unlock_post_quantum_key,
@@ -180,6 +183,10 @@ enum WalletCommand {
     DaoDepositPlan(DaoDepositArgs),
     /// Review and sign a DAO deposit on testnet; never submits.
     DaoDepositSign(DaoDepositArgs),
+    /// Prepare a DAO deposit cell for withdrawal; phase one, never broadcasts.
+    DaoPreparePlan(DaoPrepareArgs),
+    /// Review and sign DAO withdrawal phase one on testnet; never broadcasts.
+    DaoPrepareSign(DaoPrepareArgs),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -236,6 +243,27 @@ struct DaoDepositArgs {
     network: Network,
     #[arg(long)]
     amount_shannons: u64,
+    #[arg(long, default_value_t = 1_000)]
+    fee_rate: u64,
+    #[arg(long, default_value_t = 100_000_000)]
+    max_fee_shannons: u64,
+    #[arg(long, default_value_t = 0)]
+    sender_index: u32,
+    #[arg(long, value_enum, default_value_t = BranchArg::Receiving)]
+    sender_branch: BranchArg,
+}
+
+#[derive(Args)]
+struct DaoPrepareArgs {
+    path: PathBuf,
+    #[arg(long)]
+    node_url: String,
+    #[arg(long, value_enum)]
+    network: Network,
+    #[arg(long)]
+    deposit_tx_hash: String,
+    #[arg(long)]
+    deposit_index: u32,
     #[arg(long, default_value_t = 1_000)]
     fee_rate: u64,
     #[arg(long, default_value_t = 100_000_000)]
@@ -711,6 +739,8 @@ fn run_wallet(command: WalletCommand) -> Result<(), String> {
         WalletCommand::PqSign(args) => run_post_quantum_transfer(args, true)?,
         WalletCommand::DaoDepositPlan(args) => run_dao_deposit(args, false)?,
         WalletCommand::DaoDepositSign(args) => run_dao_deposit(args, true)?,
+        WalletCommand::DaoPreparePlan(args) => run_dao_prepare(args, false)?,
+        WalletCommand::DaoPrepareSign(args) => run_dao_prepare(args, true)?,
     }
     Ok(())
 }
@@ -790,6 +820,107 @@ fn run_dao_deposit(args: DaoDepositArgs, sign: bool) -> Result<(), String> {
         serde_json::to_string_pretty(&serde_json::json!({
             "signed": true,
             "broadcast": false,
+            "fee_shannons": signed.fee_shannons,
+            "transaction": signed.transaction,
+        }))
+        .map_err(|error| error.to_string())?
+    );
+    Ok(())
+}
+
+fn run_dao_prepare(args: DaoPrepareArgs, sign: bool) -> Result<(), String> {
+    if sign && matches!(args.network, Network::Mainnet) {
+        return Err("DAO withdrawal signing is limited to testnet until security review".into());
+    }
+    if sign && (!std::io::stdin().is_terminal() || !std::io::stdout().is_terminal()) {
+        return Err(
+            "An interactive terminal is required to review and sign a DAO withdrawal".into(),
+        );
+    }
+    let tx_hash_bytes = hex::decode(args.deposit_tx_hash.trim_start_matches("0x"))
+        .map_err(|_| "Deposit transaction hash must be 32 bytes of hexadecimal".to_string())?;
+    let tx_hash = Byte32::from_slice(&tx_hash_bytes)
+        .map_err(|_| "Deposit transaction hash must be 32 bytes of hexadecimal".to_string())?;
+    let deposit_out_point = OutPoint::new_builder()
+        .tx_hash(tx_hash)
+        .index(args.deposit_index)
+        .build();
+    let network = args.network.into();
+    let password = Zeroizing::new(
+        rpassword::prompt_password("Vault password: ")
+            .map_err(|error| format!("Could not read vault password: {error}"))?,
+    );
+    let phrase = unlock(&args.path, &password).map_err(|error| error.to_string())?;
+    drop(password);
+    let account = NeuronAccount::from_mnemonic(&phrase).map_err(|error| error.to_string())?;
+    let sender = account
+        .address(args.sender_branch.into(), args.sender_index, network)
+        .map_err(|error| error.to_string())?;
+    let prepared = prepare_dao_withdrawal(&DaoPrepareRequest {
+        node_url: &args.node_url,
+        network,
+        sender: &sender,
+        deposit_out_point,
+        fee_rate: args.fee_rate,
+        max_fee_shannons: args.max_fee_shannons,
+    })
+    .map_err(|error| error.to_string())?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "action": "dao_prepare_withdrawal",
+            "node_url": args.node_url,
+            "network": match args.network { Network::Mainnet => "mainnet", Network::Testnet => "testnet" },
+            "sender": sender,
+            "deposit_tx_hash": args.deposit_tx_hash,
+            "deposit_index": args.deposit_index,
+            "fee_shannons": prepared.fee_shannons,
+            "indexer_tip_before_build": prepared.indexer_tip_before_build,
+            "signed": false,
+            "broadcast": false,
+            "transaction": prepared.transaction(),
+        }))
+        .map_err(|error| error.to_string())?
+    );
+    if !sign {
+        return Ok(());
+    }
+    print!("Type SIGN after reviewing the full DAO withdrawal transaction above: ");
+    std::io::stdout()
+        .flush()
+        .map_err(|error| error.to_string())?;
+    let mut confirmation = String::new();
+    std::io::stdin()
+        .read_line(&mut confirmation)
+        .map_err(|error| format!("Could not read signing confirmation: {error}"))?;
+    if confirmation.trim_end() != "SIGN" {
+        return Err("DAO withdrawal signing cancelled".into());
+    }
+    let signed = sign_prepared_dao_withdrawal(
+        prepared,
+        &phrase,
+        args.sender_branch.into(),
+        args.sender_index,
+        network,
+        &sender,
+        &args.node_url,
+    )
+    .map_err(|error| error.to_string())?;
+    drop(phrase);
+    let node = ckb_sdk::rpc::CkbRpcClient::new_with_timeout(
+        &args.node_url,
+        std::time::Duration::from_secs(30),
+    )
+    .map_err(|error| error.to_string())?;
+    let cycles = node
+        .estimate_cycles(signed.transaction.inner.clone())
+        .map_err(|error| format!("Signed DAO withdrawal failed script validation: {error}"))?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "signed": true,
+            "broadcast": false,
+            "script_cycles": cycles.cycles.value(),
             "fee_shannons": signed.fee_shannons,
             "transaction": signed.transaction,
         }))
