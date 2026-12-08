@@ -58,7 +58,9 @@ impl PreparedTransfer {
 pub enum TransferError {
     #[error("Sender or receiver address is invalid or belongs to a different network")]
     InvalidAddress,
-    #[error("Plain CKB transfers currently require standard secp256k1 sender and receiver locks")]
+    #[error(
+        "Plain CKB transfers require a standard secp256k1 sender and a standard or officially deployed post-quantum receiver lock"
+    )]
     UnsupportedLock,
     #[error(
         "Post-quantum transfers require the official deployed sender lock and a standard secp256k1 receiver lock"
@@ -115,6 +117,69 @@ pub enum TransferError {
 const MAINNET_PQ_DEP_TX: &str = "4598d00df2f3dc8bc40eee38689a539c94f6cc3720b7a2a6746736daa60f500a";
 const TESTNET_PQ_DEP_TX: &str = "631d9a6049fb1fc3790e89d9daf35abe535b5e754cd8c3404319319710f0b106";
 
+fn is_official_post_quantum_lock(script: &Script, network: NetworkType) -> bool {
+    let (code_hash, hash_type) = match network {
+        NetworkType::Mainnet => (
+            crate::descriptor::MAINNET_PQ_CODE_HASH,
+            ScriptHashType::Type,
+        ),
+        NetworkType::Testnet => (
+            crate::descriptor::TESTNET_PQ_CODE_HASH,
+            ScriptHashType::Data1,
+        ),
+        _ => return false,
+    };
+    script.code_hash().as_slice() == hex::decode(code_hash).expect("fixed code hash")
+        && script.hash_type() == hash_type.into()
+        && script.args().raw_data().len() == 32
+}
+
+fn verify_official_post_quantum_deployment(
+    node: &CkbRpcClient,
+    network: NetworkType,
+) -> Result<OutPoint, TransferError> {
+    let (code_hash, dep_tx) = match network {
+        NetworkType::Mainnet => (crate::descriptor::MAINNET_PQ_CODE_HASH, MAINNET_PQ_DEP_TX),
+        NetworkType::Testnet => (crate::descriptor::TESTNET_PQ_CODE_HASH, TESTNET_PQ_DEP_TX),
+        _ => return Err(TransferError::PostQuantumDeployment),
+    };
+    let expected_hash =
+        ckb_types::packed::Byte32::from_slice(&hex::decode(code_hash).expect("fixed code hash"))
+            .expect("fixed code hash length");
+    let dep_outpoint = OutPoint::new_builder()
+        .tx_hash(
+            ckb_types::packed::Byte32::from_slice(
+                &hex::decode(dep_tx).expect("fixed deployment hash"),
+            )
+            .expect("fixed deployment hash length"),
+        )
+        .index(0u32)
+        .build();
+    let deployment = node.get_live_cell(dep_outpoint.clone().into(), true)?;
+    let cell = deployment
+        .cell
+        .ok_or(TransferError::PostQuantumDeployment)?;
+    if deployment.status != "live" {
+        return Err(TransferError::PostQuantumDeployment);
+    }
+    let actual_hash = if network == NetworkType::Mainnet {
+        CellOutput::from(cell.output)
+            .type_()
+            .to_opt()
+            .ok_or(TransferError::PostQuantumDeployment)?
+            .calc_script_hash()
+    } else {
+        cell.data
+            .ok_or(TransferError::PostQuantumDeployment)?
+            .hash
+            .pack()
+    };
+    if actual_hash != expected_hash {
+        return Err(TransferError::PostQuantumDeployment);
+    }
+    Ok(dep_outpoint)
+}
+
 /// Build a testnet-capable unsigned spend from the official post-quantum lock.
 /// The returned plan has an empty lock witness; the fee has already been sized
 /// using the full SLH-DSA signature placeholder.
@@ -128,9 +193,9 @@ pub fn prepare_post_quantum_transfer(
     }
     let sender_lock = Script::from(&sender);
     let receiver_lock = Script::from(&receiver);
-    let (code_hash, dep_tx) = match request.network {
-        NetworkType::Mainnet => (crate::descriptor::MAINNET_PQ_CODE_HASH, MAINNET_PQ_DEP_TX),
-        NetworkType::Testnet => (crate::descriptor::TESTNET_PQ_CODE_HASH, TESTNET_PQ_DEP_TX),
+    let code_hash = match request.network {
+        NetworkType::Mainnet => crate::descriptor::MAINNET_PQ_CODE_HASH,
+        NetworkType::Testnet => crate::descriptor::TESTNET_PQ_CODE_HASH,
         _ => return Err(TransferError::UnsupportedPostQuantumLock),
     };
     let expected_hash = ckb_types::packed::Byte32::from_slice(
@@ -168,37 +233,7 @@ pub fn prepare_post_quantum_transfer(
         .ok_or(TransferError::MissingGenesis)?;
     let mut cell_deps = DefaultCellDepResolver::from_genesis(&BlockView::from(genesis))
         .map_err(|error| TransferError::CellDeps(error.to_string()))?;
-    let dep_outpoint = OutPoint::new_builder()
-        .tx_hash(
-            ckb_types::packed::Byte32::from_slice(
-                &hex::decode(dep_tx).map_err(|_| TransferError::PostQuantumDeployment)?,
-            )
-            .map_err(|_| TransferError::PostQuantumDeployment)?,
-        )
-        .index(0u32)
-        .build();
-    let deployment = node.get_live_cell(dep_outpoint.clone().into(), true)?;
-    let cell = deployment
-        .cell
-        .ok_or(TransferError::PostQuantumDeployment)?;
-    if deployment.status != "live" {
-        return Err(TransferError::PostQuantumDeployment);
-    }
-    let actual_hash = if request.network == NetworkType::Mainnet {
-        CellOutput::from(cell.output)
-            .type_()
-            .to_opt()
-            .ok_or(TransferError::PostQuantumDeployment)?
-            .calc_script_hash()
-    } else {
-        cell.data
-            .ok_or(TransferError::PostQuantumDeployment)?
-            .hash
-            .pack()
-    };
-    if actual_hash != expected_hash {
-        return Err(TransferError::PostQuantumDeployment);
-    }
+    let dep_outpoint = verify_official_post_quantum_deployment(&node, request.network)?;
     let dep = CellDep::new_builder()
         .out_point(dep_outpoint)
         .dep_type(DepType::Code)
@@ -272,7 +307,10 @@ pub fn prepare_transfer(request: &TransferRequest<'_>) -> Result<PreparedTransfe
     }
     let sender_lock = Script::from(&sender);
     let receiver_lock = Script::from(&receiver);
-    if !is_standard_sighash_lock(&sender_lock) || !is_standard_sighash_lock(&receiver_lock) {
+    let post_quantum_receiver = is_official_post_quantum_lock(&receiver_lock, request.network);
+    if !is_standard_sighash_lock(&sender_lock)
+        || !(is_standard_sighash_lock(&receiver_lock) || post_quantum_receiver)
+    {
         return Err(TransferError::UnsupportedLock);
     }
     let output = CellOutput::new_builder()
@@ -290,6 +328,9 @@ pub fn prepare_transfer(request: &TransferRequest<'_>) -> Result<PreparedTransfe
     let source = IndexerAddressSource::connect(request.node_url, request.network, 10)?;
     let node = CkbRpcClient::new_with_timeout(request.node_url, std::time::Duration::from_secs(15))
         .map_err(|_| TransferError::ClientConfiguration)?;
+    if post_quantum_receiver {
+        verify_official_post_quantum_deployment(&node, request.network)?;
+    }
     let genesis = node
         .get_block_by_number(0u64.into())?
         .ok_or(TransferError::MissingGenesis)?;
@@ -333,7 +374,10 @@ pub fn prepare_send_all(request: &SendAllRequest<'_>) -> Result<PreparedTransfer
     let receiver = parse_address(request.receiver, request.network)?;
     let sender_lock = Script::from(&sender);
     let receiver_lock = Script::from(&receiver);
-    if !is_standard_sighash_lock(&sender_lock) || !is_standard_sighash_lock(&receiver_lock) {
+    let post_quantum_receiver = is_official_post_quantum_lock(&receiver_lock, request.network);
+    if !is_standard_sighash_lock(&sender_lock)
+        || !(is_standard_sighash_lock(&receiver_lock) || post_quantum_receiver)
+    {
         return Err(TransferError::UnsupportedLock);
     }
     if request.fee_rate == 0 || request.max_fee_shannons == 0 {
@@ -346,6 +390,9 @@ pub fn prepare_send_all(request: &SendAllRequest<'_>) -> Result<PreparedTransfer
     source.address_balance(request.sender, request.max_cells)?;
     let node = CkbRpcClient::new_with_timeout(request.node_url, std::time::Duration::from_secs(15))
         .map_err(|_| TransferError::ClientConfiguration)?;
+    if post_quantum_receiver {
+        verify_official_post_quantum_deployment(&node, request.network)?;
+    }
     let genesis = node
         .get_block_by_number(0u64.into())?
         .ok_or(TransferError::MissingGenesis)?;
@@ -620,19 +667,24 @@ mod tests {
     }
 
     #[test]
-    fn reject_post_quantum_receiver_until_unlocking_is_supported() {
+    fn recognize_only_official_post_quantum_receiver_lock() {
         let descriptor = crate::AccountDescriptor::sphincs_plus_single(
             crate::DescriptorNetwork::Mainnet,
             49,
             &[0u8; 32],
         )
         .unwrap();
-        let mut request = request();
         let address = descriptor.post_quantum_address().unwrap();
-        request.receiver = &address;
-        assert!(matches!(
-            prepare_transfer(&request),
-            Err(TransferError::UnsupportedLock)
+        let lock = Script::from(&Address::from_str(&address).unwrap());
+        assert!(is_official_post_quantum_lock(&lock, NetworkType::Mainnet));
+        assert!(!is_official_post_quantum_lock(&lock, NetworkType::Testnet));
+        let unknown = lock
+            .as_builder()
+            .args(Bytes::from(vec![0u8; 31]).pack())
+            .build();
+        assert!(!is_official_post_quantum_lock(
+            &unknown,
+            NetworkType::Mainnet
         ));
     }
 

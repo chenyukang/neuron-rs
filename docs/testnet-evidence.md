@@ -1,0 +1,24 @@
+# Disposable Pudge testnet round trips
+
+Observed on 2026-12-08 using public CKB testnet RPCs and a newly generated,
+disposable 24-word wallet. The mnemonic, passwords, and post-quantum secret are
+not recorded here. Every listed transaction returned `committed` from the
+wallet's node-status query, which rechecks the canonical block reference.
+
+| Step | Transaction hash | Block | Observed result |
+| --- | --- | ---: | --- |
+| Faucet funding | `0xfda9b52fc70b44b7bcc1e8dd1ccb4ff75e2e1cd561a47004e65d6cf6ff85ffc5` | 23317600 | Address 0 held 10,000 CKB |
+| Standard send | `0xa5df63945d6f0969f2e1f20fdbc5f753aab36e16c4ff85d5141966e562190ee2` | 23317624 | Address 1 received 100 CKB; fee 464 shannons; live script check 1,651,988 cycles |
+| Send all | `0xb0445da4bd1cc24b478d18f7edc420011b2909dd0b15915e3337db36af342c9f` | 23317661 | Address 1's one plain cell moved to address 2, 9,999,999,645 shannons after a 355 shannon fee; live script check 1,641,201 cycles |
+| Fund post-quantum lock | `0xf8c501f664a1e965e345e9bb00c72d2d320f5410b29a90c90184cb178e83b69e` | 23317839 | Address 0 sent 1,000 CKB to the official SLH-DSA lock; fee 476 shannons; live script check 1,660,292 cycles |
+| Post-quantum spend | `0x4f28d64f1ffc624ac8c23fd50c11e2c86f4750d02d84af13aa522ebfbe0cb488` | 23317864 | Post-quantum address sent 500 CKB to address 2; fee 8,304 shannons; live script check 12,485,789 cycles |
+
+After the last transaction, the full-node indexer reported 49,999,991,696
+shannons in the post-quantum change cell and 59,999,999,645 shannons across
+two plain cells at address 2. The observed amounts reconcile with both
+transaction plans and their fees. The standard address and post-quantum
+address were derived from different secrets.
+
+This proves one funded testnet path for each listed operation. It does not
+cover mainnet signing, recovery from an independent backup, a second RPC
+implementation, desktop interaction, or a security review.

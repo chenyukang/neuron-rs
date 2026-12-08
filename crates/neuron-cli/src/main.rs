@@ -255,6 +255,8 @@ enum WalletCommand {
     PqPlan(PqTransferArgs),
     /// Review and sign a post-quantum transfer on testnet; never broadcasts.
     PqSign(PqTransferArgs),
+    /// Review, sign, and submit a post-quantum transfer on testnet only.
+    PqSend(PqTransferArgs),
     /// Prepare an unsigned DAO deposit for one derived address.
     DaoDepositPlan(DaoDepositArgs),
     /// Review and sign a DAO deposit on testnet; never submits.
@@ -1090,8 +1092,9 @@ fn run_wallet(command: WalletCommand) -> Result<(), String> {
         WalletCommand::Plan(args) => run_transfer(args, TransferAction::Plan)?,
         WalletCommand::Sign(args) => run_transfer(args, TransferAction::Sign)?,
         WalletCommand::Send(args) => run_transfer(args, TransferAction::Send)?,
-        WalletCommand::PqPlan(args) => run_post_quantum_transfer(args, false)?,
-        WalletCommand::PqSign(args) => run_post_quantum_transfer(args, true)?,
+        WalletCommand::PqPlan(args) => run_post_quantum_transfer(args, TransferAction::Plan)?,
+        WalletCommand::PqSign(args) => run_post_quantum_transfer(args, TransferAction::Sign)?,
+        WalletCommand::PqSend(args) => run_post_quantum_transfer(args, TransferAction::Send)?,
         WalletCommand::DaoDepositPlan(args) => run_dao_deposit(args, false)?,
         WalletCommand::DaoDepositSign(args) => run_dao_deposit(args, true)?,
         WalletCommand::DaoPreparePlan(args) => run_dao_prepare(args, false)?,
@@ -1573,11 +1576,13 @@ fn run_transfer(args: TransferArgs, action: TransferAction) -> Result<(), String
     Ok(())
 }
 
-fn run_post_quantum_transfer(args: PqTransferArgs, sign: bool) -> Result<(), String> {
-    if sign && matches!(args.network, Network::Mainnet) {
-        return Err("Post-quantum signing is limited to testnet until a funded round trip and security review".into());
+fn run_post_quantum_transfer(args: PqTransferArgs, action: TransferAction) -> Result<(), String> {
+    if action != TransferAction::Plan && matches!(args.network, Network::Mainnet) {
+        return Err("Post-quantum signing is limited to testnet until the wallet security review and mainnet acceptance".into());
     }
-    if sign && (!std::io::stdin().is_terminal() || !std::io::stdout().is_terminal()) {
+    if action != TransferAction::Plan
+        && (!std::io::stdin().is_terminal() || !std::io::stdout().is_terminal())
+    {
         return Err("An interactive terminal is required to review and sign a transfer".into());
     }
     let key = unlock_post_quantum_vault(&args.path)?;
@@ -1607,14 +1612,20 @@ fn run_post_quantum_transfer(args: PqTransferArgs, sign: bool) -> Result<(), Str
             "indexer_tip_before_build": prepared.indexer_tip_before_build,
             "signed": false,
             "broadcast": false,
+            "submit_after_confirmation": action == TransferAction::Send,
             "transaction": prepared.transaction(),
         }))
         .map_err(|error| error.to_string())?
     );
-    if !sign {
+    if action == TransferAction::Plan {
         return Ok(());
     }
-    print!("Type SIGN after reviewing the full post-quantum transaction above: ");
+    let confirmation_word = if action == TransferAction::Send {
+        "SEND"
+    } else {
+        "SIGN"
+    };
+    print!("Type {confirmation_word} after reviewing the full post-quantum transaction above: ");
     std::io::stdout()
         .flush()
         .map_err(|error| error.to_string())?;
@@ -1622,7 +1633,7 @@ fn run_post_quantum_transfer(args: PqTransferArgs, sign: bool) -> Result<(), Str
     std::io::stdin()
         .read_line(&mut confirmation)
         .map_err(|error| format!("Could not read signing confirmation: {error}"))?;
-    if confirmation.trim_end() != "SIGN" {
+    if confirmation.trim_end() != confirmation_word {
         return Err("Post-quantum signing cancelled".into());
     }
     let signed = sign_prepared_post_quantum_transfer(prepared, &key, &sender, &args.node_url)
@@ -1637,6 +1648,24 @@ fn run_post_quantum_transfer(args: PqTransferArgs, sign: bool) -> Result<(), Str
         .map_err(|error| {
             format!("Signed post-quantum transaction failed script validation: {error}")
         })?;
+    if action == TransferAction::Send {
+        let expected_hash = signed.transaction.hash.clone();
+        println!("Script cycles: {}", cycles.cycles.value());
+        println!("Expected transaction hash: {expected_hash:#x}");
+        println!("Submitting to the selected testnet node...");
+        let returned_hash = node
+            .send_transaction(signed.transaction.inner, None)
+            .map_err(|error| {
+                format!("Submission result is uncertain for {expected_hash:#x}: {error}")
+            })?;
+        if returned_hash != expected_hash {
+            return Err(format!(
+                "Node returned a different hash after submission; check {expected_hash:#x} and {returned_hash:#x} on the selected node"
+            ));
+        }
+        println!("Submitted transaction: {returned_hash:#x}");
+        return Ok(());
+    }
     println!(
         "{}",
         serde_json::to_string_pretty(&serde_json::json!({
@@ -1721,7 +1750,7 @@ fn print_post_quantum_identity(key: &PostQuantumKey, network: Network) -> Result
         descriptor.to_json().map_err(|error| error.to_string())?
     );
     println!(
-        "Do not fund this address yet; a funded testnet round trip and wallet security review are incomplete."
+        "Use only disposable testnet funds; the desktop migration flow and wallet security review are incomplete."
     );
     Ok(())
 }
@@ -1889,11 +1918,24 @@ mod tests {
             fee_rate: 1_000,
             max_fee_shannons: 100_000_000,
         };
-        assert!(
-            run_post_quantum_transfer(args, true)
+        for action in [TransferAction::Sign, TransferAction::Send] {
+            assert!(
+                run_post_quantum_transfer(
+                    PqTransferArgs {
+                        path: args.path.clone(),
+                        node_url: args.node_url.clone(),
+                        network: Network::Mainnet,
+                        receiver: args.receiver.clone(),
+                        amount_shannons: args.amount_shannons,
+                        fee_rate: args.fee_rate,
+                        max_fee_shannons: args.max_fee_shannons,
+                    },
+                    action,
+                )
                 .unwrap_err()
                 .contains("limited to testnet")
-        );
+            );
+        }
     }
 
     #[test]
