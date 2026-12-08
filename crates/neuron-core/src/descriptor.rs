@@ -133,6 +133,18 @@ impl AccountDescriptor {
         }
     }
 
+    pub fn neuron_account(&self) -> Result<Option<NeuronAccount>, DescriptorError> {
+        self.validate()?;
+        match &self.account {
+            AccountIdentity::NeuronSecp256k1 { account_xpub } => {
+                let public = Xpub::from_str(account_xpub)
+                    .map_err(|_| DescriptorError::InvalidNeuronAccountKey)?;
+                Ok(Some(NeuronAccount::from_xpub(public)))
+            }
+            AccountIdentity::SphincsPlusSingle { .. } => Ok(None),
+        }
+    }
+
     pub fn address(&self, branch: Branch, index: u32) -> Result<String, DescriptorError> {
         self.validate()?;
         match &self.account {
@@ -232,6 +244,17 @@ mod tests {
             loaded.address(Branch::Receiving, 0).unwrap(),
             account
                 .address(Branch::Receiving, 0, NetworkType::Mainnet)
+                .unwrap()
+        );
+        assert_eq!(
+            loaded
+                .neuron_account()
+                .unwrap()
+                .unwrap()
+                .address(Branch::Change, 0, NetworkType::Mainnet)
+                .unwrap(),
+            account
+                .address(Branch::Change, 0, NetworkType::Mainnet)
                 .unwrap()
         );
     }
