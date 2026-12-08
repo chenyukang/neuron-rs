@@ -8,10 +8,10 @@ use ckb_sdk::traits::{
     TransactionDependencyProvider,
 };
 use ckb_sdk::tx_builder::{CapacityBalancer, TxBuilder, transfer::CapacityTransferBuilder};
-use ckb_sdk::types::{Address, NetworkType};
+use ckb_sdk::types::{Address, NetworkType, ScriptId};
 use ckb_types::bytes::Bytes;
-use ckb_types::core::{BlockView, Capacity, ScriptHashType, TransactionView};
-use ckb_types::packed::{CellOutput, Script, WitnessArgs};
+use ckb_types::core::{BlockView, Capacity, DepType, ScriptHashType, TransactionView};
+use ckb_types::packed::{CellDep, CellOutput, OutPoint, Script, WitnessArgs};
 use ckb_types::prelude::*;
 use std::collections::HashMap;
 use std::str::FromStr;
@@ -47,6 +47,10 @@ pub enum TransferError {
     InvalidAddress,
     #[error("Plain CKB transfers currently require standard secp256k1 sender and receiver locks")]
     UnsupportedLock,
+    #[error(
+        "Post-quantum transfers require the official deployed sender lock and a standard secp256k1 receiver lock"
+    )]
+    UnsupportedPostQuantumLock,
     #[error("Transfer amount and fee settings must be greater than zero")]
     InvalidAmountOrFee,
     #[error(
@@ -79,6 +83,160 @@ pub enum TransferError {
     CapacityOverflow,
     #[error("Invalid receiver cell capacity")]
     Capacity,
+    #[error(
+        "The official post-quantum script deployment is missing or differs from the pinned code hash"
+    )]
+    PostQuantumDeployment,
+    #[error("The post-quantum witness placeholder is missing or malformed")]
+    InvalidPostQuantumPlaceholder,
+}
+
+const MAINNET_PQ_DEP_TX: &str = "4598d00df2f3dc8bc40eee38689a539c94f6cc3720b7a2a6746736daa60f500a";
+const TESTNET_PQ_DEP_TX: &str = "631d9a6049fb1fc3790e89d9daf35abe535b5e754cd8c3404319319710f0b106";
+
+/// Build a testnet-capable unsigned spend from the official post-quantum lock.
+/// The returned plan has an empty lock witness; the fee has already been sized
+/// using the full SLH-DSA signature placeholder.
+pub fn prepare_post_quantum_transfer(
+    request: &TransferRequest<'_>,
+) -> Result<PreparedTransfer, TransferError> {
+    let sender = parse_address(request.sender, request.network)?;
+    let receiver = parse_address(request.receiver, request.network)?;
+    if request.amount_shannons == 0 || request.fee_rate == 0 || request.max_fee_shannons == 0 {
+        return Err(TransferError::InvalidAmountOrFee);
+    }
+    let sender_lock = Script::from(&sender);
+    let receiver_lock = Script::from(&receiver);
+    let (code_hash, dep_tx) = match request.network {
+        NetworkType::Mainnet => (crate::descriptor::MAINNET_PQ_CODE_HASH, MAINNET_PQ_DEP_TX),
+        NetworkType::Testnet => (crate::descriptor::TESTNET_PQ_CODE_HASH, TESTNET_PQ_DEP_TX),
+        _ => return Err(TransferError::UnsupportedPostQuantumLock),
+    };
+    let expected_hash = ckb_types::packed::Byte32::from_slice(
+        &hex::decode(code_hash).map_err(|_| TransferError::PostQuantumDeployment)?,
+    )
+    .map_err(|_| TransferError::PostQuantumDeployment)?;
+    let expected_hash_type = if request.network == NetworkType::Mainnet {
+        ScriptHashType::Type
+    } else {
+        ScriptHashType::Data1
+    };
+    if sender_lock.code_hash() != expected_hash
+        || sender_lock.hash_type() != expected_hash_type.into()
+        || sender_lock.args().raw_data().len() != 32
+        || !is_standard_sighash_lock(&receiver_lock)
+    {
+        return Err(TransferError::UnsupportedPostQuantumLock);
+    }
+    let output = CellOutput::new_builder()
+        .capacity(request.amount_shannons)
+        .lock(receiver_lock)
+        .build();
+    let required = output
+        .occupied_capacity(Capacity::zero())
+        .map_err(|_| TransferError::Capacity)?
+        .as_u64();
+    if request.amount_shannons < required {
+        return Err(TransferError::BelowOccupiedCapacity { required });
+    }
+    let source = IndexerAddressSource::connect(request.node_url, request.network, 10)?;
+    let node = CkbRpcClient::new_with_timeout(request.node_url, std::time::Duration::from_secs(15))
+        .map_err(|_| TransferError::ClientConfiguration)?;
+    let genesis = node
+        .get_block_by_number(0u64.into())?
+        .ok_or(TransferError::MissingGenesis)?;
+    let mut cell_deps = DefaultCellDepResolver::from_genesis(&BlockView::from(genesis))
+        .map_err(|error| TransferError::CellDeps(error.to_string()))?;
+    let dep_outpoint = OutPoint::new_builder()
+        .tx_hash(
+            ckb_types::packed::Byte32::from_slice(
+                &hex::decode(dep_tx).map_err(|_| TransferError::PostQuantumDeployment)?,
+            )
+            .map_err(|_| TransferError::PostQuantumDeployment)?,
+        )
+        .index(0u32)
+        .build();
+    let deployment = node.get_live_cell(dep_outpoint.clone().into(), true)?;
+    let cell = deployment
+        .cell
+        .ok_or(TransferError::PostQuantumDeployment)?;
+    if deployment.status != "live" {
+        return Err(TransferError::PostQuantumDeployment);
+    }
+    let actual_hash = if request.network == NetworkType::Mainnet {
+        CellOutput::from(cell.output)
+            .type_()
+            .to_opt()
+            .ok_or(TransferError::PostQuantumDeployment)?
+            .calc_script_hash()
+    } else {
+        cell.data
+            .ok_or(TransferError::PostQuantumDeployment)?
+            .hash
+            .pack()
+    };
+    if actual_hash != expected_hash {
+        return Err(TransferError::PostQuantumDeployment);
+    }
+    let dep = CellDep::new_builder()
+        .out_point(dep_outpoint)
+        .dep_type(DepType::Code)
+        .build();
+    cell_deps.insert(ScriptId::from(&sender_lock), dep, "SLH-DSA lock".into());
+    let header_deps = DefaultHeaderDepResolver::new(request.node_url);
+    let tx_deps = DefaultTransactionDependencyProvider::new(request.node_url, 10);
+    let mut collector = DefaultCellCollector::new_with_timeout(
+        request.node_url,
+        std::time::Duration::from_secs(15),
+    )
+    .map_err(|_| TransferError::CollectorConfiguration)?;
+    collector.set_acceptable_indexer_leftbehind(10);
+    let tx = build_balanced_transfer_with_placeholder(
+        sender_lock.clone(),
+        output.clone(),
+        PlaceholderFee {
+            rate: request.fee_rate,
+            lock_bytes: 5 + crate::PQ_PUBLIC_KEY_BYTES + crate::PQ_SIGNATURE_BYTES,
+        },
+        &mut collector,
+        &cell_deps,
+        &header_deps,
+        &tx_deps,
+    )?;
+    let fee_shannons = validate_plain_transfer(&tx, &sender_lock, &output, &tx_deps)?;
+    if fee_shannons > request.max_fee_shannons {
+        return Err(TransferError::FeeTooHigh {
+            actual: fee_shannons,
+            limit: request.max_fee_shannons,
+        });
+    }
+    let witness = tx
+        .witnesses()
+        .get(0)
+        .ok_or(TransferError::InvalidPostQuantumPlaceholder)?
+        .raw_data();
+    let witness = WitnessArgs::from_slice(&witness)
+        .map_err(|_| TransferError::InvalidPostQuantumPlaceholder)?;
+    if witness.lock().to_opt().is_none_or(|lock| {
+        let bytes = lock.raw_data();
+        bytes.len() != 5 + crate::PQ_PUBLIC_KEY_BYTES + crate::PQ_SIGNATURE_BYTES
+            || bytes.iter().any(|byte| *byte != 0)
+    }) {
+        return Err(TransferError::InvalidPostQuantumPlaceholder);
+    }
+    let mut witnesses: Vec<_> = tx.witnesses().into_iter().collect();
+    witnesses[0] = witness
+        .as_builder()
+        .lock(Option::<Bytes>::None.pack())
+        .build()
+        .as_bytes()
+        .pack();
+    let unsigned = tx.as_advanced_builder().set_witnesses(witnesses).build();
+    Ok(PreparedTransfer {
+        fee_shannons,
+        indexer_tip_before_build: source.initial_indexer_tip(),
+        unsigned,
+    })
 }
 
 /// Build an unsigned, single-address plain CKB transfer from a synced full node.
@@ -321,12 +479,8 @@ mod tests {
 
     #[test]
     fn post_quantum_fee_reserves_the_full_witness_size() {
-        let descriptor = crate::AccountDescriptor::sphincs_plus_single(
-            crate::DescriptorNetwork::Testnet,
-            49,
-            &[7u8; 32],
-        )
-        .unwrap();
+        let key = crate::PostQuantumKey::generate().unwrap();
+        let descriptor = key.descriptor(crate::DescriptorNetwork::Testnet).unwrap();
         let sender =
             Script::from(&Address::from_str(&descriptor.post_quantum_address().unwrap()).unwrap());
         let receiver = Script::from(&Address::from_str(request().receiver).unwrap());
@@ -361,6 +515,41 @@ mod tests {
             5 + crate::PQ_PUBLIC_KEY_BYTES + crate::PQ_SIGNATURE_BYTES
         );
         context.verify_tx_fee(&tx, 1_000).unwrap();
+        let mut witnesses: Vec<_> = tx.witnesses().into_iter().collect();
+        witnesses[0] = witness
+            .as_builder()
+            .lock(Option::<Bytes>::None.pack())
+            .build()
+            .as_bytes()
+            .pack();
+        let unsigned = tx.as_advanced_builder().set_witnesses(witnesses).build();
+        let prepared = PreparedTransfer {
+            fee_shannons: 1_000_000,
+            indexer_tip_before_build: 0,
+            unsigned: unsigned.clone(),
+        };
+        let signed = crate::post_quantum_tx::sign_prepared_with_provider(
+            prepared,
+            &key,
+            &Script::from(&Address::from_str(&descriptor.post_quantum_address().unwrap()).unwrap()),
+            &context,
+        )
+        .unwrap();
+        assert_eq!(
+            signed.transaction.hash,
+            JsonTransactionView::from(unsigned).hash
+        );
+        let signed_packed: ckb_types::packed::Transaction = signed.transaction.inner.into();
+        let signed_view = signed_packed.into_view();
+        context.verify_tx_fee(&signed_view, 1_000).unwrap();
+    }
+
+    #[test]
+    fn post_quantum_transfer_requires_a_deployed_sender_lock() {
+        assert!(matches!(
+            prepare_post_quantum_transfer(&request()),
+            Err(TransferError::UnsupportedPostQuantumLock)
+        ));
     }
 
     #[test]

@@ -42,10 +42,13 @@ pub use post_quantum::{
 };
 pub use post_quantum_tx::{
     PostQuantumTransactionError, message_all as post_quantum_message_all,
-    sign_transaction as sign_post_quantum_transaction,
+    sign_prepared_post_quantum_transfer, sign_transaction as sign_post_quantum_transaction,
 };
 pub use signing::{SignError, SignedTransfer, sign_prepared_transfer};
-pub use transfer::{PreparedTransfer, TransferError, TransferRequest, prepare_transfer};
+pub use transfer::{
+    PreparedTransfer, TransferError, TransferRequest, prepare_post_quantum_transfer,
+    prepare_transfer,
+};
 
 pub const NEURON_ACCOUNT_PATH: &str = "m/44'/309'/0'";
 

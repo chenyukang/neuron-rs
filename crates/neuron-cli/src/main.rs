@@ -4,7 +4,8 @@ use neuron_core::{
     AccountDescriptor, AddressActivitySource, Branch, DaoDepositRequest, DescriptorError,
     DescriptorNetwork, DiscoveryOptions, DiscoveryReport, IndexerAddressSource,
     LightClientAddressSource, NeuronAccount, PostQuantumKey, TransferRequest, discover_account,
-    prepare_dao_deposit, prepare_transfer, sign_prepared_dao_deposit, sign_prepared_transfer,
+    prepare_dao_deposit, prepare_post_quantum_transfer, prepare_transfer,
+    sign_prepared_dao_deposit, sign_prepared_post_quantum_transfer, sign_prepared_transfer,
 };
 use neuron_vault::{
     create, create_post_quantum_key, generate_phrase, unlock, unlock_post_quantum_key,
@@ -171,6 +172,10 @@ enum WalletCommand {
     Sign(TransferArgs),
     /// Review, sign, and submit a plain CKB transfer on testnet only.
     Send(TransferArgs),
+    /// Prepare an unsigned post-quantum CKB transfer; never broadcasts.
+    PqPlan(PqTransferArgs),
+    /// Review and sign a post-quantum transfer on testnet; never broadcasts.
+    PqSign(PqTransferArgs),
     /// Prepare an unsigned DAO deposit for one derived address.
     DaoDepositPlan(DaoDepositArgs),
     /// Review and sign a DAO deposit on testnet; never submits.
@@ -203,6 +208,23 @@ struct TransferArgs {
     sender_index: u32,
     #[arg(long, value_enum, default_value_t = BranchArg::Receiving)]
     sender_branch: BranchArg,
+}
+
+#[derive(Args)]
+struct PqTransferArgs {
+    path: PathBuf,
+    #[arg(long)]
+    node_url: String,
+    #[arg(long, value_enum)]
+    network: Network,
+    #[arg(long)]
+    receiver: String,
+    #[arg(long)]
+    amount_shannons: u64,
+    #[arg(long, default_value_t = 1_000)]
+    fee_rate: u64,
+    #[arg(long, default_value_t = 100_000_000)]
+    max_fee_shannons: u64,
 }
 
 #[derive(Args)]
@@ -685,6 +707,8 @@ fn run_wallet(command: WalletCommand) -> Result<(), String> {
         WalletCommand::Plan(args) => run_transfer(args, TransferAction::Plan)?,
         WalletCommand::Sign(args) => run_transfer(args, TransferAction::Sign)?,
         WalletCommand::Send(args) => run_transfer(args, TransferAction::Send)?,
+        WalletCommand::PqPlan(args) => run_post_quantum_transfer(args, false)?,
+        WalletCommand::PqSign(args) => run_post_quantum_transfer(args, true)?,
         WalletCommand::DaoDepositPlan(args) => run_dao_deposit(args, false)?,
         WalletCommand::DaoDepositSign(args) => run_dao_deposit(args, true)?,
     }
@@ -896,6 +920,84 @@ fn run_transfer(args: TransferArgs, action: TransferAction) -> Result<(), String
     Ok(())
 }
 
+fn run_post_quantum_transfer(args: PqTransferArgs, sign: bool) -> Result<(), String> {
+    if sign && matches!(args.network, Network::Mainnet) {
+        return Err("Post-quantum signing is limited to testnet until a funded round trip and security review".into());
+    }
+    if sign && (!std::io::stdin().is_terminal() || !std::io::stdout().is_terminal()) {
+        return Err("An interactive terminal is required to review and sign a transfer".into());
+    }
+    let key = unlock_post_quantum_vault(&args.path)?;
+    let sender = key
+        .descriptor(args.network.into())
+        .and_then(|descriptor| descriptor.post_quantum_address().map_err(Into::into))
+        .map_err(|error| error.to_string())?;
+    let prepared = prepare_post_quantum_transfer(&TransferRequest {
+        node_url: &args.node_url,
+        network: args.network.into(),
+        sender: &sender,
+        receiver: &args.receiver,
+        amount_shannons: args.amount_shannons,
+        fee_rate: args.fee_rate,
+        max_fee_shannons: args.max_fee_shannons,
+    })
+    .map_err(|error| error.to_string())?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "node_url": args.node_url,
+            "network": match args.network { Network::Mainnet => "mainnet", Network::Testnet => "testnet" },
+            "sender": sender,
+            "receiver": args.receiver,
+            "amount_shannons": args.amount_shannons,
+            "fee_shannons": prepared.fee_shannons,
+            "indexer_tip_before_build": prepared.indexer_tip_before_build,
+            "signed": false,
+            "broadcast": false,
+            "transaction": prepared.transaction(),
+        }))
+        .map_err(|error| error.to_string())?
+    );
+    if !sign {
+        return Ok(());
+    }
+    print!("Type SIGN after reviewing the full post-quantum transaction above: ");
+    std::io::stdout()
+        .flush()
+        .map_err(|error| error.to_string())?;
+    let mut confirmation = String::new();
+    std::io::stdin()
+        .read_line(&mut confirmation)
+        .map_err(|error| format!("Could not read signing confirmation: {error}"))?;
+    if confirmation.trim_end() != "SIGN" {
+        return Err("Post-quantum signing cancelled".into());
+    }
+    let signed = sign_prepared_post_quantum_transfer(prepared, &key, &sender, &args.node_url)
+        .map_err(|error| error.to_string())?;
+    let node = ckb_sdk::rpc::CkbRpcClient::new_with_timeout(
+        &args.node_url,
+        std::time::Duration::from_secs(30),
+    )
+    .map_err(|error| error.to_string())?;
+    let cycles = node
+        .estimate_cycles(signed.transaction.inner.clone())
+        .map_err(|error| {
+            format!("Signed post-quantum transaction failed script validation: {error}")
+        })?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "signed": true,
+            "broadcast": false,
+            "script_cycles": cycles.cycles.value(),
+            "fee_shannons": signed.fee_shannons,
+            "transaction": signed.transaction,
+        }))
+        .map_err(|error| error.to_string())?
+    );
+    Ok(())
+}
+
 fn prompt_new_password() -> Result<Zeroizing<String>, String> {
     let password = Zeroizing::new(
         rpassword::prompt_password("New vault password: ")
@@ -961,5 +1063,23 @@ mod tests {
         assert_eq!(&secret[..], &[0xab; 64]);
         assert!(parse_post_quantum_secret(&"ab".repeat(63)).is_err());
         assert!(parse_post_quantum_secret(&"zz".repeat(64)).is_err());
+    }
+
+    #[test]
+    fn post_quantum_signing_rejects_mainnet_before_unlocking() {
+        let args = PqTransferArgs {
+            path: PathBuf::from("missing-vault.json"),
+            node_url: "http://127.0.0.1:1".into(),
+            network: Network::Mainnet,
+            receiver: "invalid".into(),
+            amount_shannons: 100_000_000,
+            fee_rate: 1_000,
+            max_fee_shannons: 100_000_000,
+        };
+        assert!(
+            run_post_quantum_transfer(args, true)
+                .unwrap_err()
+                .contains("limited to testnet")
+        );
     }
 }

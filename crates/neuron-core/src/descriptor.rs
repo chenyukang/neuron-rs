@@ -14,9 +14,9 @@ use thiserror::Error;
 use crate::{Branch, NeuronAccount};
 
 const VERSION: u8 = 1;
-const MAINNET_PQ_CODE_HASH: &str =
+pub(crate) const MAINNET_PQ_CODE_HASH: &str =
     "302d35982f865ebcbedb9a9360e40530ed32adb8e10b42fbbe70d8312ff7cedf";
-const TESTNET_PQ_CODE_HASH: &str =
+pub(crate) const TESTNET_PQ_CODE_HASH: &str =
     "147ecbb5c5127d982ee1362d2c2bb4267803da2eb006d150e88af6caaa0a7eaf";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
