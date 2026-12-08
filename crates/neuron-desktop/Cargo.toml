@@ -7,4 +7,5 @@ rust-version.workspace = true
 
 [dependencies]
 gpui-kit = "=0.13.0"
-neuron-legacy.workspace = true
+ckb-sdk = "5"
+neuron-core = { path = "../neuron-core" }

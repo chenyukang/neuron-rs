@@ -20,7 +20,7 @@ cargo run -p neuron-cli -- inspect /path/to/Neuron/profile
 cargo run -p neuron-cli -- discover --node-url http://127.0.0.1:8114 --network mainnet
 cargo run -p neuron-cli -- light register --node-url http://127.0.0.1:9000 --network testnet --address ckt1...
 cargo run -p neuron-cli -- light activity --node-url http://127.0.0.1:9000 --network testnet --address ckt1...
-cargo run -p neuron-desktop -- /path/to/Neuron/profile
+cargo run -p neuron-desktop
 ```
 
 All wallet commands and `discover` are unreviewed development previews. **Use only disposable test wallets, not real funds.** `wallet new` displays a 24-word phrase only in a terminal; write it down offline and verify the backup before funding it. The password and imported phrase are entered through masked prompts, never as command-line arguments. Vault files are created without replacing existing files. On Unix, they have mode `0600`; Windows file access controls have not been validated. The vault format is versioned, but no external security review or recovery drill has been completed.
@@ -30,6 +30,8 @@ All wallet commands and `discover` are unreviewed development previews. **Use on
 `wallet plan` prepares an unsigned, single derived-address transfer using plain mature CKB cells. Amounts are in shannons (100,000,000 shannons = 1 CKB). It checks minimum output capacity and limits the calculated fee to 1 CKB by default. `wallet sign` displays the full plan and requires the exact interactive confirmation `SIGN`, then prints a signed transaction without broadcasting. Signing is currently limited to testnet. These paths have been tested against SDK fixtures, but have not yet been exercised against a live node or independently reviewed.
 
 `wallet balance` classifies live capacity at one derived address into plain, DAO, typed, and untyped data cells. It is a chain snapshot, not the amount available to spend: pending transactions and maturity are handled during transaction building. It fails if the indexer tip changes during pagination or the configured cell limit is reached. The full-node adapter and an empty-address balance query passed a read-only public testnet probe; a funded-address test is still pending.
+
+The desktop window currently supports watch-only balance checks for a single address. It starts on testnet and allows switching networks and editing the full-node RPC URL. RPC work runs off the UI thread, and changing inputs invalidates an in-flight result. Mnemonic and password entry remain in the terminal preview while desktop secret handling is being designed. The desktop code compiles on macOS, but interactive behavior has not been checked by driving the UI.
 
 The light-client adapter requires explicit script registration from genesis. `light register` updates the local light client's filter state and can trigger a long historical sync. `light activity` refuses unregistered scripts, registrations that start after genesis, and scripts whose indexed capacity height has not reached the reported tip. Light-client integration has a mocked safety test but no live-client acceptance test yet. Full account discovery needs batch registration and sync orchestration before light mode is complete.
 
