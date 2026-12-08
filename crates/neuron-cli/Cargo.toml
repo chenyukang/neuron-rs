@@ -8,6 +8,7 @@ rust-version.workspace = true
 [dependencies]
 clap = { version = "4.6", features = ["derive"] }
 ckb-sdk = "5"
+hex = "0.4"
 neuron-core = { path = "../neuron-core" }
 neuron-vault = { path = "../neuron-vault" }
 neuron-legacy.workspace = true
