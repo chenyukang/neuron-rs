@@ -56,6 +56,18 @@ enum Command {
         #[arg(long, default_value_t = 1_000)]
         max_entries: u32,
     },
+    /// List live DAO cells for one public descriptor address.
+    DescriptorDao {
+        path: PathBuf,
+        #[arg(long)]
+        node_url: String,
+        #[arg(long, value_enum, default_value_t = BranchArg::Receiving)]
+        branch: BranchArg,
+        #[arg(long, default_value_t = 0)]
+        index: u32,
+        #[arg(long, default_value_t = 1_000)]
+        max_cells: u32,
+    },
     /// Work with a locally running CKB light client.
     Light {
         #[command(subcommand)]
@@ -294,6 +306,29 @@ fn run() -> Result<(), String> {
                 serde_json::to_string_pretty(&serde_json::json!({
                     "address": address,
                     "history": history,
+                }))
+                .map_err(|error| error.to_string())?
+            );
+        }
+        Command::DescriptorDao {
+            path,
+            node_url,
+            branch,
+            index,
+            max_cells,
+        } => {
+            let descriptor = load_descriptor(&path)?;
+            let address = descriptor_address(&descriptor, branch, index)?;
+            let source = IndexerAddressSource::connect(&node_url, descriptor.network().into(), 10)
+                .map_err(|error| error.to_string())?;
+            let dao = source
+                .dao_positions(&address, max_cells)
+                .map_err(|error| error.to_string())?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "address": address,
+                    "dao": dao,
                 }))
                 .map_err(|error| error.to_string())?
             );

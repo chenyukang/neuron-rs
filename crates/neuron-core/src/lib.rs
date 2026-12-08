@@ -25,7 +25,8 @@ pub use discovery::{
     DiscoveryReport, UsedAddress, discover_account,
 };
 pub use indexer::{
-    AddressBalance, AddressHistory, AddressHistoryEntry, IndexerAddressSource, IndexerError,
+    AddressBalance, AddressHistory, AddressHistoryEntry, DaoPhase, DaoPosition, DaoPositions,
+    IndexerAddressSource, IndexerError,
 };
 pub use light::{LightClientAddressSource, LightClientError};
 pub use signing::{SignError, SignedTransfer, sign_prepared_transfer};
