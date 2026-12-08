@@ -6,11 +6,11 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use neuron_core::{
     AccountDescriptor, AddressActivitySource, Branch, DaoClaimRequest, DaoDepositRequest,
     DaoPrepareRequest, DescriptorError, DescriptorNetwork, DiscoveryOptions, DiscoveryReport,
-    IndexerAddressSource, LightClientAddressSource, NeuronAccount, PostQuantumKey, TransferRequest,
-    discover_account, prepare_dao_claim, prepare_dao_deposit, prepare_dao_withdrawal,
-    prepare_post_quantum_transfer, prepare_transfer, sign_prepared_dao_claim,
-    sign_prepared_dao_deposit, sign_prepared_dao_withdrawal, sign_prepared_post_quantum_transfer,
-    sign_prepared_transfer,
+    IndexerAddressSource, LightClientAddressSource, NeuronAccount, PostQuantumKey, SendAllRequest,
+    TransferRequest, discover_account, prepare_dao_claim, prepare_dao_deposit,
+    prepare_dao_withdrawal, prepare_post_quantum_transfer, prepare_send_all, prepare_transfer,
+    sign_prepared_dao_claim, sign_prepared_dao_deposit, sign_prepared_dao_withdrawal,
+    sign_prepared_post_quantum_transfer, sign_prepared_transfer,
 };
 use neuron_vault::{
     create, create_post_quantum_key, generate_phrase, unlock, unlock_post_quantum_key,
@@ -223,8 +223,16 @@ struct TransferArgs {
     network: Network,
     #[arg(long)]
     receiver: String,
-    #[arg(long)]
-    amount_shannons: u64,
+    #[arg(long, required_unless_present = "all", conflicts_with = "all")]
+    amount_shannons: Option<u64>,
+    #[arg(long, help = "Send every mature plain CKB cell under this one address")]
+    all: bool,
+    #[arg(
+        long,
+        default_value_t = 1_000,
+        help = "Maximum live cells to scan for --all"
+    )]
+    max_cells: u32,
     #[arg(long, default_value_t = 1_000)]
     fee_rate: u64,
     #[arg(long, default_value_t = 100_000_000)]
@@ -1128,16 +1136,32 @@ fn run_transfer(args: TransferArgs, action: TransferAction) -> Result<(), String
     let sender = account
         .address(args.sender_branch.into(), args.sender_index, network)
         .map_err(|error| error.to_string())?;
-    let prepared = prepare_transfer(&TransferRequest {
-        node_url: &args.node_url,
-        network,
-        sender: &sender,
-        receiver: &args.receiver,
-        amount_shannons: args.amount_shannons,
-        fee_rate: args.fee_rate,
-        max_fee_shannons: args.max_fee_shannons,
-    })
+    let prepared = if args.all {
+        prepare_send_all(&SendAllRequest {
+            node_url: &args.node_url,
+            network,
+            sender: &sender,
+            receiver: &args.receiver,
+            fee_rate: args.fee_rate,
+            max_fee_shannons: args.max_fee_shannons,
+            max_cells: args.max_cells,
+        })
+    } else {
+        prepare_transfer(&TransferRequest {
+            node_url: &args.node_url,
+            network,
+            sender: &sender,
+            receiver: &args.receiver,
+            amount_shannons: args
+                .amount_shannons
+                .expect("clap requires an amount or --all"),
+            fee_rate: args.fee_rate,
+            max_fee_shannons: args.max_fee_shannons,
+        })
+    }
     .map_err(|error| error.to_string())?;
+    let transaction = prepared.transaction();
+    let amount_shannons = transaction.inner.outputs[0].capacity.value();
     let review = serde_json::json!({
         "node_url": args.node_url,
         "network": match args.network { Network::Mainnet => "mainnet", Network::Testnet => "testnet" },
@@ -1145,13 +1169,14 @@ fn run_transfer(args: TransferArgs, action: TransferAction) -> Result<(), String
         "sender_index": args.sender_index,
         "sender_branch": match args.sender_branch { BranchArg::Receiving => "receiving", BranchArg::Change => "change" },
         "receiver": args.receiver,
-        "amount_shannons": args.amount_shannons,
+        "amount_shannons": amount_shannons,
+        "send_all": args.all,
         "fee_shannons": prepared.fee_shannons,
         "indexer_tip_before_build": prepared.indexer_tip_before_build,
         "signed": false,
         "broadcast": false,
         "submit_after_confirmation": action == TransferAction::Send,
-        "transaction": prepared.transaction(),
+        "transaction": transaction,
     });
     println!(
         "{}",
@@ -1362,6 +1387,36 @@ fn print_post_quantum_identity(key: &PostQuantumKey, network: Network) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transfer_cli_requires_exactly_one_amount_mode() {
+        let base = [
+            "neuron-cli",
+            "wallet",
+            "plan",
+            "wallet.json",
+            "--node-url",
+            "http://127.0.0.1:8114",
+            "--network",
+            "testnet",
+            "--receiver",
+            "ckt1example",
+        ];
+        assert!(Cli::try_parse_from(base).is_err());
+        assert!(Cli::try_parse_from(base.into_iter().chain(["--all"])).is_ok());
+        assert!(
+            Cli::try_parse_from(base.into_iter().chain(["--amount-shannons", "7000000000"]))
+                .is_ok()
+        );
+        assert!(
+            Cli::try_parse_from(base.into_iter().chain([
+                "--all",
+                "--amount-shannons",
+                "7000000000"
+            ]))
+            .is_err()
+        );
+    }
 
     #[test]
     fn post_quantum_secret_import_requires_exact_hex_length() {
