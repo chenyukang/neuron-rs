@@ -1,6 +1,6 @@
 //! FIPS 205 single-signer key material for the deployed CKB lock.
 //!
-//! Transaction message construction and witness signing are separate work.
+//! Transaction message construction and witness signing are in `post_quantum_tx`.
 
 use crate::{AccountDescriptor, DescriptorError, DescriptorNetwork};
 use fips205::slh_dsa_sha2_128s::{self, PrivateKey, PublicKey};
@@ -91,6 +91,12 @@ impl PostQuantumKey {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ckb_sdk::types::Address;
+    use ckb_types::bytes::Bytes;
+    use ckb_types::core::TransactionBuilder;
+    use ckb_types::packed::{CellInput, CellOutput, Script, WitnessArgs};
+    use ckb_types::prelude::*;
+    use std::str::FromStr;
 
     #[test]
     fn generates_and_restores_separate_post_quantum_key() {
@@ -143,5 +149,63 @@ mod tests {
                 .unwrap(),
             expected
         );
+    }
+
+    #[test]
+    fn transaction_message_commits_to_input_cells_and_other_witnesses() {
+        let lock = Script::default();
+        let input_cell = CellOutput::new_builder()
+            .capacity(100_000_000u64)
+            .lock(lock.clone())
+            .build();
+        let witness = WitnessArgs::new_builder()
+            .input_type(Some(Bytes::from_static(b"input")).pack())
+            .build();
+        let tx = TransactionBuilder::default()
+            .input(CellInput::default())
+            .witness(witness.as_bytes().pack())
+            .witness(Bytes::from_static(b"extra").pack())
+            .build();
+        let inputs = [(input_cell, Bytes::from_static(b"data"))];
+        let digest = crate::post_quantum_tx::message_all(&tx, &inputs, &lock).unwrap();
+        assert_eq!(
+            hex::encode(digest),
+            "21ae07831806779b771be8a521c5a7b62f9ba962c343b4588f05fcd70e03b7f0"
+        );
+        let changed = [(inputs[0].0.clone(), Bytes::from_static(b"datb"))];
+        assert_ne!(
+            crate::post_quantum_tx::message_all(&tx, &changed, &lock).unwrap(),
+            digest
+        );
+    }
+
+    #[test]
+    fn transaction_signature_fills_only_the_matching_lock_witness() {
+        let key = PostQuantumKey::generate().unwrap();
+        let address = key
+            .descriptor(DescriptorNetwork::Testnet)
+            .unwrap()
+            .post_quantum_address()
+            .unwrap();
+        let lock = Script::from(&Address::from_str(&address).unwrap());
+        let input_cell = CellOutput::new_builder()
+            .capacity(100_000_000u64)
+            .lock(lock.clone())
+            .build();
+        let tx = TransactionBuilder::default()
+            .input(CellInput::default())
+            .witness(WitnessArgs::default().as_bytes().pack())
+            .build();
+        let inputs = [(input_cell, Bytes::new())];
+        let digest = crate::post_quantum_tx::message_all(&tx, &inputs, &lock).unwrap();
+        let signed = crate::post_quantum_tx::sign_transaction(&tx, &inputs, &lock, &key).unwrap();
+        assert_eq!(signed.hash(), tx.hash());
+        let witness =
+            WitnessArgs::from_slice(&signed.witnesses().get(0).unwrap().raw_data()).unwrap();
+        let lock_bytes = witness.lock().to_opt().unwrap().raw_data();
+        assert_eq!(&lock_bytes[..5], &[0x80, 0x01, 0x01, 0x01, 0x63]);
+        assert_eq!(&lock_bytes[5..37], &key.public_bytes());
+        let signature: &[u8; SIGNATURE_BYTES] = lock_bytes[37..].try_into().unwrap();
+        assert!(key.verify_message(&digest, signature));
     }
 }
