@@ -24,7 +24,9 @@ pub use discovery::{
     AddressActivity, AddressActivitySource, BranchScan, DiscoveryError, DiscoveryOptions,
     DiscoveryReport, UsedAddress, discover_account,
 };
-pub use indexer::{AddressBalance, IndexerAddressSource, IndexerError};
+pub use indexer::{
+    AddressBalance, AddressHistory, AddressHistoryEntry, IndexerAddressSource, IndexerError,
+};
 pub use light::{LightClientAddressSource, LightClientError};
 pub use signing::{SignError, SignedTransfer, sign_prepared_transfer};
 pub use transfer::{PreparedTransfer, TransferError, TransferRequest, prepare_transfer};
