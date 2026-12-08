@@ -1,5 +1,6 @@
 use crate::{IndexerAddressSource, IndexerError};
 use ckb_jsonrpc_types::TransactionView as JsonTransactionView;
+use ckb_sdk::constants::SIGHASH_TYPE_HASH;
 use ckb_sdk::rpc::CkbRpcClient;
 use ckb_sdk::traits::{
     CellCollector, CellDepResolver, DefaultCellCollector, DefaultCellDepResolver,
@@ -9,7 +10,7 @@ use ckb_sdk::traits::{
 use ckb_sdk::tx_builder::{CapacityBalancer, TxBuilder, transfer::CapacityTransferBuilder};
 use ckb_sdk::types::{Address, NetworkType};
 use ckb_types::bytes::Bytes;
-use ckb_types::core::{BlockView, Capacity, TransactionView};
+use ckb_types::core::{BlockView, Capacity, ScriptHashType, TransactionView};
 use ckb_types::packed::{CellOutput, Script, WitnessArgs};
 use ckb_types::prelude::*;
 use std::collections::HashMap;
@@ -44,6 +45,8 @@ impl PreparedTransfer {
 pub enum TransferError {
     #[error("Sender or receiver address is invalid or belongs to a different network")]
     InvalidAddress,
+    #[error("Plain CKB transfers currently require standard secp256k1 sender and receiver locks")]
+    UnsupportedLock,
     #[error("Transfer amount and fee settings must be greater than zero")]
     InvalidAmountOrFee,
     #[error(
@@ -90,6 +93,9 @@ pub fn prepare_transfer(request: &TransferRequest<'_>) -> Result<PreparedTransfe
     }
     let sender_lock = Script::from(&sender);
     let receiver_lock = Script::from(&receiver);
+    if !is_standard_sighash_lock(&sender_lock) || !is_standard_sighash_lock(&receiver_lock) {
+        return Err(TransferError::UnsupportedLock);
+    }
     let output = CellOutput::new_builder()
         .capacity(request.amount_shannons)
         .lock(receiver_lock)
@@ -139,6 +145,12 @@ pub fn prepare_transfer(request: &TransferRequest<'_>) -> Result<PreparedTransfe
         indexer_tip_before_build: source.initial_indexer_tip(),
         unsigned: tx,
     })
+}
+
+fn is_standard_sighash_lock(script: &Script) -> bool {
+    script.code_hash() == SIGHASH_TYPE_HASH.pack()
+        && script.hash_type() == ScriptHashType::Type.into()
+        && script.args().raw_data().len() == 20
 }
 
 fn validate_plain_transfer(
@@ -259,6 +271,23 @@ mod tests {
         assert!(matches!(
             prepare_transfer(&request),
             Err(TransferError::InvalidAddress)
+        ));
+    }
+
+    #[test]
+    fn reject_post_quantum_receiver_until_unlocking_is_supported() {
+        let descriptor = crate::AccountDescriptor::sphincs_plus_single(
+            crate::DescriptorNetwork::Mainnet,
+            49,
+            &[0u8; 32],
+        )
+        .unwrap();
+        let mut request = request();
+        let address = descriptor.post_quantum_address().unwrap();
+        request.receiver = &address;
+        assert!(matches!(
+            prepare_transfer(&request),
+            Err(TransferError::UnsupportedLock)
         ));
     }
 
