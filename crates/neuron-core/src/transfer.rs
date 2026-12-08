@@ -3,15 +3,17 @@ use ckb_jsonrpc_types::TransactionView as JsonTransactionView;
 use ckb_sdk::constants::SIGHASH_TYPE_HASH;
 use ckb_sdk::rpc::CkbRpcClient;
 use ckb_sdk::traits::{
-    CellCollector, CellDepResolver, DefaultCellCollector, DefaultCellDepResolver,
-    DefaultHeaderDepResolver, DefaultTransactionDependencyProvider, HeaderDepResolver,
-    TransactionDependencyProvider,
+    CellCollector, CellDepResolver, CellQueryOptions, DefaultCellCollector, DefaultCellDepResolver,
+    DefaultHeaderDepResolver, DefaultTransactionDependencyProvider, HeaderDepResolver, LiveCell,
+    TransactionDependencyProvider, ValueRangeOption,
 };
 use ckb_sdk::tx_builder::{CapacityBalancer, TxBuilder, transfer::CapacityTransferBuilder};
 use ckb_sdk::types::{Address, NetworkType, ScriptId};
 use ckb_types::bytes::Bytes;
-use ckb_types::core::{BlockView, Capacity, DepType, ScriptHashType, TransactionView};
-use ckb_types::packed::{CellDep, CellOutput, OutPoint, Script, WitnessArgs};
+use ckb_types::core::{
+    BlockView, Capacity, DepType, FeeRate, ScriptHashType, TransactionBuilder, TransactionView,
+};
+use ckb_types::packed::{CellDep, CellInput, CellOutput, OutPoint, Script, WitnessArgs};
 use ckb_types::prelude::*;
 use std::collections::HashMap;
 use std::str::FromStr;
@@ -27,6 +29,17 @@ pub struct TransferRequest<'a> {
     /// Shannons per 1,000 transaction bytes.
     pub fee_rate: u64,
     pub max_fee_shannons: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct SendAllRequest<'a> {
+    pub node_url: &'a str,
+    pub network: NetworkType,
+    pub sender: &'a str,
+    pub receiver: &'a str,
+    pub fee_rate: u64,
+    pub max_fee_shannons: u64,
+    pub max_cells: u32,
 }
 
 pub struct PreparedTransfer {
@@ -83,6 +96,14 @@ pub enum TransferError {
     CapacityOverflow,
     #[error("Invalid receiver cell capacity")]
     Capacity,
+    #[error("No mature plain CKB cells are available at the sender address")]
+    NoPlainCells,
+    #[error("Too many plain CKB cells for one send-all transaction")]
+    TooManyCells,
+    #[error("Could not collect plain CKB cells: {0}")]
+    Collect(#[from] ckb_sdk::traits::CellCollectorError),
+    #[error("Selected plain CKB capacity cannot cover the output and fee")]
+    InsufficientSendAllCapacity,
     #[error(
         "The official post-quantum script deployment is missing or differs from the pinned code hash"
     )]
@@ -303,6 +324,144 @@ pub fn prepare_transfer(request: &TransferRequest<'_>) -> Result<PreparedTransfe
         indexer_tip_before_build: source.initial_indexer_tip(),
         unsigned: tx,
     })
+}
+
+/// Spend every mature plain CKB cell under one standard lock into one output.
+/// Typed cells, data cells, and immature cells are never selected for the sweep.
+pub fn prepare_send_all(request: &SendAllRequest<'_>) -> Result<PreparedTransfer, TransferError> {
+    let sender = parse_address(request.sender, request.network)?;
+    let receiver = parse_address(request.receiver, request.network)?;
+    let sender_lock = Script::from(&sender);
+    let receiver_lock = Script::from(&receiver);
+    if !is_standard_sighash_lock(&sender_lock) || !is_standard_sighash_lock(&receiver_lock) {
+        return Err(TransferError::UnsupportedLock);
+    }
+    if request.fee_rate == 0 || request.max_fee_shannons == 0 {
+        return Err(TransferError::InvalidAmountOrFee);
+    }
+    if request.max_cells == 0 {
+        return Err(TransferError::TooManyCells);
+    }
+    let source = IndexerAddressSource::connect(request.node_url, request.network, 10)?;
+    source.address_balance(request.sender, request.max_cells)?;
+    let node = CkbRpcClient::new_with_timeout(request.node_url, std::time::Duration::from_secs(15))
+        .map_err(|_| TransferError::ClientConfiguration)?;
+    let genesis = node
+        .get_block_by_number(0u64.into())?
+        .ok_or(TransferError::MissingGenesis)?;
+    let cell_deps = DefaultCellDepResolver::from_genesis(&BlockView::from(genesis))
+        .map_err(|error| TransferError::CellDeps(error.to_string()))?;
+    let tx_deps = DefaultTransactionDependencyProvider::new(request.node_url, 10);
+    let mut collector = DefaultCellCollector::new_with_timeout(
+        request.node_url,
+        std::time::Duration::from_secs(15),
+    )
+    .map_err(|_| TransferError::CollectorConfiguration)?;
+    collector.set_acceptable_indexer_leftbehind(10);
+    let query = plain_mature_cell_query(sender_lock.clone());
+    let (cells, _) = collector.collect_live_cells(&query, false)?;
+    if cells.len() > request.max_cells as usize {
+        return Err(TransferError::TooManyCells);
+    }
+    let (tx, fee_shannons) = build_send_all_transaction(
+        cells,
+        sender_lock.clone(),
+        receiver_lock,
+        request.fee_rate,
+        &cell_deps,
+        &tx_deps,
+    )?;
+    if fee_shannons > request.max_fee_shannons {
+        return Err(TransferError::FeeTooHigh {
+            actual: fee_shannons,
+            limit: request.max_fee_shannons,
+        });
+    }
+    Ok(PreparedTransfer {
+        fee_shannons,
+        indexer_tip_before_build: source.initial_indexer_tip(),
+        unsigned: tx,
+    })
+}
+
+fn plain_mature_cell_query(sender_lock: Script) -> CellQueryOptions {
+    let mut query = CellQueryOptions::new_lock(sender_lock);
+    query.script_search_mode = Some(ckb_sdk::rpc::ckb_indexer::SearchMode::Exact);
+    query.secondary_script_len_range = Some(ValueRangeOption::new_exact(0));
+    query.data_len_range = Some(ValueRangeOption::new_exact(0));
+    query.with_data = Some(true);
+    query.min_total_capacity = u64::MAX;
+    query
+}
+
+fn build_send_all_transaction(
+    mut cells: Vec<LiveCell>,
+    sender_lock: Script,
+    receiver_lock: Script,
+    fee_rate: u64,
+    cell_deps: &dyn CellDepResolver,
+    tx_deps: &dyn TransactionDependencyProvider,
+) -> Result<(TransactionView, u64), TransferError> {
+    if cells.is_empty() {
+        return Err(TransferError::NoPlainCells);
+    }
+    cells.sort_by(|left, right| left.out_point.as_slice().cmp(right.out_point.as_slice()));
+    let mut total = 0u64;
+    let mut inputs = Vec::with_capacity(cells.len());
+    for cell in cells {
+        if cell.output.lock() != sender_lock
+            || cell.output.type_().to_opt().is_some()
+            || !cell.output_data.is_empty()
+        {
+            return Err(TransferError::UnsafeInput);
+        }
+        total = total
+            .checked_add(cell.output.capacity().unpack())
+            .ok_or(TransferError::CapacityOverflow)?;
+        inputs.push(CellInput::new(cell.out_point, 0));
+    }
+    let dep = cell_deps
+        .resolve(&sender_lock)
+        .ok_or_else(|| TransferError::CellDeps("standard lock dependency is missing".into()))?;
+    let placeholder = WitnessArgs::new_builder()
+        .lock(Some(Bytes::from(vec![0u8; 65])).pack())
+        .build();
+    let mut witnesses = vec![Bytes::default().pack(); inputs.len()];
+    witnesses[0] = placeholder.as_bytes().pack();
+    let minimum_output = CellOutput::new_builder()
+        .lock(receiver_lock.clone())
+        .build();
+    let occupied = minimum_output
+        .occupied_capacity(Capacity::zero())
+        .map_err(|_| TransferError::Capacity)?
+        .as_u64();
+    let candidate = TransactionBuilder::default()
+        .cell_dep(dep)
+        .set_inputs(inputs)
+        .output(minimum_output.as_builder().capacity(occupied).build())
+        .output_data(Bytes::default().pack())
+        .set_witnesses(witnesses)
+        .build();
+    let fee = FeeRate::from_u64(fee_rate)
+        .fee(candidate.data().as_reader().serialized_size_in_block() as u64)
+        .as_u64();
+    let capacity = total
+        .checked_sub(fee)
+        .filter(|value| *value >= occupied)
+        .ok_or(TransferError::InsufficientSendAllCapacity)?;
+    let output = CellOutput::new_builder()
+        .lock(receiver_lock)
+        .capacity(capacity)
+        .build();
+    let tx = candidate
+        .as_advanced_builder()
+        .set_outputs(vec![output.clone()])
+        .build();
+    let actual_fee = validate_plain_transfer(&tx, &sender_lock, &output, tx_deps)?;
+    if actual_fee != fee {
+        return Err(TransferError::UnexpectedOutput);
+    }
+    Ok((tx, fee))
 }
 
 fn is_standard_sighash_lock(script: &Script) -> bool {
@@ -623,6 +782,138 @@ mod tests {
         assert!(matches!(
             validate_plain_transfer(&unexpected, &sender_lock, &requested_output, &context),
             Err(TransferError::UnexpectedOutput)
+        ));
+    }
+
+    #[test]
+    fn send_all_spends_multiple_plain_cells_with_a_signed_fee() {
+        let sender_lock = Script::from(&parse_address(SENDER, NetworkType::Mainnet).unwrap());
+        let receiver_lock = Script::from(&parse_address(RECEIVER, NetworkType::Mainnet).unwrap());
+        let mut context = Context::default();
+        let mut cells = Vec::new();
+        let mut total = 0u64;
+        for capacity in [100 * 100_000_000u64, 80 * 100_000_000u64] {
+            let out_point = random_out_point();
+            let output = CellOutput::new_builder()
+                .capacity(capacity)
+                .lock(sender_lock.clone())
+                .build();
+            context.add_live_cell(
+                CellInput::new(out_point.clone(), 0),
+                output.clone(),
+                Bytes::default(),
+                None,
+            );
+            cells.push(LiveCell {
+                output,
+                output_data: Bytes::default(),
+                out_point,
+                block_number: 1,
+                tx_index: 0,
+            });
+            total += capacity;
+        }
+        let dep = CellDep::new_builder()
+            .out_point(random_out_point())
+            .dep_type(DepType::Code)
+            .build();
+        context.add_cell_dep(dep.clone(), CellOutput::default(), Bytes::default(), None);
+        context.add_cell_dep_map(ScriptId::new_type(SIGHASH_TYPE_HASH), dep);
+        let (unsigned, fee) = build_send_all_transaction(
+            cells,
+            sender_lock,
+            receiver_lock.clone(),
+            1_000,
+            &context,
+            &context,
+        )
+        .unwrap();
+        assert_eq!(unsigned.inputs().len(), 2);
+        assert_eq!(unsigned.outputs().len(), 1);
+        assert_eq!(unsigned.output(0).unwrap().lock(), receiver_lock);
+        let sent_capacity: u64 = unsigned.output(0).unwrap().capacity().unpack();
+        assert_eq!(sent_capacity, total - fee);
+        let signed = crate::signing::sign_view(
+            unsigned,
+            &context,
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+            crate::Branch::Receiving,
+            0,
+            NetworkType::Mainnet,
+            SENDER,
+        )
+        .unwrap();
+        context.verify_tx_fee(&signed, 1_000).unwrap();
+    }
+
+    #[test]
+    fn send_all_indexer_query_excludes_typed_and_data_cells() {
+        let sender_lock = Script::from(&parse_address(SENDER, NetworkType::Mainnet).unwrap());
+        let query = plain_mature_cell_query(sender_lock);
+        assert_eq!(query.maturity, ckb_sdk::traits::MaturityOption::Mature);
+        let search =
+            serde_json::to_value(ckb_sdk::rpc::ckb_indexer::SearchKey::from(query)).unwrap();
+        assert_eq!(search["script_type"], "lock");
+        assert_eq!(search["script_search_mode"], "exact");
+        assert_eq!(
+            search["filter"]["script_len_range"],
+            serde_json::json!(["0x0", "0x1"])
+        );
+        assert_eq!(
+            search["filter"]["output_data_len_range"],
+            serde_json::json!(["0x0", "0x1"])
+        );
+    }
+
+    #[test]
+    fn send_all_refuses_nonplain_cells_and_insufficient_capacity() {
+        let sender_lock = Script::from(&parse_address(SENDER, NetworkType::Mainnet).unwrap());
+        let receiver_lock = Script::from(&parse_address(RECEIVER, NetworkType::Mainnet).unwrap());
+        let context = Context::default();
+        let cell = LiveCell {
+            output: CellOutput::new_builder()
+                .capacity(61 * 100_000_000u64)
+                .lock(sender_lock.clone())
+                .build(),
+            output_data: Bytes::from(vec![1]),
+            out_point: random_out_point(),
+            block_number: 1,
+            tx_index: 0,
+        };
+        assert!(matches!(
+            build_send_all_transaction(
+                vec![cell.clone()],
+                sender_lock.clone(),
+                receiver_lock.clone(),
+                1_000,
+                &context,
+                &context,
+            ),
+            Err(TransferError::UnsafeInput)
+        ));
+        let mut plain = cell;
+        plain.output_data = Bytes::default();
+        plain.output = plain
+            .output
+            .as_builder()
+            .capacity(60 * 100_000_000u64)
+            .build();
+        let dep = CellDep::new_builder()
+            .out_point(random_out_point())
+            .dep_type(DepType::Code)
+            .build();
+        let mut context = Context::default();
+        context.add_cell_dep_map(ScriptId::new_type(SIGHASH_TYPE_HASH), dep);
+        assert!(matches!(
+            build_send_all_transaction(
+                vec![plain],
+                sender_lock,
+                receiver_lock,
+                1_000,
+                &context,
+                &context,
+            ),
+            Err(TransferError::InsufficientSendAllCapacity)
         ));
     }
 

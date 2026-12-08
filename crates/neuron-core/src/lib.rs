@@ -48,8 +48,8 @@ pub use post_quantum_tx::{
 };
 pub use signing::{SignError, SignedTransfer, sign_prepared_transfer};
 pub use transfer::{
-    PreparedTransfer, TransferError, TransferRequest, prepare_post_quantum_transfer,
-    prepare_transfer,
+    PreparedTransfer, SendAllRequest, TransferError, TransferRequest,
+    prepare_post_quantum_transfer, prepare_send_all, prepare_transfer,
 };
 
 pub const NEURON_ACCOUNT_PATH: &str = "m/44'/309'/0'";
