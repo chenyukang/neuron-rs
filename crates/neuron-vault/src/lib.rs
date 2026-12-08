@@ -28,6 +28,8 @@ const MAX_PASSWORD_BYTES: usize = 1024 * 1024;
 pub enum VaultError {
     #[error("A nonempty vault password is required")]
     EmptyPassword,
+    #[error("A new vault password must contain at least 12 characters")]
+    WeakPassword,
     #[error("Vault password is too long")]
     PasswordTooLong,
     #[error("Invalid English BIP-39 recovery phrase")]
@@ -83,6 +85,9 @@ pub fn generate_phrase() -> Result<Zeroizing<String>, VaultError> {
 /// The phrase is normalized to canonical English BIP-39 spelling before encryption.
 pub fn create(path: &Path, phrase: &str, password: &str) -> Result<(), VaultError> {
     validate_password(password)?;
+    if password.chars().count() < 12 {
+        return Err(VaultError::WeakPassword);
+    }
     let canonical = Zeroizing::new(
         Mnemonic::parse_in(Language::English, phrase)
             .map_err(|_| VaultError::InvalidPhrase)?
@@ -252,19 +257,19 @@ mod tests {
     fn round_trip_and_wrong_password() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("wallet.json");
-        create(&path, PHRASE, "test password").unwrap();
-        assert_eq!(unlock(&path, "test password").unwrap().as_str(), PHRASE);
+        create(&path, PHRASE, "test password 123").unwrap();
+        assert_eq!(unlock(&path, "test password 123").unwrap().as_str(), PHRASE);
         assert!(matches!(
             unlock(&path, "wrong"),
             Err(VaultError::AuthenticationFailed)
         ));
         assert!(matches!(
-            create(&path, PHRASE, "test password"),
+            create(&path, PHRASE, "test password 123"),
             Err(VaultError::AlreadyExists)
         ));
         let text = fs::read_to_string(path).unwrap();
         assert!(!text.contains("abandon"));
-        assert!(!text.contains("test password"));
+        assert!(!text.contains("test password 123"));
     }
 
     #[test]
@@ -281,12 +286,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("wallet.json");
         assert!(matches!(
-            create(&path, "bad phrase", "password"),
+            create(&path, "bad phrase", "strong password"),
             Err(VaultError::InvalidPhrase)
         ));
         assert!(matches!(
             create(&path, PHRASE, ""),
             Err(VaultError::EmptyPassword)
+        ));
+        assert!(matches!(
+            create(&path, PHRASE, "password"),
+            Err(VaultError::WeakPassword)
         ));
         assert!(!path.exists());
     }
@@ -295,13 +304,13 @@ mod tests {
     fn modified_ciphertext_is_rejected() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("wallet.json");
-        create(&path, PHRASE, "password").unwrap();
+        create(&path, PHRASE, "strong password").unwrap();
         let mut envelope: serde_json::Value =
             serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         envelope["ciphertext"] = serde_json::Value::String(STANDARD_NO_PAD.encode([1u8; 32]));
         fs::write(&path, serde_json::to_vec(&envelope).unwrap()).unwrap();
         assert!(matches!(
-            unlock(&path, "password"),
+            unlock(&path, "strong password"),
             Err(VaultError::AuthenticationFailed)
         ));
     }
@@ -312,20 +321,20 @@ mod tests {
         use std::os::unix::fs::{PermissionsExt, symlink};
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("wallet.json");
-        create(&path, PHRASE, "password").unwrap();
+        create(&path, PHRASE, "strong password").unwrap();
         assert_eq!(
             fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o600
         );
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
         assert!(matches!(
-            unlock(&path, "password"),
+            unlock(&path, "strong password"),
             Err(VaultError::UnsafePermissions)
         ));
         let link = dir.path().join("link.json");
         symlink(&path, &link).unwrap();
         assert!(matches!(
-            unlock(&link, "password"),
+            unlock(&link, "strong password"),
             Err(VaultError::UnsafePath)
         ));
     }
