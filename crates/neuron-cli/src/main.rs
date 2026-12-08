@@ -134,6 +134,15 @@ enum WalletCommand {
     Plan(TransferArgs),
     /// Review and sign a plain CKB transfer; never broadcasts.
     Sign(TransferArgs),
+    /// Review, sign, and submit a plain CKB transfer on testnet only.
+    Send(TransferArgs),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TransferAction {
+    Plan,
+    Sign,
+    Send,
 }
 
 #[derive(Args)]
@@ -535,19 +544,22 @@ fn run_wallet(command: WalletCommand) -> Result<(), String> {
                 .map_err(|error| error.to_string())?
             );
         }
-        WalletCommand::Plan(args) => run_transfer(args, false)?,
-        WalletCommand::Sign(args) => run_transfer(args, true)?,
+        WalletCommand::Plan(args) => run_transfer(args, TransferAction::Plan)?,
+        WalletCommand::Sign(args) => run_transfer(args, TransferAction::Sign)?,
+        WalletCommand::Send(args) => run_transfer(args, TransferAction::Send)?,
     }
     Ok(())
 }
 
-fn run_transfer(args: TransferArgs, sign: bool) -> Result<(), String> {
-    if sign && matches!(args.network, Network::Mainnet) {
+fn run_transfer(args: TransferArgs, action: TransferAction) -> Result<(), String> {
+    if action != TransferAction::Plan && matches!(args.network, Network::Mainnet) {
         return Err(
             "Signing is limited to testnet until the wallet security review is complete".into(),
         );
     }
-    if sign && (!std::io::stdin().is_terminal() || !std::io::stdout().is_terminal()) {
+    if action != TransferAction::Plan
+        && (!std::io::stdin().is_terminal() || !std::io::stdout().is_terminal())
+    {
         return Err("An interactive terminal is required to review and sign a transfer".into());
     }
     let network = args.network.into();
@@ -574,6 +586,8 @@ fn run_transfer(args: TransferArgs, sign: bool) -> Result<(), String> {
     })
     .map_err(|error| error.to_string())?;
     let review = serde_json::json!({
+        "node_url": args.node_url,
+        "network": match args.network { Network::Mainnet => "mainnet", Network::Testnet => "testnet" },
         "sender": sender,
         "sender_index": args.sender_index,
         "sender_branch": match args.sender_branch { BranchArg::Receiving => "receiving", BranchArg::Change => "change" },
@@ -583,16 +597,22 @@ fn run_transfer(args: TransferArgs, sign: bool) -> Result<(), String> {
         "indexer_tip_before_build": prepared.indexer_tip_before_build,
         "signed": false,
         "broadcast": false,
+        "submit_after_confirmation": action == TransferAction::Send,
         "transaction": prepared.transaction(),
     });
     println!(
         "{}",
         serde_json::to_string_pretty(&review).map_err(|error| error.to_string())?
     );
-    if !sign {
+    if action == TransferAction::Plan {
         return Ok(());
     }
-    print!("Type SIGN after reviewing the full transaction above: ");
+    let confirmation_word = if action == TransferAction::Send {
+        "SEND"
+    } else {
+        "SIGN"
+    };
+    print!("Type {confirmation_word} after reviewing the full transaction above: ");
     std::io::stdout()
         .flush()
         .map_err(|error| error.to_string())?;
@@ -600,8 +620,8 @@ fn run_transfer(args: TransferArgs, sign: bool) -> Result<(), String> {
     std::io::stdin()
         .read_line(&mut confirmation)
         .map_err(|error| format!("Could not read signing confirmation: {error}"))?;
-    if confirmation.trim_end() != "SIGN" {
-        return Err("Signing cancelled".into());
+    if confirmation.trim_end() != confirmation_word {
+        return Err("Transfer cancelled".into());
     }
     let signed = sign_prepared_transfer(
         prepared,
@@ -614,16 +634,42 @@ fn run_transfer(args: TransferArgs, sign: bool) -> Result<(), String> {
     )
     .map_err(|error| error.to_string())?;
     drop(phrase);
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&serde_json::json!({
-            "signed": true,
-            "broadcast": false,
-            "fee_shannons": signed.fee_shannons,
-            "transaction": signed.transaction,
-        }))
-        .map_err(|error| error.to_string())?
-    );
+    if action == TransferAction::Send {
+        let node = ckb_sdk::rpc::CkbRpcClient::new_with_timeout(
+            &args.node_url,
+            std::time::Duration::from_secs(15),
+        )
+        .map_err(|error| error.to_string())?;
+        let cycles = node
+            .estimate_cycles(signed.transaction.inner.clone())
+            .map_err(|error| format!("Signed transaction failed script validation: {error}"))?;
+        let expected_hash = signed.transaction.hash.clone();
+        println!("Script cycles: {}", cycles.cycles.value());
+        println!("Expected transaction hash: {expected_hash:#x}");
+        println!("Submitting to the selected testnet node...");
+        let returned_hash = node
+            .send_transaction(signed.transaction.inner, None)
+            .map_err(|error| {
+                format!("Submission result is uncertain for {expected_hash:#x}: {error}")
+            })?;
+        if returned_hash != expected_hash {
+            return Err(format!(
+                "Node returned a different hash after submission; check {expected_hash:#x} and {returned_hash:#x} on the selected node"
+            ));
+        }
+        println!("Submitted transaction: {returned_hash:#x}");
+    } else {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "signed": true,
+                "broadcast": false,
+                "fee_shannons": signed.fee_shannons,
+                "transaction": signed.transaction,
+            }))
+            .map_err(|error| error.to_string())?
+        );
+    }
     Ok(())
 }
 

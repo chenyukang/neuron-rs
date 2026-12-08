@@ -2,7 +2,7 @@
 
 An early Rust rewrite of the [Neuron](https://github.com/nervosnetwork/neuron) CKB desktop wallet.
 
-**Status:** development preview. It can create an encrypted mnemonic vault, derive addresses, and prepare and sign single-address plain CKB transactions on testnet. It does not broadcast transactions. Do not use it as a replacement for Neuron yet.
+**Status:** development preview. It can create an encrypted mnemonic vault, derive addresses, and prepare, sign, and submit single-address plain CKB transactions on testnet. Do not use it as a replacement for Neuron yet.
 
 The current milestone validates Neuron-compatible address derivation, scans address activity through a full-node indexer, and provides a GPUI desktop shell. An encrypted vault uses Argon2id and XChaCha20-Poly1305 with exclusive file creation. An optional read-only inspector can summarize an existing Neuron profile; it never opens keystore contents or chain databases. No legacy profile files are modified.
 
@@ -22,6 +22,7 @@ cargo run -p neuron-cli -- wallet receive /path/to/new-wallet.json --network tes
 cargo run -p neuron-cli -- wallet balance /path/to/new-wallet.json --node-url https://testnet.ckb.dev --network testnet
 cargo run -p neuron-cli -- wallet plan /path/to/new-wallet.json --node-url http://127.0.0.1:8114 --network testnet --receiver ckt1... --amount-shannons 10000000000
 cargo run -p neuron-cli -- wallet sign /path/to/new-wallet.json --node-url http://127.0.0.1:8114 --network testnet --receiver ckt1... --amount-shannons 10000000000
+cargo run -p neuron-cli -- wallet send /path/to/new-wallet.json --node-url http://127.0.0.1:8114 --network testnet --receiver ckt1... --amount-shannons 10000000000
 cargo run -p neuron-cli -- inspect /path/to/Neuron/profile
 cargo run -p neuron-cli -- discover --node-url http://127.0.0.1:8114 --network mainnet
 cargo run -p neuron-cli -- light register --node-url http://127.0.0.1:9000 --network testnet --address ckt1...
@@ -33,7 +34,7 @@ All wallet commands and `discover` are unreviewed development previews. **Use on
 
 `discover` checks the full node's reported sync status and indexer before prompting. The phrase is not saved by that command. The node sees the derived addresses being queried. Discovery requires a synced full node with its built-in indexer; it does not currently support the light-client RPC format. The reported live capacity includes capacity occupied by asset and DAO cells, so it is not a spendable-balance calculation. The reported indexer tip is measured before the scan, not a frozen chain snapshot. The node's sync status is not independent proof that its tip matches the wider network.
 
-`wallet plan` prepares an unsigned, single derived-address transfer using plain mature CKB cells. Amounts are in shannons (100,000,000 shannons = 1 CKB). It checks minimum output capacity and limits the calculated fee to 1 CKB by default. `wallet sign` displays the full plan and requires the exact interactive confirmation `SIGN`, then prints a signed transaction without broadcasting. Signing is currently limited to testnet. These paths have been tested against SDK fixtures, but have not yet been exercised against a live node or independently reviewed.
+`wallet plan` prepares an unsigned, single derived-address transfer using plain mature CKB cells. Amounts are in shannons (100,000,000 shannons = 1 CKB). It checks minimum output capacity and limits the calculated fee to 1 CKB by default. `wallet sign` displays the full plan and requires the exact interactive confirmation `SIGN`, then prints a signed transaction without broadcasting. `wallet send` requires `SEND`, validates the signed transaction with `estimate_cycles`, and submits it to the selected testnet node. The expected hash is printed before submission because an RPC timeout can leave the outcome uncertain. Signing and submission are currently limited to testnet. These paths have been tested against SDK fixtures, but have not yet completed a live funded testnet round trip or independent security review.
 
 `wallet balance` classifies live capacity at one derived address into plain, DAO, typed, and untyped data cells. It is a chain snapshot, not the amount available to spend: pending transactions and maturity are handled during transaction building. It fails if the indexer tip changes during pagination or the configured cell limit is reached. The full-node adapter and an empty-address balance query passed a read-only public testnet probe; a funded-address test is still pending.
 
