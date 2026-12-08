@@ -5,7 +5,7 @@
 
 use bip39::{Language, Mnemonic};
 use bitcoin::Network as BitcoinNetwork;
-use bitcoin::bip32::{DerivationPath, Xpriv, Xpub};
+use bitcoin::bip32::{ChainCode, DerivationPath, Xpriv, Xpub};
 use bitcoin::secp256k1::Secp256k1;
 use ckb_sdk::types::{Address, AddressPayload, NetworkType};
 use std::str::FromStr;
@@ -14,12 +14,16 @@ use zeroize::Zeroizing;
 
 mod discovery;
 mod indexer;
+mod signing;
+mod transfer;
 
 pub use discovery::{
     AddressActivity, AddressActivitySource, BranchScan, DiscoveryError, DiscoveryOptions,
     DiscoveryReport, UsedAddress, discover_account,
 };
-pub use indexer::{IndexerAddressSource, IndexerError};
+pub use indexer::{AddressBalance, IndexerAddressSource, IndexerError};
+pub use signing::{SignError, SignedTransfer, sign_prepared_transfer};
+pub use transfer::{PreparedTransfer, TransferError, TransferRequest, prepare_transfer};
 
 pub const NEURON_ACCOUNT_PATH: &str = "m/44'/309'/0'";
 
@@ -30,7 +34,7 @@ pub enum Branch {
 }
 
 impl Branch {
-    fn path_component(self) -> u32 {
+    pub(crate) fn path_component(self) -> u32 {
         match self {
             Self::Receiving => 0,
             Self::Change => 1,
@@ -56,16 +60,27 @@ pub struct NeuronAccount {
     public: Xpub,
 }
 
+/// Best-effort erasure for BIP-32 intermediate private keys. BIP-32 derivation
+/// may create compiler-managed copies; this does not replace a security audit.
+pub(crate) struct SensitiveXpriv(pub(crate) Xpriv);
+
+impl Drop for SensitiveXpriv {
+    fn drop(&mut self) {
+        self.0.private_key.non_secure_erase();
+        self.0.chain_code = ChainCode::from([0u8; 32]);
+    }
+}
+
 impl NeuronAccount {
     pub fn from_mnemonic(phrase: &str) -> Result<Self, DeriveError> {
         let mnemonic = Mnemonic::parse_in(Language::English, phrase)?;
         let seed = Zeroizing::new(mnemonic.to_seed(""));
         let secp = Secp256k1::new();
-        let master = Xpriv::new_master(BitcoinNetwork::Bitcoin, &seed[..])?;
+        let master = SensitiveXpriv(Xpriv::new_master(BitcoinNetwork::Bitcoin, &seed[..])?);
         let account_path = DerivationPath::from_str(NEURON_ACCOUNT_PATH)?;
-        let account = master.derive_priv(&secp, &account_path)?;
+        let account = SensitiveXpriv(master.0.derive_priv(&secp, &account_path)?);
         Ok(Self {
-            public: Xpub::from_priv(&secp, &account),
+            public: Xpub::from_priv(&secp, &account.0),
         })
     }
 

@@ -1,6 +1,11 @@
 use ckb_sdk::types::NetworkType;
-use clap::{Parser, Subcommand, ValueEnum};
-use neuron_core::{DiscoveryOptions, IndexerAddressSource, NeuronAccount, discover_account};
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use neuron_core::{
+    Branch, DiscoveryOptions, IndexerAddressSource, NeuronAccount, TransferRequest,
+    discover_account, prepare_transfer, sign_prepared_transfer,
+};
+use neuron_vault::{create, generate_phrase, unlock};
+use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use zeroize::Zeroizing;
 
@@ -15,6 +20,11 @@ struct Cli {
 enum Command {
     /// Read public metadata from a legacy Neuron profile.
     Inspect { path: PathBuf },
+    /// Manage an encrypted recovery phrase vault.
+    Wallet {
+        #[command(subcommand)]
+        command: WalletCommand,
+    },
     /// Discover Neuron addresses through a synced CKB full node and indexer.
     Discover {
         #[arg(long, help = "CKB full-node JSON-RPC URL with the built-in indexer")]
@@ -28,10 +38,80 @@ enum Command {
     },
 }
 
+#[derive(Subcommand)]
+enum WalletCommand {
+    /// Generate a new 24-word phrase and encrypt it in a new vault file.
+    New { path: PathBuf },
+    /// Import an existing English BIP-39 phrase into a new vault file.
+    Import { path: PathBuf },
+    /// Derive a receiving address from an existing vault.
+    Receive {
+        path: PathBuf,
+        #[arg(long, value_enum)]
+        network: Network,
+        #[arg(long, default_value_t = 0)]
+        index: u32,
+    },
+    /// Classify live capacity at one receiving address.
+    Balance {
+        path: PathBuf,
+        #[arg(long)]
+        node_url: String,
+        #[arg(long, value_enum)]
+        network: Network,
+        #[arg(long, default_value_t = 0)]
+        index: u32,
+        #[arg(long, value_enum, default_value_t = BranchArg::Receiving)]
+        branch: BranchArg,
+        #[arg(long, default_value_t = 10_000)]
+        max_cells: u32,
+    },
+    /// Prepare an unsigned single-address plain CKB transfer; never broadcasts.
+    Plan(TransferArgs),
+    /// Review and sign a plain CKB transfer; never broadcasts.
+    Sign(TransferArgs),
+}
+
+#[derive(Args)]
+struct TransferArgs {
+    path: PathBuf,
+    #[arg(long)]
+    node_url: String,
+    #[arg(long, value_enum)]
+    network: Network,
+    #[arg(long)]
+    receiver: String,
+    #[arg(long)]
+    amount_shannons: u64,
+    #[arg(long, default_value_t = 1_000)]
+    fee_rate: u64,
+    #[arg(long, default_value_t = 100_000_000)]
+    max_fee_shannons: u64,
+    #[arg(long, default_value_t = 0)]
+    sender_index: u32,
+    #[arg(long, value_enum, default_value_t = BranchArg::Receiving)]
+    sender_branch: BranchArg,
+}
+
 #[derive(Clone, Copy, ValueEnum)]
 enum Network {
     Mainnet,
     Testnet,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum BranchArg {
+    Receiving,
+    Change,
+}
+
+impl From<BranchArg> for Branch {
+    fn from(value: BranchArg) -> Self {
+        match value {
+            BranchArg::Receiving => Branch::Receiving,
+            BranchArg::Change => Branch::Change,
+        }
+    }
 }
 
 impl From<Network> for NetworkType {
@@ -59,6 +139,7 @@ fn run() -> Result<(), String> {
                 serde_json::to_string_pretty(&report).expect("report serialization")
             );
         }
+        Command::Wallet { command } => run_wallet(command)?,
         Command::Discover {
             node_url,
             network,
@@ -119,4 +200,203 @@ fn run() -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn run_wallet(command: WalletCommand) -> Result<(), String> {
+    eprintln!("Development preview: use only disposable test wallets, not real funds.");
+    match command {
+        WalletCommand::New { path } => {
+            if !std::io::stdout().is_terminal() {
+                return Err(
+                    "A terminal is required to display a newly generated recovery phrase".into(),
+                );
+            }
+            let password = prompt_new_password()?;
+            let phrase = generate_phrase().map_err(|error| error.to_string())?;
+            create(&path, &phrase, &password).map_err(|error| error.to_string())?;
+            println!(
+                "Recovery phrase (write it down offline; anyone with it can control this wallet):"
+            );
+            println!("{}", phrase.as_str());
+            println!("Encrypted vault created: {}", path.display());
+        }
+        WalletCommand::Import { path } => {
+            let phrase = Zeroizing::new(
+                rpassword::prompt_password("Recovery phrase: ")
+                    .map_err(|error| format!("Could not read recovery phrase: {error}"))?,
+            );
+            let password = prompt_new_password()?;
+            create(&path, &phrase, &password).map_err(|error| error.to_string())?;
+            println!("Encrypted vault created: {}", path.display());
+        }
+        WalletCommand::Receive {
+            path,
+            network,
+            index,
+        } => {
+            let password = Zeroizing::new(
+                rpassword::prompt_password("Vault password: ")
+                    .map_err(|error| format!("Could not read vault password: {error}"))?,
+            );
+            let phrase = unlock(&path, &password).map_err(|error| error.to_string())?;
+            drop(password);
+            let account =
+                NeuronAccount::from_mnemonic(&phrase).map_err(|error| error.to_string())?;
+            drop(phrase);
+            let address = account
+                .address(neuron_core::Branch::Receiving, index, network.into())
+                .map_err(|error| error.to_string())?;
+            println!("{address}");
+        }
+        WalletCommand::Balance {
+            path,
+            node_url,
+            network,
+            index,
+            branch,
+            max_cells,
+        } => {
+            let network = network.into();
+            let source = IndexerAddressSource::connect(&node_url, network, 10)
+                .map_err(|error| error.to_string())?;
+            let password = Zeroizing::new(
+                rpassword::prompt_password("Vault password: ")
+                    .map_err(|error| format!("Could not read vault password: {error}"))?,
+            );
+            let phrase = unlock(&path, &password).map_err(|error| error.to_string())?;
+            drop(password);
+            let account =
+                NeuronAccount::from_mnemonic(&phrase).map_err(|error| error.to_string())?;
+            drop(phrase);
+            let address = account
+                .address(branch.into(), index, network)
+                .map_err(|error| error.to_string())?;
+            let balance = source
+                .address_balance(&address, max_cells)
+                .map_err(|error| error.to_string())?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "address": address,
+                    "index": index,
+                    "branch": match branch { BranchArg::Receiving => "receiving", BranchArg::Change => "change" },
+                    "plain_shannons": balance.plain_shannons,
+                    "dao_shannons": balance.dao_shannons,
+                    "typed_shannons": balance.typed_shannons,
+                    "data_shannons": balance.data_shannons,
+                    "total_shannons": balance.total_shannons,
+                    "live_cells": balance.live_cells,
+                    "indexer_tip": balance.indexer_tip,
+                }))
+                .map_err(|error| error.to_string())?
+            );
+        }
+        WalletCommand::Plan(args) => run_transfer(args, false)?,
+        WalletCommand::Sign(args) => run_transfer(args, true)?,
+    }
+    Ok(())
+}
+
+fn run_transfer(args: TransferArgs, sign: bool) -> Result<(), String> {
+    if sign && matches!(args.network, Network::Mainnet) {
+        return Err(
+            "Signing is limited to testnet until the wallet security review is complete".into(),
+        );
+    }
+    if sign && (!std::io::stdin().is_terminal() || !std::io::stdout().is_terminal()) {
+        return Err("An interactive terminal is required to review and sign a transfer".into());
+    }
+    let network = args.network.into();
+    IndexerAddressSource::connect(&args.node_url, network, 10)
+        .map_err(|error| error.to_string())?;
+    let password = Zeroizing::new(
+        rpassword::prompt_password("Vault password: ")
+            .map_err(|error| format!("Could not read vault password: {error}"))?,
+    );
+    let phrase = unlock(&args.path, &password).map_err(|error| error.to_string())?;
+    drop(password);
+    let account = NeuronAccount::from_mnemonic(&phrase).map_err(|error| error.to_string())?;
+    let sender = account
+        .address(args.sender_branch.into(), args.sender_index, network)
+        .map_err(|error| error.to_string())?;
+    let prepared = prepare_transfer(&TransferRequest {
+        node_url: &args.node_url,
+        network,
+        sender: &sender,
+        receiver: &args.receiver,
+        amount_shannons: args.amount_shannons,
+        fee_rate: args.fee_rate,
+        max_fee_shannons: args.max_fee_shannons,
+    })
+    .map_err(|error| error.to_string())?;
+    let review = serde_json::json!({
+        "sender": sender,
+        "sender_index": args.sender_index,
+        "sender_branch": match args.sender_branch { BranchArg::Receiving => "receiving", BranchArg::Change => "change" },
+        "receiver": args.receiver,
+        "amount_shannons": args.amount_shannons,
+        "fee_shannons": prepared.fee_shannons,
+        "indexer_tip_before_build": prepared.indexer_tip_before_build,
+        "signed": false,
+        "broadcast": false,
+        "transaction": prepared.transaction(),
+    });
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&review).map_err(|error| error.to_string())?
+    );
+    if !sign {
+        return Ok(());
+    }
+    print!("Type SIGN after reviewing the full transaction above: ");
+    std::io::stdout()
+        .flush()
+        .map_err(|error| error.to_string())?;
+    let mut confirmation = String::new();
+    std::io::stdin()
+        .read_line(&mut confirmation)
+        .map_err(|error| format!("Could not read signing confirmation: {error}"))?;
+    if confirmation.trim_end() != "SIGN" {
+        return Err("Signing cancelled".into());
+    }
+    let signed = sign_prepared_transfer(
+        prepared,
+        &phrase,
+        args.sender_branch.into(),
+        args.sender_index,
+        network,
+        &sender,
+        &args.node_url,
+    )
+    .map_err(|error| error.to_string())?;
+    drop(phrase);
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "signed": true,
+            "broadcast": false,
+            "fee_shannons": signed.fee_shannons,
+            "transaction": signed.transaction,
+        }))
+        .map_err(|error| error.to_string())?
+    );
+    Ok(())
+}
+
+fn prompt_new_password() -> Result<Zeroizing<String>, String> {
+    let password = Zeroizing::new(
+        rpassword::prompt_password("New vault password: ")
+            .map_err(|error| format!("Could not read vault password: {error}"))?,
+    );
+    if password.chars().count() < 12 {
+        return Err("Vault password must contain at least 12 characters".into());
+    }
+    let confirmation = Zeroizing::new(
+        rpassword::prompt_password("Confirm vault password: ")
+            .map_err(|error| format!("Could not read password confirmation: {error}"))?,
+    );
+    if password != confirmation {
+        return Err("Vault passwords do not match".into());
+    }
+    Ok(password)
 }

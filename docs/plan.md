@@ -38,4 +38,7 @@ Each item needs a fixture or end-to-end acceptance test before it is marked comp
 - A full-node indexer adapter verifies the genesis hash, node sync state, and indexer lag before performing exact lock-script searches.
 - Discovery scans both branches with a configurable unused-address gap and reports when its safety cap prevents completion.
 - The CLI offers an opt-in development scan using a masked mnemonic prompt. Use disposable test mnemonics only.
-- The GPUI shell compiles on macOS. Windows and Linux builds, live-chain recovery, secure key storage, signing, light-client discovery, and asset classification remain unverified or unimplemented.
+- A versioned Argon2id/XChaCha20-Poly1305 vault supports new 24-word phrases and mnemonic import through masked terminal prompts. Vault files are created exclusively; round-trip, tampering, and permission tests pass on macOS.
+- A single-address plain-CKB transfer planner uses the CKB SDK collector, validates network, occupied capacity, every selected input, outputs, and the calculated fee. Testnet signing requires an interactive review; no broadcast exists. SDK fixture tests cover balancing, plain-cell filtering, and signing, but no live-node acceptance test has run.
+- A read-only public testnet probe passed network/indexer consistency, exact address lookup, and an empty-address balance query. Live capacity can be classified per address as plain, DAO, typed, or untyped data; funded-address and account-wide balance fixtures remain pending.
+- The GPUI shell compiles on macOS. Windows and Linux builds, live-chain recovery, vault security review, signing, light-client discovery, and asset classification remain unverified or unimplemented.

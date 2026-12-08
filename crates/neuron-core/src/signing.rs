@@ -1,0 +1,214 @@
+use crate::{Branch, DeriveError, PreparedTransfer, SensitiveXpriv};
+use bip39::{Language, Mnemonic};
+use bitcoin::Network as BitcoinNetwork;
+use bitcoin::bip32::{DerivationPath, Xpriv};
+use bitcoin::secp256k1::Secp256k1;
+use ckb_jsonrpc_types::TransactionView as JsonTransactionView;
+use ckb_sdk::constants::SIGHASH_TYPE_HASH;
+use ckb_sdk::traits::{
+    DefaultTransactionDependencyProvider, SecpCkbRawKeySigner, TransactionDependencyProvider,
+};
+use ckb_sdk::tx_builder::unlock_tx;
+use ckb_sdk::types::{Address, AddressPayload, NetworkType, ScriptId};
+use ckb_sdk::unlock::{ScriptUnlocker, SecpSighashUnlocker};
+use ckb_types::core::TransactionView;
+use std::collections::HashMap;
+use std::str::FromStr;
+use thiserror::Error;
+use zeroize::Zeroizing;
+
+pub struct SignedTransfer {
+    pub transaction: JsonTransactionView,
+    pub fee_shannons: u64,
+}
+
+#[derive(Debug, Error)]
+pub enum SignError {
+    #[error(transparent)]
+    Derive(#[from] DeriveError),
+    #[error("Could not convert the derived signing key")]
+    SecretKey,
+    #[error("The recovery phrase does not control the requested sender address")]
+    WrongSender,
+    #[error("Could not sign the transaction: {0}")]
+    Unlock(#[from] ckb_sdk::unlock::UnlockError),
+    #[error("The transaction contains lock groups that this key cannot sign")]
+    StillLocked,
+    #[error("Signing unexpectedly changed the transaction inputs or outputs")]
+    TransactionChanged,
+}
+
+/// Sign an already reviewed plan, without broadcasting it.
+pub fn sign_prepared_transfer(
+    prepared: PreparedTransfer,
+    phrase: &str,
+    branch: Branch,
+    index: u32,
+    network: NetworkType,
+    expected_sender: &str,
+    node_url: &str,
+) -> Result<SignedTransfer, SignError> {
+    let tx_deps = DefaultTransactionDependencyProvider::new(node_url, 10);
+    let signed = sign_view(
+        prepared.unsigned,
+        &tx_deps,
+        phrase,
+        branch,
+        index,
+        network,
+        expected_sender,
+    )?;
+    Ok(SignedTransfer {
+        transaction: JsonTransactionView::from(signed),
+        fee_shannons: prepared.fee_shannons,
+    })
+}
+
+fn sign_view(
+    unsigned: TransactionView,
+    tx_deps: &dyn TransactionDependencyProvider,
+    phrase: &str,
+    branch: Branch,
+    index: u32,
+    network: NetworkType,
+    expected_sender: &str,
+) -> Result<TransactionView, SignError> {
+    let key = derive_key(phrase, branch, index)?;
+    let public = secp256k1::PublicKey::from_secret_key(&secp256k1::Secp256k1::new(), &key);
+    let address = Address::new(network, AddressPayload::from_pubkey(&public), true).to_string();
+    if address != expected_sender {
+        return Err(SignError::WrongSender);
+    }
+    let signer = SecpCkbRawKeySigner::new_with_secret_keys(vec![key]);
+    let unlocker = SecpSighashUnlocker::from(Box::new(signer) as Box<_>);
+    let mut unlockers: HashMap<ScriptId, Box<dyn ScriptUnlocker>> = HashMap::new();
+    unlockers.insert(ScriptId::new_type(SIGHASH_TYPE_HASH), Box::new(unlocker));
+    let expected_hash = unsigned.hash();
+    let (signed, still_locked) = unlock_tx(unsigned, tx_deps, &unlockers)?;
+    if !still_locked.is_empty() {
+        return Err(SignError::StillLocked);
+    }
+    if signed.hash() != expected_hash {
+        return Err(SignError::TransactionChanged);
+    }
+    Ok(signed)
+}
+
+fn derive_key(phrase: &str, branch: Branch, index: u32) -> Result<secp256k1::SecretKey, SignError> {
+    let mnemonic =
+        Mnemonic::parse_in(Language::English, phrase).map_err(DeriveError::InvalidMnemonic)?;
+    let seed = Zeroizing::new(mnemonic.to_seed(""));
+    let secp = Secp256k1::new();
+    let master = SensitiveXpriv(
+        Xpriv::new_master(BitcoinNetwork::Bitcoin, &seed[..]).map_err(DeriveError::Bip32)?,
+    );
+    let path = DerivationPath::from_str(&format!(
+        "m/44'/309'/0'/{}/{}",
+        branch.path_component(),
+        index
+    ))
+    .map_err(DeriveError::Bip32)?;
+    let child = SensitiveXpriv(
+        master
+            .0
+            .derive_priv(&secp, &path)
+            .map_err(DeriveError::Bip32)?,
+    );
+    secp256k1::SecretKey::from_slice(&child.0.private_key.secret_bytes())
+        .map_err(|_| SignError::SecretKey)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::NeuronAccount;
+    use ckb_sdk::test_util::{Context, random_out_point};
+    use ckb_types::bytes::Bytes;
+    use ckb_types::core::DepType;
+    use ckb_types::packed::{CellDep, CellOutput, Script};
+    use ckb_types::prelude::*;
+
+    const PHRASE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+    #[test]
+    fn child_signing_key_matches_neuron_receive_and_change_addresses() {
+        let account = NeuronAccount::from_mnemonic(PHRASE).unwrap();
+        for branch in [Branch::Receiving, Branch::Change] {
+            let key = derive_key(PHRASE, branch, 1).unwrap();
+            let public = secp256k1::PublicKey::from_secret_key(&secp256k1::Secp256k1::new(), &key);
+            let address = Address::new(
+                NetworkType::Testnet,
+                AddressPayload::from_pubkey(&public),
+                true,
+            );
+            assert_eq!(
+                address.to_string(),
+                account.address(branch, 1, NetworkType::Testnet).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn signs_only_the_matching_sender_lock() {
+        let account = NeuronAccount::from_mnemonic(PHRASE).unwrap();
+        let sender = account
+            .address(Branch::Receiving, 0, NetworkType::Mainnet)
+            .unwrap();
+        let receiver = account
+            .address(Branch::Change, 0, NetworkType::Mainnet)
+            .unwrap();
+        let sender_lock = Script::from(&Address::from_str(&sender).unwrap());
+        let receiver_lock = Script::from(&Address::from_str(&receiver).unwrap());
+        let mut context = Context::default();
+        let input = random_out_point();
+        context.add_simple_live_cell(input.clone(), sender_lock.clone(), Some(200 * 100_000_000));
+        let dep = CellDep::new_builder()
+            .out_point(random_out_point())
+            .dep_type(DepType::Code)
+            .build();
+        context.add_cell_dep(dep.clone(), CellOutput::default(), Bytes::default(), None);
+        context.add_cell_dep_map(ScriptId::new_type(SIGHASH_TYPE_HASH), dep);
+        let output = CellOutput::new_builder()
+            .capacity(100 * 100_000_000u64)
+            .lock(receiver_lock)
+            .build();
+        let unsigned = crate::transfer::build_balanced_transfer(
+            sender_lock,
+            output,
+            1_000,
+            &mut context.to_live_cells_context(),
+            &context,
+            &context,
+            &context,
+        )
+        .unwrap();
+        let signed = sign_view(
+            unsigned.clone(),
+            &context,
+            PHRASE,
+            Branch::Receiving,
+            0,
+            NetworkType::Mainnet,
+            &sender,
+        )
+        .unwrap();
+        assert_eq!(unsigned.hash(), signed.hash());
+        assert_ne!(
+            unsigned.witnesses().as_slice(),
+            signed.witnesses().as_slice()
+        );
+        context.verify_tx_fee(&signed, 1_000).unwrap();
+        assert!(matches!(
+            sign_view(
+                unsigned,
+                &context,
+                PHRASE,
+                Branch::Receiving,
+                0,
+                NetworkType::Mainnet,
+                &receiver,
+            ),
+            Err(SignError::WrongSender)
+        ));
+    }
+}
