@@ -534,14 +534,16 @@ impl AddressActivitySource for IndexerAddressSource {
         }
         let script: ckb_jsonrpc_types::Script = ckb_types::packed::Script::from(&address).into();
         let search = exact_lock_search(script);
-        let transactions =
-            self.indexer
-                .get_transactions(search.clone(), Order::Desc, 1u32.into(), None)?;
         let capacity = self
             .indexer
-            .get_cells_capacity(search)?
+            .get_cells_capacity(search.clone())?
             .map(|result| result.capacity.value())
             .unwrap_or_default();
+        // Query history last. If a cell appears and is spent between calls,
+        // the later history query still marks this address as used.
+        let transactions = self
+            .indexer
+            .get_transactions(search, Order::Desc, 1u32.into(), None)?;
         Ok(AddressActivity {
             has_history: !transactions.objects.is_empty(),
             live_capacity_shannons: capacity,
@@ -768,6 +770,8 @@ mod tests {
         server.join().unwrap();
         let requests = requests.lock().unwrap();
         assert_eq!(requests[0]["params"][0], "0x0");
+        assert_eq!(requests[5]["method"], "get_cells_capacity");
+        assert_eq!(requests[6]["method"], "get_transactions");
         for request in requests.iter().filter(|request| {
             matches!(
                 request["method"].as_str(),
