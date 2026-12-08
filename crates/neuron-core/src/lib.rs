@@ -17,6 +17,7 @@ mod descriptor;
 mod discovery;
 mod indexer;
 mod light;
+mod message;
 mod post_quantum;
 mod post_quantum_tx;
 mod signing;
@@ -38,6 +39,9 @@ pub use indexer::{
     DaoPositions, IndexerAddressSource, IndexerError, TokenBalance, TokenKind,
 };
 pub use light::{LightClientAddressSource, LightClientError};
+pub use message::{
+    MessageError, MessageSignatureFormat, sign_neuron_message, verify_neuron_message,
+};
 pub use post_quantum::{
     PARAMETER_ID as PQ_PARAMETER_ID, PUBLIC_KEY_BYTES as PQ_PUBLIC_KEY_BYTES, PostQuantumError,
     PostQuantumKey, SECRET_KEY_BYTES as PQ_SECRET_KEY_BYTES, SIGNATURE_BYTES as PQ_SIGNATURE_BYTES,

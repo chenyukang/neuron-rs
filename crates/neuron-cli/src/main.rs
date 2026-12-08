@@ -6,16 +6,17 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use neuron_core::{
     AccountDescriptor, AddressActivitySource, Branch, DaoClaimRequest, DaoDepositRequest,
     DaoPrepareRequest, DescriptorError, DescriptorNetwork, DiscoveryOptions, DiscoveryReport,
-    IndexerAddressSource, LightClientAddressSource, NeuronAccount, PostQuantumKey, SendAllRequest,
-    TransferRequest, discover_account, prepare_dao_claim, prepare_dao_deposit,
-    prepare_dao_withdrawal, prepare_post_quantum_transfer, prepare_send_all, prepare_transfer,
-    sign_prepared_dao_claim, sign_prepared_dao_deposit, sign_prepared_dao_withdrawal,
-    sign_prepared_post_quantum_transfer, sign_prepared_transfer,
+    IndexerAddressSource, LightClientAddressSource, MessageSignatureFormat, NeuronAccount,
+    PostQuantumKey, SendAllRequest, TransferRequest, discover_account, prepare_dao_claim,
+    prepare_dao_deposit, prepare_dao_withdrawal, prepare_post_quantum_transfer, prepare_send_all,
+    prepare_transfer, sign_neuron_message, sign_prepared_dao_claim, sign_prepared_dao_deposit,
+    sign_prepared_dao_withdrawal, sign_prepared_post_quantum_transfer, sign_prepared_transfer,
+    verify_neuron_message,
 };
 use neuron_vault::{
     create, create_post_quantum_key, generate_phrase, unlock, unlock_post_quantum_key,
 };
-use std::io::{IsTerminal, Write};
+use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
 
@@ -30,6 +31,15 @@ struct Cli {
 enum Command {
     /// Read public metadata from a legacy Neuron profile.
     Inspect { path: PathBuf },
+    /// Verify a Neuron personal message signature against an address.
+    MessageVerify {
+        #[arg(long)]
+        address: String,
+        #[arg(long)]
+        signature: String,
+        #[arg(long)]
+        message_file: Option<PathBuf>,
+    },
     /// Manage an encrypted recovery phrase vault.
     Wallet {
         #[command(subcommand)]
@@ -135,6 +145,18 @@ enum WalletCommand {
     New { path: PathBuf },
     /// Import an existing English BIP-39 phrase into a new vault file.
     Import { path: PathBuf },
+    /// Sign a personal message with a derived Neuron address.
+    MessageSign {
+        path: PathBuf,
+        #[arg(long, value_enum)]
+        network: Network,
+        #[arg(long, default_value_t = 0)]
+        index: u32,
+        #[arg(long, value_enum, default_value_t = BranchArg::Receiving)]
+        branch: BranchArg,
+        #[arg(long)]
+        message_file: Option<PathBuf>,
+    },
     /// Generate a separate post-quantum key in a new encrypted vault.
     PqNew {
         path: PathBuf,
@@ -374,6 +396,28 @@ fn run() -> Result<(), String> {
             println!(
                 "{}",
                 serde_json::to_string_pretty(&report).expect("report serialization")
+            );
+        }
+        Command::MessageVerify {
+            address,
+            signature,
+            message_file,
+        } => {
+            let message = read_message(message_file.as_deref())?;
+            let format = verify_neuron_message(&address, &message, &signature)
+                .map_err(|error| error.to_string())?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "address": address,
+                    "valid": format.is_some(),
+                    "format": match format {
+                        Some(MessageSignatureFormat::Current) => Some("current"),
+                        Some(MessageSignatureFormat::Legacy) => Some("legacy"),
+                        None => None,
+                    },
+                }))
+                .map_err(|error| error.to_string())?
             );
         }
         Command::Wallet { command } => run_wallet(command)?,
@@ -666,6 +710,55 @@ fn run_wallet(command: WalletCommand) -> Result<(), String> {
             let password = prompt_new_password()?;
             create(&path, &phrase, &password).map_err(|error| error.to_string())?;
             println!("Encrypted vault created: {}", path.display());
+        }
+        WalletCommand::MessageSign {
+            path,
+            network,
+            index,
+            branch,
+            message_file,
+        } => {
+            if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+                return Err(
+                    "An interactive terminal is required to review and sign a message".into(),
+                );
+            }
+            let message = read_message(message_file.as_deref())?;
+            let password = Zeroizing::new(
+                rpassword::prompt_password("Vault password: ")
+                    .map_err(|error| format!("Could not read vault password: {error}"))?,
+            );
+            let phrase = unlock(&path, &password).map_err(|error| error.to_string())?;
+            drop(password);
+            let account =
+                NeuronAccount::from_mnemonic(&phrase).map_err(|error| error.to_string())?;
+            let address = account
+                .address(branch.into(), index, network.into())
+                .map_err(|error| error.to_string())?;
+            println!("Address: {address}");
+            println!("Message to sign:\n{message}");
+            print!("Type SIGN after reviewing the message above: ");
+            std::io::stdout()
+                .flush()
+                .map_err(|error| error.to_string())?;
+            let mut confirmation = String::new();
+            std::io::stdin()
+                .read_line(&mut confirmation)
+                .map_err(|error| error.to_string())?;
+            if confirmation.trim_end() != "SIGN" {
+                return Err("Message signing cancelled".into());
+            }
+            let signature = sign_neuron_message(
+                &phrase,
+                branch.into(),
+                index,
+                network.into(),
+                &address,
+                &message,
+            )
+            .map_err(|error| error.to_string())?;
+            drop(phrase);
+            println!("Signature: {signature}");
         }
         WalletCommand::PqNew { path, network } => {
             let password = prompt_new_password()?;
@@ -1382,6 +1475,38 @@ fn print_post_quantum_identity(key: &PostQuantumKey, network: Network) -> Result
         "Do not fund this address yet; a funded testnet round trip and wallet security review are incomplete."
     );
     Ok(())
+}
+
+fn read_message(path: Option<&Path>) -> Result<String, String> {
+    const MAX_MESSAGE_BYTES: usize = 64 * 1024;
+    let message = if let Some(path) = path {
+        let metadata = std::fs::metadata(path).map_err(|error| error.to_string())?;
+        if metadata.len() > MAX_MESSAGE_BYTES as u64 {
+            return Err("Message exceeds the 64 KiB limit".into());
+        }
+        std::fs::read_to_string(path).map_err(|error| error.to_string())?
+    } else if std::io::stdin().is_terminal() {
+        print!("Message: ");
+        std::io::stdout()
+            .flush()
+            .map_err(|error| error.to_string())?;
+        let mut line = String::new();
+        std::io::stdin()
+            .read_line(&mut line)
+            .map_err(|error| error.to_string())?;
+        line.trim_end_matches(['\r', '\n']).to_owned()
+    } else {
+        let mut message = String::new();
+        std::io::stdin()
+            .take((MAX_MESSAGE_BYTES + 1) as u64)
+            .read_to_string(&mut message)
+            .map_err(|error| error.to_string())?;
+        message
+    };
+    if message.len() > MAX_MESSAGE_BYTES {
+        return Err("Message exceeds the 64 KiB limit".into());
+    }
+    Ok(message)
 }
 
 #[cfg(test)]

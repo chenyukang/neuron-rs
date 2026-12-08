@@ -94,7 +94,11 @@ pub(crate) fn sign_view(
     Ok(signed)
 }
 
-fn derive_key(phrase: &str, branch: Branch, index: u32) -> Result<secp256k1::SecretKey, SignError> {
+pub(crate) fn derive_key(
+    phrase: &str,
+    branch: Branch,
+    index: u32,
+) -> Result<secp256k1::SecretKey, SignError> {
     let mnemonic =
         Mnemonic::parse_in(Language::English, phrase).map_err(DeriveError::InvalidMnemonic)?;
     let seed = Zeroizing::new(mnemonic.to_seed(""));
