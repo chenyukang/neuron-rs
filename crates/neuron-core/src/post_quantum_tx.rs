@@ -3,8 +3,13 @@
 //! This follows the lock's `ckb-fips205-utils` message generator. Resolved
 //! input cells must correspond, in order, to the transaction inputs.
 
-use crate::{DescriptorNetwork, PostQuantumKey, post_quantum::PostQuantumError};
+use crate::{
+    DescriptorNetwork, PostQuantumKey, PreparedTransfer, SignedTransfer,
+    post_quantum::PostQuantumError,
+};
 use blake2b_ref::Blake2bBuilder;
+use ckb_jsonrpc_types::TransactionView as JsonTransactionView;
+use ckb_sdk::traits::{DefaultTransactionDependencyProvider, TransactionDependencyProvider};
 use ckb_sdk::types::Address;
 use ckb_types::bytes::Bytes;
 use ckb_types::core::TransactionView;
@@ -29,6 +34,47 @@ pub enum PostQuantumTransactionError {
     ExistingLock,
     #[error("Could not sign the post-quantum transaction: {0}")]
     Signing(#[from] PostQuantumError),
+    #[error("Could not resolve a post-quantum transaction input: {0}")]
+    InputLookup(String),
+}
+
+/// Sign a reviewed plan using the separate post-quantum key vault. This does
+/// not submit the transaction or prove that a CKB node accepts the script.
+pub fn sign_prepared_post_quantum_transfer(
+    prepared: PreparedTransfer,
+    key: &PostQuantumKey,
+    sender_address: &str,
+    node_url: &str,
+) -> Result<SignedTransfer, PostQuantumTransactionError> {
+    let address =
+        Address::from_str(sender_address).map_err(|_| PostQuantumTransactionError::WrongKey)?;
+    let lock = Script::from(&address);
+    let provider = DefaultTransactionDependencyProvider::new(node_url, 10);
+    sign_prepared_with_provider(prepared, key, &lock, &provider)
+}
+
+pub(crate) fn sign_prepared_with_provider(
+    prepared: PreparedTransfer,
+    key: &PostQuantumKey,
+    lock: &Script,
+    provider: &dyn TransactionDependencyProvider,
+) -> Result<SignedTransfer, PostQuantumTransactionError> {
+    let mut inputs = Vec::with_capacity(prepared.unsigned.inputs().len());
+    for input in prepared.unsigned.inputs() {
+        let outpoint = input.previous_output();
+        let output = provider
+            .get_cell(&outpoint)
+            .map_err(|error| PostQuantumTransactionError::InputLookup(error.to_string()))?;
+        let data = provider
+            .get_cell_data(&outpoint)
+            .map_err(|error| PostQuantumTransactionError::InputLookup(error.to_string()))?;
+        inputs.push((output, data));
+    }
+    let signed = sign_transaction(&prepared.unsigned, &inputs, lock, key)?;
+    Ok(SignedTransfer {
+        transaction: JsonTransactionView::from(signed),
+        fee_shannons: prepared.fee_shannons,
+    })
 }
 
 pub fn sign_transaction(
