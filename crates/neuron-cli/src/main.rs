@@ -15,7 +15,8 @@ use neuron_core::{
     sign_prepared_transfer, transaction_status, verify_neuron_message,
 };
 use neuron_vault::{
-    create, create_post_quantum_key, generate_phrase, unlock, unlock_post_quantum_key,
+    create, create_post_quantum_key, generate_phrase, read_legacy_master_key, unlock,
+    unlock_post_quantum_key,
 };
 use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
@@ -33,6 +34,12 @@ struct Cli {
 enum Command {
     /// Read public metadata from a legacy Neuron profile.
     Inspect { path: PathBuf },
+    /// Derive a watch-only account from a Neuron/Lumos keystore.
+    LegacyKeystoreDescriptor {
+        path: PathBuf,
+        #[arg(long, value_enum)]
+        network: Network,
+    },
     /// Verify a Neuron personal message signature against an address.
     MessageVerify {
         #[arg(long)]
@@ -419,6 +426,26 @@ fn run() -> Result<(), String> {
             println!(
                 "{}",
                 serde_json::to_string_pretty(&report).expect("report serialization")
+            );
+        }
+        Command::LegacyKeystoreDescriptor { path, network } => {
+            let password = Zeroizing::new(
+                rpassword::prompt_password("Legacy keystore password: ")
+                    .map_err(|error| format!("Could not read legacy keystore password: {error}"))?,
+            );
+            let master =
+                read_legacy_master_key(&path, &password).map_err(|error| error.to_string())?;
+            drop(password);
+            let account =
+                NeuronAccount::from_master_key(&master).map_err(|error| error.to_string())?;
+            drop(master);
+            let descriptor = AccountDescriptor::neuron(&account, network.into());
+            println!(
+                "{}",
+                descriptor.to_json().map_err(|error| error.to_string())?
+            );
+            eprintln!(
+                "Watch-only descriptor created. Keep the original keystore and its password backed up; a mnemonic cannot be reconstructed from this file."
             );
         }
         Command::MessageVerify {
