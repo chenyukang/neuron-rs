@@ -59,6 +59,10 @@ pub enum IndexerError {
     BalanceTipChanged,
     #[error("Address capacity sum exceeded the supported range")]
     BalanceOverflow,
+    #[error("A recognized token cell has fewer than 16 data bytes")]
+    MalformedTokenCell,
+    #[error("Token amount sum exceeded the supported range")]
+    TokenOverflow,
     #[error("Address history scan limit must be greater than zero")]
     InvalidHistoryLimit,
     #[error("Indexer did not group transactions as requested")]
@@ -80,7 +84,7 @@ pub struct IndexerAddressSource {
     initial_indexer_tip: u64,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct AddressBalance {
     pub plain_shannons: u64,
     pub dao_shannons: u64,
@@ -89,6 +93,105 @@ pub struct AddressBalance {
     pub total_shannons: u64,
     pub live_cells: u32,
     pub indexer_tip: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TokenKind {
+    Sudt,
+    Xudt,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TokenBalance {
+    pub kind: TokenKind,
+    pub type_script: ckb_jsonrpc_types::Script,
+    /// Decimal string preserves all 128 bits in JSON consumers.
+    pub amount: String,
+    pub live_cells: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AddressInventory {
+    pub balance: AddressBalance,
+    pub tokens: Vec<TokenBalance>,
+    pub unrecognized_typed_cells: u32,
+}
+
+struct TokenAccumulator {
+    kind: TokenKind,
+    type_script: ckb_jsonrpc_types::Script,
+    amount: u128,
+    live_cells: u32,
+}
+
+const SUDT_MAINNET_CODE_HASH: &str =
+    "5e7a36a77e68eecc013dfa2fe6a23f3b6c344b04005808694ae6dd45eea4cfd5";
+const SUDT_TESTNET_CODE_HASH: &str =
+    "c5e5dcf215925f7ef4dfaf5f4b4f105bc321c02776d6e7d52a1db3fcd9d011a4";
+const XUDT_DATA1_CODE_HASH: &str =
+    "50bd8d6680b8b9cf98b73f3c08faf8b2a21914311954118ad6609be6e78a1b95";
+const XUDT_TESTNET_TYPE_CODE_HASH: &str =
+    "25c29dc317811a6f6f3985a7a9ebc4838bd388d19d0feeecf0bcd60f6c0975bb";
+
+fn token_kind(script: &ckb_jsonrpc_types::Script, network: NetworkType) -> Option<TokenKind> {
+    if script.args.len() < 32 {
+        return None;
+    }
+    let code_hash = &script.code_hash;
+    let fixed_hash = |value: &str| H256::from_str(value).expect("fixed token code hash");
+    if script.hash_type == ScriptHashType::Type
+        && code_hash
+            == &fixed_hash(match network {
+                NetworkType::Mainnet => SUDT_MAINNET_CODE_HASH,
+                NetworkType::Testnet => SUDT_TESTNET_CODE_HASH,
+                _ => return None,
+            })
+    {
+        Some(TokenKind::Sudt)
+    } else if script.hash_type == ScriptHashType::Data1
+        && code_hash == &fixed_hash(XUDT_DATA1_CODE_HASH)
+        || network == NetworkType::Testnet
+            && script.hash_type == ScriptHashType::Type
+            && code_hash == &fixed_hash(XUDT_TESTNET_TYPE_CODE_HASH)
+    {
+        Some(TokenKind::Xudt)
+    } else {
+        None
+    }
+}
+
+fn accumulate_token(
+    tokens: &mut Vec<TokenAccumulator>,
+    kind: TokenKind,
+    script: &ckb_jsonrpc_types::Script,
+    data: &JsonBytes,
+) -> Result<(), IndexerError> {
+    let amount_bytes: [u8; 16] = data
+        .as_bytes()
+        .get(..16)
+        .ok_or(IndexerError::MalformedTokenCell)?
+        .try_into()
+        .expect("16-byte prefix");
+    let amount = u128::from_le_bytes(amount_bytes);
+    if let Some(existing) = tokens.iter_mut().find(|token| token.type_script == *script) {
+        existing.amount = existing
+            .amount
+            .checked_add(amount)
+            .ok_or(IndexerError::TokenOverflow)?;
+        existing.live_cells = existing
+            .live_cells
+            .checked_add(1)
+            .ok_or(IndexerError::BalanceCellLimit)?;
+    } else {
+        tokens.push(TokenAccumulator {
+            kind,
+            type_script: script.clone(),
+            amount,
+            live_cells: 1,
+        });
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -220,8 +323,19 @@ impl IndexerAddressSource {
         address: &str,
         max_cells: u32,
     ) -> Result<AddressBalance, IndexerError> {
+        Ok(self.address_inventory(address, max_cells)?.balance)
+    }
+
+    /// List deployed sUDT and xUDT balances for one exact lock script.
+    /// Each distinct type script is a separate asset. Unknown typed cells are
+    /// counted, not interpreted as fungible tokens.
+    pub fn address_inventory(
+        &self,
+        address: &str,
+        max_cells: u32,
+    ) -> Result<AddressInventory, IndexerError> {
         for attempt in 1..=LIVE_SNAPSHOT_ATTEMPTS {
-            match self.address_balance_once(address, max_cells) {
+            match self.address_inventory_once(address, max_cells) {
                 Err(IndexerError::BalanceTipChanged) if attempt < LIVE_SNAPSHOT_ATTEMPTS => {}
                 result => return result,
             }
@@ -229,11 +343,11 @@ impl IndexerAddressSource {
         unreachable!("snapshot retry loop always returns on its final attempt")
     }
 
-    fn address_balance_once(
+    fn address_inventory_once(
         &self,
         address: &str,
         max_cells: u32,
-    ) -> Result<AddressBalance, IndexerError> {
+    ) -> Result<AddressInventory, IndexerError> {
         if max_cells == 0 {
             return Err(IndexerError::InvalidBalanceLimit);
         }
@@ -252,6 +366,8 @@ impl IndexerAddressSource {
             indexer_tip: before.block_number.value(),
             ..Default::default()
         };
+        let mut tokens = Vec::new();
+        let mut unrecognized_typed_cells = 0u32;
         let mut cursor = None;
         let mut pages = 0;
         loop {
@@ -277,6 +393,15 @@ impl IndexerAddressSource {
                 }
                 let data = cell.output_data.ok_or(IndexerError::MissingCellData)?;
                 let capacity = cell.output.capacity.value();
+                if let Some(type_script) = cell.output.type_.as_ref() {
+                    if let Some(kind) = token_kind(type_script, self.network) {
+                        accumulate_token(&mut tokens, kind, type_script, &data)?;
+                    } else if classify_cell(Some(type_script), &data) == CellKind::Typed {
+                        unrecognized_typed_cells = unrecognized_typed_cells
+                            .checked_add(1)
+                            .ok_or(IndexerError::BalanceCellLimit)?;
+                    }
+                }
                 let bucket = match classify_cell(cell.output.type_.as_ref(), &data) {
                     CellKind::Plain => &mut balance.plain_shannons,
                     CellKind::Dao => &mut balance.dao_shannons,
@@ -310,7 +435,19 @@ impl IndexerAddressSource {
         {
             return Err(IndexerError::BalanceTipChanged);
         }
-        Ok(balance)
+        Ok(AddressInventory {
+            balance,
+            tokens: tokens
+                .into_iter()
+                .map(|token: TokenAccumulator| TokenBalance {
+                    kind: token.kind,
+                    type_script: token.type_script,
+                    amount: token.amount.to_string(),
+                    live_cells: token.live_cells,
+                })
+                .collect(),
+            unrecognized_typed_cells,
+        })
     }
 
     /// Fetch committed transactions for one exact lock, newest first.
@@ -614,6 +751,94 @@ mod tests {
             CellKind::Dao
         ));
         assert!(matches!(classify_cell(Some(&dao), &empty), CellKind::Typed));
+    }
+
+    fn token_script(code_hash: &str, hash_type: &str, owner: u8) -> ckb_jsonrpc_types::Script {
+        serde_json::from_value(json!({
+            "code_hash": format!("0x{code_hash}"),
+            "hash_type": hash_type,
+            "args": format!("0x{}", hex::encode([owner; 32])),
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn recognizes_only_pinned_token_deployments() {
+        let mainnet_sudt = token_script(SUDT_MAINNET_CODE_HASH, "type", 1);
+        let testnet_sudt = token_script(SUDT_TESTNET_CODE_HASH, "type", 1);
+        let xudt = token_script(XUDT_DATA1_CODE_HASH, "data1", 2);
+        let testnet_xudt_type = token_script(XUDT_TESTNET_TYPE_CODE_HASH, "type", 2);
+        assert_eq!(
+            token_kind(&mainnet_sudt, NetworkType::Mainnet),
+            Some(TokenKind::Sudt)
+        );
+        assert_eq!(token_kind(&mainnet_sudt, NetworkType::Testnet), None);
+        assert_eq!(
+            token_kind(&testnet_sudt, NetworkType::Testnet),
+            Some(TokenKind::Sudt)
+        );
+        assert_eq!(
+            token_kind(&xudt, NetworkType::Mainnet),
+            Some(TokenKind::Xudt)
+        );
+        assert_eq!(
+            token_kind(&testnet_xudt_type, NetworkType::Testnet),
+            Some(TokenKind::Xudt)
+        );
+        assert_eq!(token_kind(&testnet_xudt_type, NetworkType::Mainnet), None);
+        let mut short_args = xudt.clone();
+        short_args.args = JsonBytes::from_vec(vec![0; 31]);
+        assert_eq!(token_kind(&short_args, NetworkType::Mainnet), None);
+    }
+
+    #[test]
+    fn token_amounts_group_by_exact_type_script_without_losing_precision() {
+        let first = token_script(SUDT_MAINNET_CODE_HASH, "type", 1);
+        let second = token_script(SUDT_MAINNET_CODE_HASH, "type", 2);
+        let mut tokens = Vec::new();
+        accumulate_token(
+            &mut tokens,
+            TokenKind::Sudt,
+            &first,
+            &JsonBytes::from_vec((u64::MAX as u128 + 1).to_le_bytes().to_vec()),
+        )
+        .unwrap();
+        accumulate_token(
+            &mut tokens,
+            TokenKind::Sudt,
+            &first,
+            &JsonBytes::from_vec(5u128.to_le_bytes().to_vec()),
+        )
+        .unwrap();
+        accumulate_token(
+            &mut tokens,
+            TokenKind::Sudt,
+            &second,
+            &JsonBytes::from_vec(7u128.to_le_bytes().to_vec()),
+        )
+        .unwrap();
+        assert_eq!(tokens.len(), 2);
+        assert_eq!(tokens[0].amount.to_string(), "18446744073709551621");
+        assert_eq!(tokens[0].live_cells, 2);
+        assert_eq!(tokens[1].amount, 7);
+        assert!(matches!(
+            accumulate_token(
+                &mut tokens,
+                TokenKind::Sudt,
+                &first,
+                &JsonBytes::from_vec(vec![0; 15])
+            ),
+            Err(IndexerError::MalformedTokenCell)
+        ));
+        assert!(matches!(
+            accumulate_token(
+                &mut tokens,
+                TokenKind::Sudt,
+                &first,
+                &JsonBytes::from_vec(u128::MAX.to_le_bytes().to_vec())
+            ),
+            Err(IndexerError::TokenOverflow)
+        ));
     }
 
     #[test]

@@ -77,6 +77,18 @@ enum Command {
         #[arg(long, default_value_t = 1_000)]
         max_cells: u32,
     },
+    /// List capacity and recognized tokens for one public descriptor address.
+    DescriptorInventory {
+        path: PathBuf,
+        #[arg(long)]
+        node_url: String,
+        #[arg(long, value_enum, default_value_t = BranchArg::Receiving)]
+        branch: BranchArg,
+        #[arg(long, default_value_t = 0)]
+        index: u32,
+        #[arg(long, default_value_t = 10_000)]
+        max_cells: u32,
+    },
     /// Work with a locally running CKB light client.
     Light {
         #[command(subcommand)]
@@ -456,6 +468,29 @@ fn run() -> Result<(), String> {
                 .map_err(|error| error.to_string())?
             );
         }
+        Command::DescriptorInventory {
+            path,
+            node_url,
+            branch,
+            index,
+            max_cells,
+        } => {
+            let descriptor = load_descriptor(&path)?;
+            let address = descriptor_address(&descriptor, branch, index)?;
+            let source = IndexerAddressSource::connect(&node_url, descriptor.network().into(), 10)
+                .map_err(|error| error.to_string())?;
+            let inventory = source
+                .address_inventory(&address, max_cells)
+                .map_err(|error| error.to_string())?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "address": address,
+                    "inventory": inventory,
+                }))
+                .map_err(|error| error.to_string())?
+            );
+        }
         Command::Light { command } => run_light(command)?,
         Command::Discover {
             node_url,
@@ -739,9 +774,10 @@ fn run_wallet(command: WalletCommand) -> Result<(), String> {
             let address = account
                 .address(branch.into(), index, network)
                 .map_err(|error| error.to_string())?;
-            let balance = source
-                .address_balance(&address, max_cells)
+            let inventory = source
+                .address_inventory(&address, max_cells)
                 .map_err(|error| error.to_string())?;
+            let balance = inventory.balance;
             println!(
                 "{}",
                 serde_json::to_string_pretty(&serde_json::json!({
@@ -755,6 +791,8 @@ fn run_wallet(command: WalletCommand) -> Result<(), String> {
                     "total_shannons": balance.total_shannons,
                     "live_cells": balance.live_cells,
                     "indexer_tip": balance.indexer_tip,
+                    "tokens": inventory.tokens,
+                    "unrecognized_typed_cells": inventory.unrecognized_typed_cells,
                 }))
                 .map_err(|error| error.to_string())?
             );
