@@ -35,6 +35,8 @@ cargo run -p neuron-cli -- wallet dao-deposit-plan /path/to/new-wallet.json --no
 cargo run -p neuron-cli -- wallet dao-deposit-sign /path/to/new-wallet.json --node-url http://127.0.0.1:8114 --network testnet --amount-shannons 12000000000
 cargo run -p neuron-cli -- wallet dao-prepare-plan /path/to/new-wallet.json --node-url http://127.0.0.1:8114 --network testnet --deposit-tx-hash 0x... --deposit-index 0
 cargo run -p neuron-cli -- wallet dao-prepare-sign /path/to/new-wallet.json --node-url http://127.0.0.1:8114 --network testnet --deposit-tx-hash 0x... --deposit-index 0
+cargo run -p neuron-cli -- wallet dao-claim-plan /path/to/new-wallet.json --node-url http://127.0.0.1:8114 --network testnet --prepared-tx-hash 0x... --prepared-index 0
+cargo run -p neuron-cli -- wallet dao-claim-sign /path/to/new-wallet.json --node-url http://127.0.0.1:8114 --network testnet --prepared-tx-hash 0x... --prepared-index 0
 cargo run -p neuron-cli -- inspect /path/to/Neuron/profile
 cargo run -p neuron-cli -- discover --node-url http://127.0.0.1:8114 --network mainnet
 cargo run -p neuron-cli -- light register --node-url http://127.0.0.1:9000 --network testnet --address ckt1...
@@ -60,7 +62,9 @@ All wallet commands and `discover` are unreviewed development previews. **Use on
 
 `wallet dao-deposit-plan` builds an unsigned deposit to the selected derived address. It checks occupied capacity, plain inputs, the exact DAO output data and script dependency, and the fee. `wallet dao-deposit-sign` requires a reviewed testnet transaction and an interactive `SIGN` confirmation, then prints the signed transaction without submitting it. SDK fixture tests cover construction and witness signing; no funded testnet deposit has been submitted.
 
-`wallet dao-prepare-plan` builds phase one of DAO withdrawal for one live deposit outpoint. It checks the owning lock, zero-filled deposit data, the deposit block, DAO output capacity and data, selected fee inputs, and the final fee. The fee fixture signs the transaction and verifies that the signed witness still meets the requested fee rate. `wallet dao-prepare-sign` requires `SIGN` on testnet, runs `estimate_cycles`, and prints the transaction without submitting it. Phase two claim and a funded withdrawal round trip remain pending.
+`wallet dao-prepare-plan` builds phase one of DAO withdrawal for one live deposit outpoint. It checks the owning lock, zero-filled deposit data, the deposit block, DAO output capacity and data, selected fee inputs, and the final fee. The fee fixture signs the transaction and verifies that the signed witness still meets the requested fee rate. `wallet dao-prepare-sign` requires `SIGN` on testnet, runs `estimate_cycles`, and prints the transaction without submitting it.
+
+`wallet dao-claim-plan` builds phase two from a live preparation cell. It includes the deposit and preparation headers, the absolute epoch lock, the DAO compensation calculation, and a fee paid from the claimed capacity. It reports the unlock and current epochs. `wallet dao-claim-sign` refuses an immature claim, requires `SIGN` on testnet, runs `estimate_cycles`, and prints the signed transaction without broadcasting. The SDK fixture checks compensation and the signed fee; a funded DAO withdrawal round trip remains pending.
 
 The desktop window currently supports watch-only balance, committed-history, and DAO-position checks for a single address. It starts on testnet and allows switching networks and editing the full-node RPC URL. RPC work runs off the UI thread, and changing inputs invalidates an in-flight result. Mnemonic and password entry remain in the terminal preview while desktop secret handling is being designed. The desktop code compiles on macOS, but interactive behavior has not been checked by driving the UI.
 

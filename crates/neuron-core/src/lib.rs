@@ -23,9 +23,10 @@ mod signing;
 mod transfer;
 
 pub use dao::{
-    DaoDepositError, DaoDepositRequest, DaoPrepareError, DaoPrepareRequest, PreparedDaoDeposit,
-    PreparedDaoWithdrawal, SignedDaoDeposit, prepare_dao_deposit, prepare_dao_withdrawal,
-    sign_prepared_dao_deposit, sign_prepared_dao_withdrawal,
+    DaoClaimError, DaoClaimRequest, DaoDepositError, DaoDepositRequest, DaoPrepareError,
+    DaoPrepareRequest, PreparedDaoClaim, PreparedDaoDeposit, PreparedDaoWithdrawal,
+    SignedDaoDeposit, prepare_dao_claim, prepare_dao_deposit, prepare_dao_withdrawal,
+    sign_prepared_dao_claim, sign_prepared_dao_deposit, sign_prepared_dao_withdrawal,
 };
 pub use descriptor::{AccountDescriptor, DescriptorError, DescriptorNetwork, RecoveryRequirement};
 pub use discovery::{
