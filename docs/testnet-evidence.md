@@ -12,6 +12,8 @@ wallet's node-status query, which rechecks the canonical block reference.
 | Send all | `0xb0445da4bd1cc24b478d18f7edc420011b2909dd0b15915e3337db36af342c9f` | 23317661 | Address 1's one plain cell moved to address 2, 9,999,999,645 shannons after a 355 shannon fee; live script check 1,641,201 cycles |
 | Fund post-quantum lock | `0xf8c501f664a1e965e345e9bb00c72d2d320f5410b29a90c90184cb178e83b69e` | 23317839 | Address 0 sent 1,000 CKB to the official SLH-DSA lock; fee 476 shannons; live script check 1,660,292 cycles |
 | Post-quantum spend | `0x4f28d64f1ffc624ac8c23fd50c11e2c86f4750d02d84af13aa522ebfbe0cb488` | 23317864 | Post-quantum address sent 500 CKB to address 2; fee 8,304 shannons; live script check 12,485,789 cycles |
+| DAO deposit | `0x934d6a201f6c9409169153fa12ba72b6d2c792175cc93dc31854bf952eb78aef` | 23317944 | Address 0 deposited 500 CKB; fee 562 shannons; live script check 1,631,766 cycles |
+| DAO withdrawal preparation | `0x40aa86e049e1c5217770727e8e652b99d603f849a27643a372cdfd227f930803` | 23317957 | Deposit output 0 entered phase one without reducing its 500 CKB nominal capacity; fee 646 shannons came from another plain cell; live script check 1,642,947 cycles |
 
 After the last transaction, the full-node indexer reported 49,999,991,696
 shannons in the post-quantum change cell and 59,999,999,645 shannons across
@@ -19,6 +21,13 @@ two plain cells at address 2. The observed amounts reconcile with both
 transaction plans and their fees. The standard address and post-quantum
 address were derived from different secrets.
 
-This proves one funded testnet path for each listed operation. It does not
-cover mainnet signing, recovery from an independent backup, a second RPC
-implementation, desktop interaction, or a security review.
+The DAO claim plan calculated a maximum withdrawal of 50,000,002,733 shannons
+and a 468 shannon transaction fee. At inspection, the chain was in epoch
+14,332 and the unlock was epoch 14,512. `dao-claim-send` exited with an
+immaturity error before signing or submission. The 180-epoch waiting period
+prevents a live claim test from completing on the same day.
+
+This proves one funded testnet path for each submitted operation. It does not
+cover a mature DAO claim, mainnet signing, recovery from an independent
+backup, a second RPC implementation, desktop interaction, or a security
+review.

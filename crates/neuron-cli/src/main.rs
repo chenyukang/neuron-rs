@@ -1,3 +1,4 @@
+use ckb_jsonrpc_types::TransactionView as JsonTransactionView;
 use ckb_sdk::types::NetworkType;
 use ckb_types::H256;
 use ckb_types::core::EpochNumberWithFraction;
@@ -261,14 +262,20 @@ enum WalletCommand {
     DaoDepositPlan(DaoDepositArgs),
     /// Review and sign a DAO deposit on testnet; never submits.
     DaoDepositSign(DaoDepositArgs),
+    /// Review, sign, and submit a DAO deposit on testnet only.
+    DaoDepositSend(DaoDepositArgs),
     /// Prepare a DAO deposit cell for withdrawal; phase one, never broadcasts.
     DaoPreparePlan(DaoPrepareArgs),
     /// Review and sign DAO withdrawal phase one on testnet; never broadcasts.
     DaoPrepareSign(DaoPrepareArgs),
+    /// Review, sign, and submit DAO withdrawal phase one on testnet only.
+    DaoPrepareSend(DaoPrepareArgs),
     /// Plan a DAO withdrawal claim and report maturity; never broadcasts.
     DaoClaimPlan(DaoClaimArgs),
     /// Review and sign a matured DAO claim on testnet; never broadcasts.
     DaoClaimSign(DaoClaimArgs),
+    /// Review, sign, and submit a matured DAO claim on testnet only.
+    DaoClaimSend(DaoClaimArgs),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1095,21 +1102,69 @@ fn run_wallet(command: WalletCommand) -> Result<(), String> {
         WalletCommand::PqPlan(args) => run_post_quantum_transfer(args, TransferAction::Plan)?,
         WalletCommand::PqSign(args) => run_post_quantum_transfer(args, TransferAction::Sign)?,
         WalletCommand::PqSend(args) => run_post_quantum_transfer(args, TransferAction::Send)?,
-        WalletCommand::DaoDepositPlan(args) => run_dao_deposit(args, false)?,
-        WalletCommand::DaoDepositSign(args) => run_dao_deposit(args, true)?,
-        WalletCommand::DaoPreparePlan(args) => run_dao_prepare(args, false)?,
-        WalletCommand::DaoPrepareSign(args) => run_dao_prepare(args, true)?,
-        WalletCommand::DaoClaimPlan(args) => run_dao_claim(args, false)?,
-        WalletCommand::DaoClaimSign(args) => run_dao_claim(args, true)?,
+        WalletCommand::DaoDepositPlan(args) => run_dao_deposit(args, TransferAction::Plan)?,
+        WalletCommand::DaoDepositSign(args) => run_dao_deposit(args, TransferAction::Sign)?,
+        WalletCommand::DaoDepositSend(args) => run_dao_deposit(args, TransferAction::Send)?,
+        WalletCommand::DaoPreparePlan(args) => run_dao_prepare(args, TransferAction::Plan)?,
+        WalletCommand::DaoPrepareSign(args) => run_dao_prepare(args, TransferAction::Sign)?,
+        WalletCommand::DaoPrepareSend(args) => run_dao_prepare(args, TransferAction::Send)?,
+        WalletCommand::DaoClaimPlan(args) => run_dao_claim(args, TransferAction::Plan)?,
+        WalletCommand::DaoClaimSign(args) => run_dao_claim(args, TransferAction::Sign)?,
+        WalletCommand::DaoClaimSend(args) => run_dao_claim(args, TransferAction::Send)?,
     }
     Ok(())
 }
 
-fn run_dao_deposit(args: DaoDepositArgs, sign: bool) -> Result<(), String> {
-    if sign && matches!(args.network, Network::Mainnet) {
+fn confirm_dao_action(action: TransferAction, name: &str) -> Result<(), String> {
+    let word = if action == TransferAction::Send {
+        "SEND"
+    } else {
+        "SIGN"
+    };
+    print!("Type {word} after reviewing the full {name} transaction above: ");
+    std::io::stdout()
+        .flush()
+        .map_err(|error| error.to_string())?;
+    let mut confirmation = String::new();
+    std::io::stdin()
+        .read_line(&mut confirmation)
+        .map_err(|error| format!("Could not read signing confirmation: {error}"))?;
+    if confirmation.trim_end() != word {
+        return Err(format!("{name} signing cancelled"));
+    }
+    Ok(())
+}
+
+fn submit_validated_transaction(
+    node: &ckb_sdk::rpc::CkbRpcClient,
+    transaction: JsonTransactionView,
+    cycles: u64,
+) -> Result<(), String> {
+    let expected_hash = transaction.hash.clone();
+    println!("Script cycles: {cycles}");
+    println!("Expected transaction hash: {expected_hash:#x}");
+    println!("Submitting to the selected testnet node...");
+    let returned_hash = node
+        .send_transaction(transaction.inner, None)
+        .map_err(|error| {
+            format!("Submission result is uncertain for {expected_hash:#x}: {error}")
+        })?;
+    if returned_hash != expected_hash {
+        return Err(format!(
+            "Node returned a different hash after submission; check {expected_hash:#x} and {returned_hash:#x} on the selected node"
+        ));
+    }
+    println!("Submitted transaction: {returned_hash:#x}");
+    Ok(())
+}
+
+fn run_dao_deposit(args: DaoDepositArgs, action: TransferAction) -> Result<(), String> {
+    if action != TransferAction::Plan && matches!(args.network, Network::Mainnet) {
         return Err("DAO deposit signing is limited to testnet until security review".into());
     }
-    if sign && (!std::io::stdin().is_terminal() || !std::io::stdout().is_terminal()) {
+    if action != TransferAction::Plan
+        && (!std::io::stdin().is_terminal() || !std::io::stdout().is_terminal())
+    {
         return Err("An interactive terminal is required to review and sign a DAO deposit".into());
     }
     let network = args.network.into();
@@ -1146,24 +1201,15 @@ fn run_dao_deposit(args: DaoDepositArgs, sign: bool) -> Result<(), String> {
             "indexer_tip_before_build": prepared.indexer_tip_before_build,
             "signed": false,
             "broadcast": false,
+            "submit_after_confirmation": action == TransferAction::Send,
             "transaction": prepared.transaction(),
         }))
         .map_err(|error| error.to_string())?
     );
-    if !sign {
+    if action == TransferAction::Plan {
         return Ok(());
     }
-    print!("Type SIGN after reviewing the full DAO deposit transaction above: ");
-    std::io::stdout()
-        .flush()
-        .map_err(|error| error.to_string())?;
-    let mut confirmation = String::new();
-    std::io::stdin()
-        .read_line(&mut confirmation)
-        .map_err(|error| format!("Could not read signing confirmation: {error}"))?;
-    if confirmation.trim_end() != "SIGN" {
-        return Err("DAO deposit signing cancelled".into());
-    }
+    confirm_dao_action(action, "DAO deposit")?;
     let signed = match secret {
         NeuronSecret::Mnemonic(phrase) => sign_prepared_dao_deposit(
             prepared,
@@ -1185,11 +1231,23 @@ fn run_dao_deposit(args: DaoDepositArgs, sign: bool) -> Result<(), String> {
         ),
     }
     .map_err(|error| error.to_string())?;
+    let node = ckb_sdk::rpc::CkbRpcClient::new_with_timeout(
+        &args.node_url,
+        std::time::Duration::from_secs(30),
+    )
+    .map_err(|error| error.to_string())?;
+    let cycles = node
+        .estimate_cycles(signed.transaction.inner.clone())
+        .map_err(|error| format!("Signed DAO deposit failed script validation: {error}"))?;
+    if action == TransferAction::Send {
+        return submit_validated_transaction(&node, signed.transaction, cycles.cycles.value());
+    }
     println!(
         "{}",
         serde_json::to_string_pretty(&serde_json::json!({
             "signed": true,
             "broadcast": false,
+            "script_cycles": cycles.cycles.value(),
             "fee_shannons": signed.fee_shannons,
             "transaction": signed.transaction,
         }))
@@ -1198,11 +1256,13 @@ fn run_dao_deposit(args: DaoDepositArgs, sign: bool) -> Result<(), String> {
     Ok(())
 }
 
-fn run_dao_prepare(args: DaoPrepareArgs, sign: bool) -> Result<(), String> {
-    if sign && matches!(args.network, Network::Mainnet) {
+fn run_dao_prepare(args: DaoPrepareArgs, action: TransferAction) -> Result<(), String> {
+    if action != TransferAction::Plan && matches!(args.network, Network::Mainnet) {
         return Err("DAO withdrawal signing is limited to testnet until security review".into());
     }
-    if sign && (!std::io::stdin().is_terminal() || !std::io::stdout().is_terminal()) {
+    if action != TransferAction::Plan
+        && (!std::io::stdin().is_terminal() || !std::io::stdout().is_terminal())
+    {
         return Err(
             "An interactive terminal is required to review and sign a DAO withdrawal".into(),
         );
@@ -1241,24 +1301,15 @@ fn run_dao_prepare(args: DaoPrepareArgs, sign: bool) -> Result<(), String> {
             "indexer_tip_before_build": prepared.indexer_tip_before_build,
             "signed": false,
             "broadcast": false,
+            "submit_after_confirmation": action == TransferAction::Send,
             "transaction": prepared.transaction(),
         }))
         .map_err(|error| error.to_string())?
     );
-    if !sign {
+    if action == TransferAction::Plan {
         return Ok(());
     }
-    print!("Type SIGN after reviewing the full DAO withdrawal transaction above: ");
-    std::io::stdout()
-        .flush()
-        .map_err(|error| error.to_string())?;
-    let mut confirmation = String::new();
-    std::io::stdin()
-        .read_line(&mut confirmation)
-        .map_err(|error| format!("Could not read signing confirmation: {error}"))?;
-    if confirmation.trim_end() != "SIGN" {
-        return Err("DAO withdrawal signing cancelled".into());
-    }
+    confirm_dao_action(action, "DAO withdrawal")?;
     let signed = match secret {
         NeuronSecret::Mnemonic(phrase) => sign_prepared_dao_withdrawal(
             prepared,
@@ -1288,6 +1339,9 @@ fn run_dao_prepare(args: DaoPrepareArgs, sign: bool) -> Result<(), String> {
     let cycles = node
         .estimate_cycles(signed.transaction.inner.clone())
         .map_err(|error| format!("Signed DAO withdrawal failed script validation: {error}"))?;
+    if action == TransferAction::Send {
+        return submit_validated_transaction(&node, signed.transaction, cycles.cycles.value());
+    }
     println!(
         "{}",
         serde_json::to_string_pretty(&serde_json::json!({
@@ -1310,11 +1364,13 @@ fn parse_out_point(tx_hash: &str, index: u32) -> Result<OutPoint, String> {
     Ok(OutPoint::new_builder().tx_hash(hash).index(index).build())
 }
 
-fn run_dao_claim(args: DaoClaimArgs, sign: bool) -> Result<(), String> {
-    if sign && matches!(args.network, Network::Mainnet) {
+fn run_dao_claim(args: DaoClaimArgs, action: TransferAction) -> Result<(), String> {
+    if action != TransferAction::Plan && matches!(args.network, Network::Mainnet) {
         return Err("DAO claim signing is limited to testnet until security review".into());
     }
-    if sign && (!std::io::stdin().is_terminal() || !std::io::stdout().is_terminal()) {
+    if action != TransferAction::Plan
+        && (!std::io::stdin().is_terminal() || !std::io::stdout().is_terminal())
+    {
         return Err("An interactive terminal is required to review and sign a DAO claim".into());
     }
     let prepared_out_point = parse_out_point(&args.prepared_tx_hash, args.prepared_index)?;
@@ -1363,32 +1419,29 @@ fn run_dao_claim(args: DaoClaimArgs, sign: bool) -> Result<(), String> {
             "maximum_withdraw_shannons": prepared.maximum_withdraw_shannons,
             "fee_shannons": prepared.fee_shannons,
             "unlock_epoch_full_value": prepared.unlock_epoch_full_value,
+            "unlock_epoch_number": unlock_epoch.number(),
+            "unlock_epoch_index": unlock_epoch.index(),
+            "unlock_epoch_length": unlock_epoch.length(),
             "current_epoch_full_value": current_epoch.full_value(),
+            "current_epoch_number": current_epoch.number(),
+            "current_epoch_index": current_epoch.index(),
+            "current_epoch_length": current_epoch.length(),
             "mature": current_epoch >= unlock_epoch,
             "indexer_tip_before_build": prepared.indexer_tip_before_build,
             "signed": false,
             "broadcast": false,
+            "submit_after_confirmation": action == TransferAction::Send,
             "transaction": prepared.transaction(),
         }))
         .map_err(|error| error.to_string())?
     );
-    if !sign {
+    if action == TransferAction::Plan {
         return Ok(());
     }
     if current_epoch < unlock_epoch {
         return Err("DAO claim is not mature at the selected node tip".into());
     }
-    print!("Type SIGN after reviewing the full DAO claim transaction above: ");
-    std::io::stdout()
-        .flush()
-        .map_err(|error| error.to_string())?;
-    let mut confirmation = String::new();
-    std::io::stdin()
-        .read_line(&mut confirmation)
-        .map_err(|error| format!("Could not read signing confirmation: {error}"))?;
-    if confirmation.trim_end() != "SIGN" {
-        return Err("DAO claim signing cancelled".into());
-    }
+    confirm_dao_action(action, "DAO claim")?;
     let signed = match secret {
         NeuronSecret::Mnemonic(phrase) => sign_prepared_dao_claim(
             prepared,
@@ -1413,6 +1466,9 @@ fn run_dao_claim(args: DaoClaimArgs, sign: bool) -> Result<(), String> {
     let cycles = node
         .estimate_cycles(signed.transaction.inner.clone())
         .map_err(|error| format!("Signed DAO claim failed script validation: {error}"))?;
+    if action == TransferAction::Send {
+        return submit_validated_transaction(&node, signed.transaction, cycles.cycles.value());
+    }
     println!(
         "{}",
         serde_json::to_string_pretty(&serde_json::json!({
@@ -1952,7 +2008,7 @@ mod tests {
             sender_branch: BranchArg::Receiving,
         };
         assert!(
-            run_dao_claim(args, true)
+            run_dao_claim(args, TransferAction::Sign)
                 .unwrap_err()
                 .contains("limited to testnet")
         );
