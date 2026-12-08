@@ -64,6 +64,25 @@ pub fn sign_prepared_transfer(
     })
 }
 
+/// Sign a reviewed transfer using an imported Neuron master extended key.
+pub fn sign_prepared_transfer_from_master(
+    prepared: PreparedTransfer,
+    master: &[u8; 64],
+    branch: Branch,
+    index: u32,
+    network: NetworkType,
+    expected_sender: &str,
+    node_url: &str,
+) -> Result<SignedTransfer, SignError> {
+    let tx_deps = DefaultTransactionDependencyProvider::new(node_url, 10);
+    let key = derive_key_from_master(master, branch, index)?;
+    let signed = sign_view_with_key(prepared.unsigned, &tx_deps, key, network, expected_sender)?;
+    Ok(SignedTransfer {
+        transaction: JsonTransactionView::from(signed),
+        fee_shannons: prepared.fee_shannons,
+    })
+}
+
 pub(crate) fn sign_view(
     unsigned: TransactionView,
     tx_deps: &dyn TransactionDependencyProvider,
@@ -74,6 +93,29 @@ pub(crate) fn sign_view(
     expected_sender: &str,
 ) -> Result<TransactionView, SignError> {
     let key = derive_key(phrase, branch, index)?;
+    sign_view_with_key(unsigned, tx_deps, key, network, expected_sender)
+}
+
+pub(crate) fn sign_view_from_master(
+    unsigned: TransactionView,
+    tx_deps: &dyn TransactionDependencyProvider,
+    master: &[u8; 64],
+    branch: Branch,
+    index: u32,
+    network: NetworkType,
+    expected_sender: &str,
+) -> Result<TransactionView, SignError> {
+    let key = derive_key_from_master(master, branch, index)?;
+    sign_view_with_key(unsigned, tx_deps, key, network, expected_sender)
+}
+
+fn sign_view_with_key(
+    unsigned: TransactionView,
+    tx_deps: &dyn TransactionDependencyProvider,
+    key: secp256k1::SecretKey,
+    network: NetworkType,
+    expected_sender: &str,
+) -> Result<TransactionView, SignError> {
     let public = secp256k1::PublicKey::from_secret_key(&secp256k1::Secp256k1::new(), &key);
     let address = Address::new(network, AddressPayload::from_pubkey(&public), true).to_string();
     if address != expected_sender {
@@ -92,6 +134,27 @@ pub(crate) fn sign_view(
         return Err(SignError::TransactionChanged);
     }
     Ok(signed)
+}
+
+pub(crate) fn derive_key_from_master(
+    master: &[u8; 64],
+    branch: Branch,
+    index: u32,
+) -> Result<secp256k1::SecretKey, SignError> {
+    let root = crate::master_xpriv(master)?;
+    let path = DerivationPath::from_str(&format!(
+        "m/44'/309'/0'/{}/{}",
+        branch.path_component(),
+        index
+    ))
+    .map_err(DeriveError::Bip32)?;
+    let child = SensitiveXpriv(
+        root.0
+            .derive_priv(&Secp256k1::new(), &path)
+            .map_err(DeriveError::Bip32)?,
+    );
+    secp256k1::SecretKey::from_slice(&child.0.private_key.secret_bytes())
+        .map_err(|_| SignError::SecretKey)
 }
 
 pub(crate) fn derive_key(
@@ -186,6 +249,16 @@ mod tests {
             &context,
         )
         .unwrap();
+        let master: [u8; 64] = hex::decode("1837c1be8e2995ec11cda2b066151be2cfb48adf9e47b151d46adab3a21cdf677923408dadd3c7b56eed15567707ae5e5dca089de972e07f3b860450e2a3b70e")
+            .unwrap().try_into().unwrap();
+        let imported_signed = sign_view_with_key(
+            unsigned.clone(),
+            &context,
+            derive_key_from_master(&master, Branch::Receiving, 0).unwrap(),
+            NetworkType::Mainnet,
+            &sender,
+        )
+        .unwrap();
         let signed = sign_view(
             unsigned.clone(),
             &context,
@@ -197,6 +270,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(unsigned.hash(), signed.hash());
+        assert_eq!(
+            imported_signed.witnesses().as_slice(),
+            signed.witnesses().as_slice()
+        );
         assert_ne!(
             unsigned.witnesses().as_slice(),
             signed.witnesses().as_slice()
@@ -214,5 +291,19 @@ mod tests {
             ),
             Err(SignError::WrongSender)
         ));
+    }
+
+    #[test]
+    fn imported_master_key_matches_mnemonic_signing_key() {
+        let master: [u8; 64] = hex::decode("1837c1be8e2995ec11cda2b066151be2cfb48adf9e47b151d46adab3a21cdf677923408dadd3c7b56eed15567707ae5e5dca089de972e07f3b860450e2a3b70e")
+            .unwrap().try_into().unwrap();
+        for branch in [Branch::Receiving, Branch::Change] {
+            for index in [0, 1] {
+                assert_eq!(
+                    derive_key_from_master(&master, branch, index).unwrap(),
+                    derive_key(PHRASE, branch, index).unwrap(),
+                );
+            }
+        }
     }
 }

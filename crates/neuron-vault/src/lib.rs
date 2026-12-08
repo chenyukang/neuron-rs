@@ -21,12 +21,15 @@ pub use legacy::{LegacyKeystoreError, read_legacy_master_key};
 
 const MNEMONIC_FORMAT_VERSION: u32 = 1;
 const POST_QUANTUM_FORMAT_VERSION: u32 = 2;
+const NEURON_MASTER_FORMAT_VERSION: u32 = 3;
 const POST_QUANTUM_SECRET_BYTES: usize = 64;
+const NEURON_MASTER_BYTES: usize = 64;
 const MEMORY_KIB: u32 = 64 * 1024;
 const ITERATIONS: u32 = 3;
 const LANES: u32 = 1;
 const MNEMONIC_AAD: &[u8] = b"neuron-rs mnemonic vault v1";
 const POST_QUANTUM_AAD: &[u8] = b"neuron-rs slh-dsa-sha2-128s vault v2";
+const NEURON_MASTER_AAD: &[u8] = b"neuron-rs neuron-master-key vault v3";
 const MAX_FILE_BYTES: u64 = 16 * 1024;
 const MAX_PASSWORD_BYTES: usize = 1024 * 1024;
 
@@ -117,6 +120,22 @@ pub fn create_post_quantum_key(
         password,
         POST_QUANTUM_FORMAT_VERSION,
         POST_QUANTUM_AAD,
+    )
+}
+
+/// Encrypt an imported Neuron master extended key without treating it as a
+/// BIP-39 mnemonic. The source keystore remains a separate recovery backup.
+pub fn create_neuron_master_key(
+    path: &Path,
+    master: &[u8; NEURON_MASTER_BYTES],
+    password: &str,
+) -> Result<(), VaultError> {
+    create_encrypted(
+        path,
+        master,
+        password,
+        NEURON_MASTER_FORMAT_VERSION,
+        NEURON_MASTER_AAD,
     )
 }
 
@@ -212,6 +231,24 @@ pub fn unlock_post_quantum_key(
         POST_QUANTUM_AAD,
     )?;
     let bytes: [u8; POST_QUANTUM_SECRET_BYTES] = plaintext
+        .as_slice()
+        .try_into()
+        .map_err(|_| VaultError::InvalidFormat)?;
+    Ok(Zeroizing::new(bytes))
+}
+
+/// Unlock a 64-byte Neuron master key from the dedicated vault version.
+pub fn unlock_neuron_master_key(
+    path: &Path,
+    password: &str,
+) -> Result<Zeroizing<[u8; NEURON_MASTER_BYTES]>, VaultError> {
+    let plaintext = unlock_encrypted(
+        path,
+        password,
+        NEURON_MASTER_FORMAT_VERSION,
+        NEURON_MASTER_AAD,
+    )?;
+    let bytes: [u8; NEURON_MASTER_BYTES] = plaintext
         .as_slice()
         .try_into()
         .map_err(|_| VaultError::InvalidFormat)?;
@@ -366,6 +403,35 @@ mod tests {
             unlock_post_quantum_key(&path, "strong password"),
             Err(VaultError::InvalidFormat)
         ));
+    }
+
+    #[test]
+    fn imported_master_key_has_distinct_encrypted_vault_format() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("master.json");
+        let master = [9u8; NEURON_MASTER_BYTES];
+        create_neuron_master_key(&path, &master, "strong password").unwrap();
+        assert_eq!(
+            *unlock_neuron_master_key(&path, "strong password").unwrap(),
+            master
+        );
+        assert!(matches!(
+            unlock(&path, "strong password"),
+            Err(VaultError::InvalidFormat)
+        ));
+        assert!(matches!(
+            unlock_post_quantum_key(&path, "strong password"),
+            Err(VaultError::InvalidFormat)
+        ));
+        assert!(matches!(
+            unlock_neuron_master_key(&path, "wrong"),
+            Err(VaultError::AuthenticationFailed)
+        ));
+        assert!(
+            !fs::read_to_string(path)
+                .unwrap()
+                .contains(&STANDARD_NO_PAD.encode(master))
+        );
     }
 
     #[test]
