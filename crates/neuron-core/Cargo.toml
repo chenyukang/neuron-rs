@@ -16,4 +16,5 @@ thiserror.workspace = true
 zeroize = "1.8"
 
 [dev-dependencies]
+ckb-sdk = { version = "5", features = ["test"] }
 serde_json.workspace = true

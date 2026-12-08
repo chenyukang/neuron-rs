@@ -1,4 +1,6 @@
 use crate::{AddressActivity, AddressActivitySource};
+use ckb_jsonrpc_types::{JsonBytes, ScriptHashType};
+use ckb_sdk::constants::DAO_TYPE_HASH;
 use ckb_sdk::rpc::ckb_indexer::{Order, ScriptType, SearchKey, SearchMode};
 use ckb_sdk::rpc::{CkbRpcClient, IndexerRpcClient, RpcError};
 use ckb_sdk::types::{Address, NetworkType};
@@ -29,8 +31,22 @@ pub enum IndexerError {
     IndexerBehind { behind_by: u64 },
     #[error("CKB indexer tip is ahead of the connected node")]
     IndexerAhead,
+    #[error("CKB indexer and node disagree on the indexed block hash")]
+    IndexerForkMismatch,
     #[error("Address is invalid or belongs to a different network")]
     InvalidAddress,
+    #[error("Address balance scan limit must be greater than zero")]
+    InvalidBalanceLimit,
+    #[error("Address has more live cells than the scan limit; increase the limit and retry")]
+    BalanceCellLimit,
+    #[error("Indexer omitted cell data requested for balance classification")]
+    MissingCellData,
+    #[error("Indexer returned a repeated pagination cursor")]
+    RepeatedCursor,
+    #[error("Indexer tip changed during the balance scan; retry")]
+    BalanceTipChanged,
+    #[error("Address capacity sum exceeded the supported range")]
+    BalanceOverflow,
     #[error("CKB RPC request failed: {0}")]
     Rpc(#[from] RpcError),
 }
@@ -43,6 +59,43 @@ pub struct IndexerAddressSource {
     indexer: IndexerRpcClient,
     network: NetworkType,
     initial_indexer_tip: u64,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AddressBalance {
+    pub plain_shannons: u64,
+    pub dao_shannons: u64,
+    pub typed_shannons: u64,
+    pub data_shannons: u64,
+    pub total_shannons: u64,
+    pub live_cells: u32,
+    pub indexer_tip: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CellKind {
+    Plain,
+    Dao,
+    Typed,
+    Data,
+}
+
+fn classify_cell(type_script: Option<&ckb_jsonrpc_types::Script>, data: &JsonBytes) -> CellKind {
+    if let Some(script) = type_script {
+        if script.code_hash == DAO_TYPE_HASH
+            && script.hash_type == ScriptHashType::Type
+            && script.args.is_empty()
+            && data.len() == 8
+        {
+            CellKind::Dao
+        } else {
+            CellKind::Typed
+        }
+    } else if data.is_empty() {
+        CellKind::Plain
+    } else {
+        CellKind::Data
+    }
 }
 
 impl IndexerAddressSource {
@@ -68,18 +121,27 @@ impl IndexerAddressSource {
         if node.get_blockchain_info()?.is_initial_block_download {
             return Err(IndexerError::NodeSyncing);
         }
-        let node_tip = node.get_tip_block_number()?.value();
-        let initial_indexer_tip = indexer
+        let indexer_tip = indexer
             .get_indexer_tip()?
-            .ok_or(IndexerError::IndexerNotReady)?
-            .block_number
-            .value();
+            .ok_or(IndexerError::IndexerNotReady)?;
+        let initial_indexer_tip = indexer_tip.block_number.value();
+        let mut node_tip = node.get_tip_block_number()?.value();
         if initial_indexer_tip > node_tip {
-            return Err(IndexerError::IndexerAhead);
+            // A block can arrive between two RPC calls; recheck once.
+            node_tip = node.get_tip_block_number()?.value();
+            if initial_indexer_tip > node_tip {
+                return Err(IndexerError::IndexerAhead);
+            }
         }
         let behind_by = node_tip - initial_indexer_tip;
         if behind_by > max_lag {
             return Err(IndexerError::IndexerBehind { behind_by });
+        }
+        let node_indexed_hash = node
+            .get_block_hash(initial_indexer_tip.into())?
+            .ok_or(IndexerError::IndexerForkMismatch)?;
+        if node_indexed_hash != indexer_tip.block_hash {
+            return Err(IndexerError::IndexerForkMismatch);
         }
         Ok(Self {
             indexer,
@@ -90,6 +152,83 @@ impl IndexerAddressSource {
 
     pub fn initial_indexer_tip(&self) -> u64 {
         self.initial_indexer_tip
+    }
+
+    /// Classify all live cells under one exact lock script at a stable indexer tip.
+    /// Plain capacity is not a spendable-balance promise: maturity and pending
+    /// transactions still need to be checked when building a transfer.
+    pub fn address_balance(
+        &self,
+        address: &str,
+        max_cells: u32,
+    ) -> Result<AddressBalance, IndexerError> {
+        if max_cells == 0 {
+            return Err(IndexerError::InvalidBalanceLimit);
+        }
+        let address = Address::from_str(address).map_err(|_| IndexerError::InvalidAddress)?;
+        if address.network() != self.network {
+            return Err(IndexerError::InvalidAddress);
+        }
+        let before = self
+            .indexer
+            .get_indexer_tip()?
+            .ok_or(IndexerError::IndexerNotReady)?;
+        let script: ckb_jsonrpc_types::Script = ckb_types::packed::Script::from(&address).into();
+        let mut search = exact_lock_search(script);
+        search.with_data = Some(true);
+        let mut balance = AddressBalance {
+            indexer_tip: before.block_number.value(),
+            ..Default::default()
+        };
+        let mut cursor = None;
+        loop {
+            let limit = max_cells
+                .saturating_sub(balance.live_cells)
+                .saturating_add(1)
+                .min(100);
+            let page =
+                self.indexer
+                    .get_cells(search.clone(), Order::Asc, limit.into(), cursor.clone())?;
+            if page.objects.is_empty() {
+                break;
+            }
+            for cell in page.objects {
+                balance.live_cells = balance
+                    .live_cells
+                    .checked_add(1)
+                    .ok_or(IndexerError::BalanceCellLimit)?;
+                if balance.live_cells > max_cells {
+                    return Err(IndexerError::BalanceCellLimit);
+                }
+                let data = cell.output_data.ok_or(IndexerError::MissingCellData)?;
+                let capacity = cell.output.capacity.value();
+                let bucket = match classify_cell(cell.output.type_.as_ref(), &data) {
+                    CellKind::Plain => &mut balance.plain_shannons,
+                    CellKind::Dao => &mut balance.dao_shannons,
+                    CellKind::Typed => &mut balance.typed_shannons,
+                    CellKind::Data => &mut balance.data_shannons,
+                };
+                *bucket = bucket
+                    .checked_add(capacity)
+                    .ok_or(IndexerError::BalanceOverflow)?;
+                balance.total_shannons = balance
+                    .total_shannons
+                    .checked_add(capacity)
+                    .ok_or(IndexerError::BalanceOverflow)?;
+            }
+            if cursor.as_ref() == Some(&page.last_cursor) {
+                return Err(IndexerError::RepeatedCursor);
+            }
+            cursor = Some(page.last_cursor);
+        }
+        let after = self
+            .indexer
+            .get_indexer_tip()?
+            .ok_or(IndexerError::IndexerNotReady)?;
+        if before.block_hash != after.block_hash || before.block_number != after.block_number {
+            return Err(IndexerError::BalanceTipChanged);
+        }
+        Ok(balance)
     }
 }
 
@@ -139,6 +278,49 @@ mod tests {
     use std::thread;
 
     #[test]
+    #[ignore = "requires a public testnet RPC service"]
+    fn public_testnet_read_only_probe() {
+        const PHRASE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        let source =
+            IndexerAddressSource::connect("https://testnet.ckb.dev", NetworkType::Testnet, 10)
+                .unwrap();
+        let address =
+            crate::derive_neuron_address(PHRASE, crate::Branch::Receiving, 0, NetworkType::Testnet)
+                .unwrap();
+        source.activity(&address).unwrap();
+        source.address_balance(&address, 100).unwrap();
+    }
+
+    #[test]
+    fn classifies_plain_dao_typed_and_data_cells() {
+        let empty = JsonBytes::from_vec(vec![]);
+        let data = JsonBytes::from_vec(vec![1]);
+        let dao: ckb_jsonrpc_types::Script = serde_json::from_value(json!({
+            "code_hash": DAO_TYPE_HASH,
+            "hash_type": "type",
+            "args": "0x"
+        }))
+        .unwrap();
+        let other: ckb_jsonrpc_types::Script = serde_json::from_value(json!({
+            "code_hash": MAINNET_GENESIS,
+            "hash_type": "type",
+            "args": "0x"
+        }))
+        .unwrap();
+        assert!(matches!(classify_cell(None, &empty), CellKind::Plain));
+        assert!(matches!(classify_cell(None, &data), CellKind::Data));
+        assert!(matches!(
+            classify_cell(Some(&other), &empty),
+            CellKind::Typed
+        ));
+        assert!(matches!(
+            classify_cell(Some(&dao), &JsonBytes::from_vec(vec![0; 8])),
+            CellKind::Dao
+        ));
+        assert!(matches!(classify_cell(Some(&dao), &empty), CellKind::Typed));
+    }
+
+    #[test]
     fn search_matches_only_the_exact_lock() {
         let script: ckb_jsonrpc_types::Script = serde_json::from_value(json!({
             "code_hash": MAINNET_GENESIS,
@@ -159,7 +341,7 @@ mod tests {
         let requests = Arc::new(Mutex::new(Vec::new()));
         let captured = Arc::clone(&requests);
         let server = thread::spawn(move || {
-            for _ in 0..6 {
+            for _ in 0..7 {
                 let (mut stream, _) = listener.accept().unwrap();
                 let request = {
                     let mut reader = BufReader::new(&mut stream);
@@ -230,7 +412,7 @@ mod tests {
         server.join().unwrap();
         let requests = requests.lock().unwrap();
         assert_eq!(requests[0]["params"][0], "0x0");
-        for request in requests.iter().skip(4) {
+        for request in requests.iter().skip(5) {
             assert_eq!(request["params"][0]["script_type"], "lock");
             assert_eq!(request["params"][0]["script_search_mode"], "exact");
             assert_eq!(
