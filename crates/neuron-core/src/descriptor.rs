@@ -50,7 +50,7 @@ pub struct AccountDescriptor {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum AccountIdentity {
     NeuronSecp256k1 {
         account_xpub: String,
@@ -278,6 +278,14 @@ mod tests {
         assert!(matches!(
             AccountDescriptor::from_json(&json),
             Err(DescriptorError::InvalidNeuronAccountKey)
+        ));
+        let json = descriptor.to_json().unwrap().replace(
+            "\"kind\": \"neuron_secp256k1\"",
+            "\"kind\": \"neuron_secp256k1\", \"secret\": \"unexpected\"",
+        );
+        assert!(matches!(
+            AccountDescriptor::from_json(&json),
+            Err(DescriptorError::Json(_))
         ));
     }
 
