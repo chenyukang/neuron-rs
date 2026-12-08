@@ -5,7 +5,7 @@
 
 use bip39::{Language, Mnemonic};
 use bitcoin::Network as BitcoinNetwork;
-use bitcoin::bip32::{ChainCode, DerivationPath, Xpriv, Xpub};
+use bitcoin::bip32::{ChainCode, ChildNumber, DerivationPath, Fingerprint, Xpriv, Xpub};
 use bitcoin::secp256k1::Secp256k1;
 use ckb_sdk::types::{Address, AddressPayload, NetworkType};
 use std::str::FromStr;
@@ -84,6 +84,8 @@ pub enum DeriveError {
     Bip32(#[from] bitcoin::bip32::Error),
     #[error("Could not decode a derived public key: {0}")]
     PublicKey(#[from] secp256k1::Error),
+    #[error("Legacy master private key is invalid")]
+    InvalidMasterKey,
 }
 
 /// Public account key for Neuron's fixed account-0 derivation path.
@@ -111,10 +113,24 @@ impl NeuronAccount {
         let seed = Zeroizing::new(mnemonic.to_seed(""));
         let secp = Secp256k1::new();
         let master = SensitiveXpriv(Xpriv::new_master(BitcoinNetwork::Bitcoin, &seed[..])?);
+        Self::from_master_xpriv(&master.0, &secp)
+    }
+
+    /// Recover the same public account from a Neuron/Lumos master extended key.
+    /// A master key is not a BIP-39 mnemonic and cannot recreate one.
+    pub fn from_master_key(master: &[u8; 64]) -> Result<Self, DeriveError> {
+        let master = master_xpriv(master)?;
+        Self::from_master_xpriv(&master.0, &Secp256k1::new())
+    }
+
+    fn from_master_xpriv(
+        master: &Xpriv,
+        secp: &Secp256k1<bitcoin::secp256k1::All>,
+    ) -> Result<Self, DeriveError> {
         let account_path = DerivationPath::from_str(NEURON_ACCOUNT_PATH)?;
-        let account = SensitiveXpriv(master.0.derive_priv(&secp, &account_path)?);
+        let account = SensitiveXpriv(master.derive_priv(secp, &account_path)?);
         Ok(Self {
-            public: Xpub::from_priv(&secp, &account.0),
+            public: Xpub::from_priv(secp, &account.0),
         })
     }
 
@@ -139,6 +155,22 @@ impl NeuronAccount {
         let payload = AddressPayload::from_pubkey(&ckb_public);
         Ok(Address::new(network, payload, true).to_string())
     }
+}
+
+pub(crate) fn master_xpriv(master: &[u8; 64]) -> Result<SensitiveXpriv, DeriveError> {
+    let private_key = bitcoin::secp256k1::SecretKey::from_slice(&master[..32])
+        .map_err(|_| DeriveError::InvalidMasterKey)?;
+    let chain_code: [u8; 32] = master[32..]
+        .try_into()
+        .expect("fixed-size master chain code");
+    Ok(SensitiveXpriv(Xpriv {
+        network: BitcoinNetwork::Bitcoin.into(),
+        depth: 0,
+        parent_fingerprint: Fingerprint::default(),
+        child_number: ChildNumber::Normal { index: 0 },
+        private_key,
+        chain_code: ChainCode::from(chain_code),
+    }))
 }
 
 /// Derive the address Neuron generates for an English BIP-39 mnemonic.
@@ -215,6 +247,23 @@ mod tests {
                 .address(Branch::Receiving, 1, NetworkType::Testnet)
                 .unwrap(),
             "ckt1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqfqrpw26nleemn5xkyx9jpxpvxh73770dszlwgms"
+        );
+    }
+
+    #[test]
+    fn legacy_lumos_master_key_recovers_the_same_account() {
+        let bytes: [u8; 64] = hex::decode("1837c1be8e2995ec11cda2b066151be2cfb48adf9e47b151d46adab3a21cdf677923408dadd3c7b56eed15567707ae5e5dca089de972e07f3b860450e2a3b70e")
+            .unwrap().try_into().unwrap();
+        let imported = NeuronAccount::from_master_key(&bytes).unwrap();
+        let mnemonic = NeuronAccount::from_mnemonic(TEST_PHRASE).unwrap();
+        assert_eq!(imported.account_xpub(), mnemonic.account_xpub());
+        assert_eq!(
+            imported
+                .address(Branch::Receiving, 0, NetworkType::Mainnet)
+                .unwrap(),
+            mnemonic
+                .address(Branch::Receiving, 0, NetworkType::Mainnet)
+                .unwrap()
         );
     }
 }

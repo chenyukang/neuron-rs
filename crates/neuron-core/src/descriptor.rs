@@ -37,7 +37,7 @@ impl From<DescriptorNetwork> for NetworkType {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecoveryRequirement {
-    NeuronBip39Mnemonic,
+    NeuronMnemonicOrMasterKey,
     SeparatePostQuantumSecretKey,
 }
 
@@ -126,7 +126,9 @@ impl AccountDescriptor {
 
     pub fn recovery_requirement(&self) -> RecoveryRequirement {
         match self.account {
-            AccountIdentity::NeuronSecp256k1 { .. } => RecoveryRequirement::NeuronBip39Mnemonic,
+            AccountIdentity::NeuronSecp256k1 { .. } => {
+                RecoveryRequirement::NeuronMnemonicOrMasterKey
+            }
             AccountIdentity::SphincsPlusSingle { .. } => {
                 RecoveryRequirement::SeparatePostQuantumSecretKey
             }
@@ -238,7 +240,7 @@ mod tests {
         let loaded = AccountDescriptor::from_json(&descriptor.to_json().unwrap()).unwrap();
         assert_eq!(
             loaded.recovery_requirement(),
-            RecoveryRequirement::NeuronBip39Mnemonic
+            RecoveryRequirement::NeuronMnemonicOrMasterKey
         );
         assert_eq!(
             loaded.address(Branch::Receiving, 0).unwrap(),

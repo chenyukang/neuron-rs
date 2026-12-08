@@ -16,6 +16,9 @@ use tempfile::NamedTempFile;
 use thiserror::Error;
 use zeroize::{Zeroize, Zeroizing};
 
+mod legacy;
+pub use legacy::{LegacyKeystoreError, read_legacy_master_key};
+
 const MNEMONIC_FORMAT_VERSION: u32 = 1;
 const POST_QUANTUM_FORMAT_VERSION: u32 = 2;
 const POST_QUANTUM_SECRET_BYTES: usize = 64;
