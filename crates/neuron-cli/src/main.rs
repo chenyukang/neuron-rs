@@ -1,9 +1,10 @@
 use ckb_sdk::types::NetworkType;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use neuron_core::{
-    AccountDescriptor, AddressActivitySource, Branch, DescriptorError, DescriptorNetwork,
-    DiscoveryOptions, DiscoveryReport, IndexerAddressSource, LightClientAddressSource,
-    NeuronAccount, TransferRequest, discover_account, prepare_transfer, sign_prepared_transfer,
+    AccountDescriptor, AddressActivitySource, Branch, DaoDepositRequest, DescriptorError,
+    DescriptorNetwork, DiscoveryOptions, DiscoveryReport, IndexerAddressSource,
+    LightClientAddressSource, NeuronAccount, TransferRequest, discover_account,
+    prepare_dao_deposit, prepare_transfer, sign_prepared_dao_deposit, sign_prepared_transfer,
 };
 use neuron_vault::{create, generate_phrase, unlock};
 use std::io::{IsTerminal, Write};
@@ -148,6 +149,10 @@ enum WalletCommand {
     Sign(TransferArgs),
     /// Review, sign, and submit a plain CKB transfer on testnet only.
     Send(TransferArgs),
+    /// Prepare an unsigned DAO deposit for one derived address.
+    DaoDepositPlan(DaoDepositArgs),
+    /// Review and sign a DAO deposit on testnet; never submits.
+    DaoDepositSign(DaoDepositArgs),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -166,6 +171,25 @@ struct TransferArgs {
     network: Network,
     #[arg(long)]
     receiver: String,
+    #[arg(long)]
+    amount_shannons: u64,
+    #[arg(long, default_value_t = 1_000)]
+    fee_rate: u64,
+    #[arg(long, default_value_t = 100_000_000)]
+    max_fee_shannons: u64,
+    #[arg(long, default_value_t = 0)]
+    sender_index: u32,
+    #[arg(long, value_enum, default_value_t = BranchArg::Receiving)]
+    sender_branch: BranchArg,
+}
+
+#[derive(Args)]
+struct DaoDepositArgs {
+    path: PathBuf,
+    #[arg(long)]
+    node_url: String,
+    #[arg(long, value_enum)]
+    network: Network,
     #[arg(long)]
     amount_shannons: u64,
     #[arg(long, default_value_t = 1_000)]
@@ -582,7 +606,92 @@ fn run_wallet(command: WalletCommand) -> Result<(), String> {
         WalletCommand::Plan(args) => run_transfer(args, TransferAction::Plan)?,
         WalletCommand::Sign(args) => run_transfer(args, TransferAction::Sign)?,
         WalletCommand::Send(args) => run_transfer(args, TransferAction::Send)?,
+        WalletCommand::DaoDepositPlan(args) => run_dao_deposit(args, false)?,
+        WalletCommand::DaoDepositSign(args) => run_dao_deposit(args, true)?,
     }
+    Ok(())
+}
+
+fn run_dao_deposit(args: DaoDepositArgs, sign: bool) -> Result<(), String> {
+    if sign && matches!(args.network, Network::Mainnet) {
+        return Err("DAO deposit signing is limited to testnet until security review".into());
+    }
+    if sign && (!std::io::stdin().is_terminal() || !std::io::stdout().is_terminal()) {
+        return Err("An interactive terminal is required to review and sign a DAO deposit".into());
+    }
+    let network = args.network.into();
+    let password = Zeroizing::new(
+        rpassword::prompt_password("Vault password: ")
+            .map_err(|error| format!("Could not read vault password: {error}"))?,
+    );
+    let phrase = unlock(&args.path, &password).map_err(|error| error.to_string())?;
+    drop(password);
+    let account = NeuronAccount::from_mnemonic(&phrase).map_err(|error| error.to_string())?;
+    let sender = account
+        .address(args.sender_branch.into(), args.sender_index, network)
+        .map_err(|error| error.to_string())?;
+    let prepared = prepare_dao_deposit(&DaoDepositRequest {
+        node_url: &args.node_url,
+        network,
+        sender: &sender,
+        amount_shannons: args.amount_shannons,
+        fee_rate: args.fee_rate,
+        max_fee_shannons: args.max_fee_shannons,
+    })
+    .map_err(|error| error.to_string())?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "action": "dao_deposit",
+            "node_url": args.node_url,
+            "network": match args.network { Network::Mainnet => "mainnet", Network::Testnet => "testnet" },
+            "sender": sender,
+            "sender_index": args.sender_index,
+            "sender_branch": match args.sender_branch { BranchArg::Receiving => "receiving", BranchArg::Change => "change" },
+            "amount_shannons": args.amount_shannons,
+            "fee_shannons": prepared.fee_shannons,
+            "indexer_tip_before_build": prepared.indexer_tip_before_build,
+            "signed": false,
+            "broadcast": false,
+            "transaction": prepared.transaction(),
+        }))
+        .map_err(|error| error.to_string())?
+    );
+    if !sign {
+        return Ok(());
+    }
+    print!("Type SIGN after reviewing the full DAO deposit transaction above: ");
+    std::io::stdout()
+        .flush()
+        .map_err(|error| error.to_string())?;
+    let mut confirmation = String::new();
+    std::io::stdin()
+        .read_line(&mut confirmation)
+        .map_err(|error| format!("Could not read signing confirmation: {error}"))?;
+    if confirmation.trim_end() != "SIGN" {
+        return Err("DAO deposit signing cancelled".into());
+    }
+    let signed = sign_prepared_dao_deposit(
+        prepared,
+        &phrase,
+        args.sender_branch.into(),
+        args.sender_index,
+        network,
+        &sender,
+        &args.node_url,
+    )
+    .map_err(|error| error.to_string())?;
+    drop(phrase);
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "signed": true,
+            "broadcast": false,
+            "fee_shannons": signed.fee_shannons,
+            "transaction": signed.transaction,
+        }))
+        .map_err(|error| error.to_string())?
+    );
     Ok(())
 }
 

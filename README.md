@@ -24,6 +24,8 @@ cargo run -p neuron-cli -- wallet balance /path/to/new-wallet.json --node-url ht
 cargo run -p neuron-cli -- wallet plan /path/to/new-wallet.json --node-url http://127.0.0.1:8114 --network testnet --receiver ckt1... --amount-shannons 10000000000
 cargo run -p neuron-cli -- wallet sign /path/to/new-wallet.json --node-url http://127.0.0.1:8114 --network testnet --receiver ckt1... --amount-shannons 10000000000
 cargo run -p neuron-cli -- wallet send /path/to/new-wallet.json --node-url http://127.0.0.1:8114 --network testnet --receiver ckt1... --amount-shannons 10000000000
+cargo run -p neuron-cli -- wallet dao-deposit-plan /path/to/new-wallet.json --node-url http://127.0.0.1:8114 --network testnet --amount-shannons 12000000000
+cargo run -p neuron-cli -- wallet dao-deposit-sign /path/to/new-wallet.json --node-url http://127.0.0.1:8114 --network testnet --amount-shannons 12000000000
 cargo run -p neuron-cli -- inspect /path/to/Neuron/profile
 cargo run -p neuron-cli -- discover --node-url http://127.0.0.1:8114 --network mainnet
 cargo run -p neuron-cli -- light register --node-url http://127.0.0.1:9000 --network testnet --address ckt1...
@@ -42,6 +44,8 @@ All wallet commands and `discover` are unreviewed development previews. **Use on
 `descriptor-history` lists committed transactions matching one exact lock address, newest first, with the input and output indexes involving that lock. It does not include mempool transactions or calculate transferred amounts. The result reports whether the configured entry cap truncated the history. The query is bounded to the indexer's starting block height and checks that block's hash after scanning; normal new blocks can arrive without invalidating the result.
 
 `descriptor-dao` lists live DAO deposit cells and phase-one withdrawal cells at one address. It reads phase-one cells' original deposit block number from the 8-byte cell data. Reported capacity is nominal cell capacity; compensation, unlock epoch, and a withdraw transaction are not calculated yet.
+
+`wallet dao-deposit-plan` builds an unsigned deposit to the selected derived address. It checks occupied capacity, plain inputs, the exact DAO output data and script dependency, and the fee. `wallet dao-deposit-sign` requires a reviewed testnet transaction and an interactive `SIGN` confirmation, then prints the signed transaction without submitting it. SDK fixture tests cover construction and witness signing; no funded testnet deposit has been submitted.
 
 The desktop window currently supports watch-only balance checks for a single address. It starts on testnet and allows switching networks and editing the full-node RPC URL. RPC work runs off the UI thread, and changing inputs invalidates an in-flight result. Mnemonic and password entry remain in the terminal preview while desktop secret handling is being designed. The desktop code compiles on macOS, but interactive behavior has not been checked by driving the UI.
 

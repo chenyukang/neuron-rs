@@ -64,7 +64,7 @@ pub fn sign_prepared_transfer(
     })
 }
 
-fn sign_view(
+pub(crate) fn sign_view(
     unsigned: TransactionView,
     tx_deps: &dyn TransactionDependencyProvider,
     phrase: &str,
