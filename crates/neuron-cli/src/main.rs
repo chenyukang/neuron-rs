@@ -1,9 +1,9 @@
 use ckb_sdk::types::NetworkType;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use neuron_core::{
-    AddressActivitySource, Branch, DiscoveryOptions, IndexerAddressSource,
-    LightClientAddressSource, NeuronAccount, TransferRequest, discover_account, prepare_transfer,
-    sign_prepared_transfer,
+    AccountDescriptor, AddressActivitySource, Branch, DescriptorError, DescriptorNetwork,
+    DiscoveryOptions, IndexerAddressSource, LightClientAddressSource, NeuronAccount,
+    TransferRequest, discover_account, prepare_transfer, sign_prepared_transfer,
 };
 use neuron_vault::{create, generate_phrase, unlock};
 use std::io::{IsTerminal, Write};
@@ -25,6 +25,14 @@ enum Command {
     Wallet {
         #[command(subcommand)]
         command: WalletCommand,
+    },
+    /// Derive a watch-only address from a public account descriptor.
+    DescriptorAddress {
+        path: PathBuf,
+        #[arg(long, value_enum, default_value_t = BranchArg::Receiving)]
+        branch: BranchArg,
+        #[arg(long, default_value_t = 0)]
+        index: u32,
     },
     /// Work with a locally running CKB light client.
     Light {
@@ -72,6 +80,12 @@ enum WalletCommand {
     New { path: PathBuf },
     /// Import an existing English BIP-39 phrase into a new vault file.
     Import { path: PathBuf },
+    /// Print a versioned, public watch-only descriptor for a vault account.
+    Descriptor {
+        path: PathBuf,
+        #[arg(long, value_enum)]
+        network: Network,
+    },
     /// Derive a receiving address from an existing vault.
     Receive {
         path: PathBuf,
@@ -151,6 +165,15 @@ impl From<Network> for NetworkType {
     }
 }
 
+impl From<Network> for DescriptorNetwork {
+    fn from(value: Network) -> Self {
+        match value {
+            Network::Mainnet => Self::Mainnet,
+            Network::Testnet => Self::Testnet,
+        }
+    }
+}
+
 fn main() {
     if let Err(error) = run() {
         eprintln!("{error}");
@@ -168,6 +191,34 @@ fn run() -> Result<(), String> {
             );
         }
         Command::Wallet { command } => run_wallet(command)?,
+        Command::DescriptorAddress {
+            path,
+            branch,
+            index,
+        } => {
+            let metadata = std::fs::metadata(&path).map_err(|error| error.to_string())?;
+            if metadata.len() > 16 * 1024 {
+                return Err("Account descriptor is too large".into());
+            }
+            let json = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
+            let descriptor =
+                AccountDescriptor::from_json(&json).map_err(|error| error.to_string())?;
+            let address = match descriptor.post_quantum_address() {
+                Ok(address) => {
+                    if index != 0 || !matches!(branch, BranchArg::Receiving) {
+                        return Err(
+                            "Post-quantum descriptors do not support HD branches or indexes".into(),
+                        );
+                    }
+                    address
+                }
+                Err(DescriptorError::NotPostQuantum) => descriptor
+                    .address(branch.into(), index)
+                    .map_err(|error| error.to_string())?,
+                Err(error) => return Err(error.to_string()),
+            };
+            println!("{address}");
+        }
         Command::Light { command } => run_light(command)?,
         Command::Discover {
             node_url,
@@ -297,6 +348,22 @@ fn run_wallet(command: WalletCommand) -> Result<(), String> {
             let password = prompt_new_password()?;
             create(&path, &phrase, &password).map_err(|error| error.to_string())?;
             println!("Encrypted vault created: {}", path.display());
+        }
+        WalletCommand::Descriptor { path, network } => {
+            let password = Zeroizing::new(
+                rpassword::prompt_password("Vault password: ")
+                    .map_err(|error| format!("Could not read vault password: {error}"))?,
+            );
+            let phrase = unlock(&path, &password).map_err(|error| error.to_string())?;
+            drop(password);
+            let account =
+                NeuronAccount::from_mnemonic(&phrase).map_err(|error| error.to_string())?;
+            drop(phrase);
+            let descriptor = AccountDescriptor::neuron(&account, network.into());
+            println!(
+                "{}",
+                descriptor.to_json().map_err(|error| error.to_string())?
+            );
         }
         WalletCommand::Receive {
             path,

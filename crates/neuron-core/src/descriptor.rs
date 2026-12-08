@@ -1,0 +1,296 @@
+//! Versioned, public account identities. Descriptors never contain secrets.
+
+use bitcoin::bip32::{ChildNumber, Xpub};
+use blake2b_ref::Blake2bBuilder;
+use ckb_sdk::types::{Address, AddressPayload, NetworkType};
+use ckb_types::bytes::Bytes;
+use ckb_types::core::ScriptHashType;
+use ckb_types::packed::Byte32;
+use ckb_types::prelude::Entity;
+use serde::{Deserialize, Serialize};
+use std::str::FromStr;
+use thiserror::Error;
+
+use crate::{Branch, NeuronAccount};
+
+const VERSION: u8 = 1;
+const MAINNET_PQ_CODE_HASH: &str =
+    "302d35982f865ebcbedb9a9360e40530ed32adb8e10b42fbbe70d8312ff7cedf";
+const TESTNET_PQ_CODE_HASH: &str =
+    "147ecbb5c5127d982ee1362d2c2bb4267803da2eb006d150e88af6caaa0a7eaf";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DescriptorNetwork {
+    Mainnet,
+    Testnet,
+}
+
+impl From<DescriptorNetwork> for NetworkType {
+    fn from(value: DescriptorNetwork) -> Self {
+        match value {
+            DescriptorNetwork::Mainnet => NetworkType::Mainnet,
+            DescriptorNetwork::Testnet => NetworkType::Testnet,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecoveryRequirement {
+    NeuronBip39Mnemonic,
+    SeparatePostQuantumSecretKey,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountDescriptor {
+    version: u8,
+    network: DescriptorNetwork,
+    account: AccountIdentity,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum AccountIdentity {
+    NeuronSecp256k1 {
+        account_xpub: String,
+    },
+    SphincsPlusSingle {
+        parameter_id: u8,
+        public_key: String,
+    },
+}
+
+#[derive(Debug, Error)]
+pub enum DescriptorError {
+    #[error("Unsupported account descriptor version")]
+    UnsupportedVersion,
+    #[error("Invalid Neuron account public key")]
+    InvalidNeuronAccountKey,
+    #[error("Invalid post-quantum parameter ID; expected 48 through 59")]
+    InvalidParameterId,
+    #[error("Invalid post-quantum public key length or hexadecimal encoding")]
+    InvalidPostQuantumPublicKey,
+    #[error("Post-quantum accounts have no Neuron HD address branches")]
+    NoHdBranch,
+    #[error("Account is not post-quantum")]
+    NotPostQuantum,
+    #[error("Could not derive a public address: {0}")]
+    Derivation(#[from] crate::DeriveError),
+    #[error("Could not decode account descriptor: {0}")]
+    Json(#[from] serde_json::Error),
+}
+
+impl AccountDescriptor {
+    pub fn neuron(account: &NeuronAccount, network: DescriptorNetwork) -> Self {
+        Self {
+            version: VERSION,
+            network,
+            account: AccountIdentity::NeuronSecp256k1 {
+                account_xpub: account.account_xpub().to_string(),
+            },
+        }
+    }
+
+    /// Creates a watch-only identity. A separate backed-up SLH-DSA secret key
+    /// is required before this address can safely receive funds.
+    pub fn sphincs_plus_single(
+        network: DescriptorNetwork,
+        parameter_id: u8,
+        public_key: &[u8],
+    ) -> Result<Self, DescriptorError> {
+        validate_pq_key(parameter_id, public_key)?;
+        Ok(Self {
+            version: VERSION,
+            network,
+            account: AccountIdentity::SphincsPlusSingle {
+                parameter_id,
+                public_key: hex::encode(public_key),
+            },
+        })
+    }
+
+    pub fn from_json(json: &str) -> Result<Self, DescriptorError> {
+        let descriptor: Self = serde_json::from_str(json)?;
+        descriptor.validate()?;
+        Ok(descriptor)
+    }
+
+    pub fn to_json(&self) -> Result<String, DescriptorError> {
+        Ok(serde_json::to_string_pretty(self)?)
+    }
+
+    pub fn network(&self) -> DescriptorNetwork {
+        self.network
+    }
+
+    pub fn recovery_requirement(&self) -> RecoveryRequirement {
+        match self.account {
+            AccountIdentity::NeuronSecp256k1 { .. } => RecoveryRequirement::NeuronBip39Mnemonic,
+            AccountIdentity::SphincsPlusSingle { .. } => {
+                RecoveryRequirement::SeparatePostQuantumSecretKey
+            }
+        }
+    }
+
+    pub fn address(&self, branch: Branch, index: u32) -> Result<String, DescriptorError> {
+        self.validate()?;
+        match &self.account {
+            AccountIdentity::NeuronSecp256k1 { account_xpub } => {
+                let public = Xpub::from_str(account_xpub)
+                    .map_err(|_| DescriptorError::InvalidNeuronAccountKey)?;
+                Ok(NeuronAccount::from_xpub(public).address(branch, index, self.network.into())?)
+            }
+            AccountIdentity::SphincsPlusSingle { .. } => Err(DescriptorError::NoHdBranch),
+        }
+    }
+
+    pub fn post_quantum_address(&self) -> Result<String, DescriptorError> {
+        self.validate()?;
+        let AccountIdentity::SphincsPlusSingle {
+            parameter_id,
+            public_key,
+        } = &self.account
+        else {
+            return Err(DescriptorError::NotPostQuantum);
+        };
+        let public_key =
+            hex::decode(public_key).map_err(|_| DescriptorError::InvalidPostQuantumPublicKey)?;
+        let mut hash = [0u8; 32];
+        let mut hasher = Blake2bBuilder::new(32)
+            .personal(b"ckb-sphincs+-sct")
+            .build();
+        hasher.update(&[0x80, 0x01, 0x01, 0x01, parameter_id << 1]);
+        hasher.update(&public_key);
+        hasher.finalize(&mut hash);
+        let (code_hash, hash_type) = match self.network {
+            DescriptorNetwork::Mainnet => (MAINNET_PQ_CODE_HASH, ScriptHashType::Type),
+            DescriptorNetwork::Testnet => (TESTNET_PQ_CODE_HASH, ScriptHashType::Data1),
+        };
+        let code_hash = Byte32::from_slice(&hex::decode(code_hash).expect("fixed code hash"))
+            .expect("fixed code hash length");
+        let payload = AddressPayload::new_full(hash_type, code_hash, Bytes::copy_from_slice(&hash));
+        Ok(Address::new(self.network.into(), payload, true).to_string())
+    }
+
+    fn validate(&self) -> Result<(), DescriptorError> {
+        if self.version != VERSION {
+            return Err(DescriptorError::UnsupportedVersion);
+        }
+        match &self.account {
+            AccountIdentity::NeuronSecp256k1 { account_xpub } => {
+                let key = Xpub::from_str(account_xpub)
+                    .map_err(|_| DescriptorError::InvalidNeuronAccountKey)?;
+                if key.depth != 3
+                    || key.child_number != ChildNumber::from_hardened_idx(0).expect("fixed index")
+                {
+                    return Err(DescriptorError::InvalidNeuronAccountKey);
+                }
+            }
+            AccountIdentity::SphincsPlusSingle {
+                parameter_id,
+                public_key,
+            } => {
+                let bytes = hex::decode(public_key)
+                    .map_err(|_| DescriptorError::InvalidPostQuantumPublicKey)?;
+                validate_pq_key(*parameter_id, &bytes)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn validate_pq_key(parameter_id: u8, public_key: &[u8]) -> Result<(), DescriptorError> {
+    let expected_len = match parameter_id {
+        48 | 49 | 54 | 55 => 32,
+        50 | 51 | 56 | 57 => 48,
+        52 | 53 | 58 | 59 => 64,
+        _ => return Err(DescriptorError::InvalidParameterId),
+    };
+    if public_key.len() != expected_len {
+        return Err(DescriptorError::InvalidPostQuantumPublicKey);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PHRASE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+    #[test]
+    fn neuron_descriptor_round_trip_and_recovery() {
+        let account = NeuronAccount::from_mnemonic(PHRASE).unwrap();
+        let descriptor = AccountDescriptor::neuron(&account, DescriptorNetwork::Mainnet);
+        let loaded = AccountDescriptor::from_json(&descriptor.to_json().unwrap()).unwrap();
+        assert_eq!(
+            loaded.recovery_requirement(),
+            RecoveryRequirement::NeuronBip39Mnemonic
+        );
+        assert_eq!(
+            loaded.address(Branch::Receiving, 0).unwrap(),
+            account
+                .address(Branch::Receiving, 0, NetworkType::Mainnet)
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn wrong_neuron_path_and_version_are_rejected() {
+        let account = NeuronAccount::from_mnemonic(PHRASE).unwrap();
+        let descriptor = AccountDescriptor::neuron(&account, DescriptorNetwork::Testnet);
+        let json = descriptor
+            .to_json()
+            .unwrap()
+            .replace("\"version\": 1", "\"version\": 2");
+        assert!(matches!(
+            AccountDescriptor::from_json(&json),
+            Err(DescriptorError::UnsupportedVersion)
+        ));
+        let json = descriptor
+            .to_json()
+            .unwrap()
+            .replace(&account.account_xpub().to_string(), "invalid");
+        assert!(matches!(
+            AccountDescriptor::from_json(&json),
+            Err(DescriptorError::InvalidNeuronAccountKey)
+        ));
+    }
+
+    #[test]
+    fn post_quantum_descriptor_is_watch_only_and_network_specific() {
+        let key = [0u8; 32];
+        let mainnet =
+            AccountDescriptor::sphincs_plus_single(DescriptorNetwork::Mainnet, 48, &key).unwrap();
+        let testnet =
+            AccountDescriptor::sphincs_plus_single(DescriptorNetwork::Testnet, 48, &key).unwrap();
+        assert_eq!(
+            mainnet.recovery_requirement(),
+            RecoveryRequirement::SeparatePostQuantumSecretKey
+        );
+        assert!(mainnet.post_quantum_address().unwrap().starts_with("ckb1"));
+        assert!(testnet.post_quantum_address().unwrap().starts_with("ckt1"));
+        assert_ne!(
+            mainnet.post_quantum_address().unwrap(),
+            testnet.post_quantum_address().unwrap()
+        );
+        let address = Address::from_str(&mainnet.post_quantum_address().unwrap()).unwrap();
+        assert_eq!(
+            hex::encode(address.payload().args()),
+            "79e73a426505d4b592e76b4010c3354c6e503c8dae2c85d0f3dd077a789b8400"
+        );
+        assert_eq!(address.payload().hash_type(), ScriptHashType::Type);
+        let testnet_address = Address::from_str(&testnet.post_quantum_address().unwrap()).unwrap();
+        assert_eq!(testnet_address.payload().hash_type(), ScriptHashType::Data1);
+        assert!(matches!(
+            mainnet.address(Branch::Receiving, 0),
+            Err(DescriptorError::NoHdBranch)
+        ));
+        assert!(AccountDescriptor::from_json(&mainnet.to_json().unwrap()).is_ok());
+        assert!(matches!(
+            AccountDescriptor::sphincs_plus_single(DescriptorNetwork::Mainnet, 48, &[0; 48]),
+            Err(DescriptorError::InvalidPostQuantumPublicKey)
+        ));
+    }
+}
