@@ -18,6 +18,7 @@ mod discovery;
 mod indexer;
 mod light;
 mod post_quantum;
+mod post_quantum_tx;
 mod signing;
 mod transfer;
 
@@ -38,6 +39,10 @@ pub use light::{LightClientAddressSource, LightClientError};
 pub use post_quantum::{
     PARAMETER_ID as PQ_PARAMETER_ID, PUBLIC_KEY_BYTES as PQ_PUBLIC_KEY_BYTES, PostQuantumError,
     PostQuantumKey, SECRET_KEY_BYTES as PQ_SECRET_KEY_BYTES, SIGNATURE_BYTES as PQ_SIGNATURE_BYTES,
+};
+pub use post_quantum_tx::{
+    PostQuantumTransactionError, message_all as post_quantum_message_all,
+    sign_transaction as sign_post_quantum_transaction,
 };
 pub use signing::{SignError, SignedTransfer, sign_prepared_transfer};
 pub use transfer::{PreparedTransfer, TransferError, TransferRequest, prepare_transfer};
