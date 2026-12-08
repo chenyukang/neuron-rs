@@ -18,6 +18,8 @@ cargo run -p neuron-cli -- wallet plan /path/to/new-wallet.json --node-url http:
 cargo run -p neuron-cli -- wallet sign /path/to/new-wallet.json --node-url http://127.0.0.1:8114 --network testnet --receiver ckt1... --amount-shannons 10000000000
 cargo run -p neuron-cli -- inspect /path/to/Neuron/profile
 cargo run -p neuron-cli -- discover --node-url http://127.0.0.1:8114 --network mainnet
+cargo run -p neuron-cli -- light register --node-url http://127.0.0.1:9000 --network testnet --address ckt1...
+cargo run -p neuron-cli -- light activity --node-url http://127.0.0.1:9000 --network testnet --address ckt1...
 cargo run -p neuron-desktop -- /path/to/Neuron/profile
 ```
 
@@ -28,6 +30,8 @@ All wallet commands and `discover` are unreviewed development previews. **Use on
 `wallet plan` prepares an unsigned, single derived-address transfer using plain mature CKB cells. Amounts are in shannons (100,000,000 shannons = 1 CKB). It checks minimum output capacity and limits the calculated fee to 1 CKB by default. `wallet sign` displays the full plan and requires the exact interactive confirmation `SIGN`, then prints a signed transaction without broadcasting. Signing is currently limited to testnet. These paths have been tested against SDK fixtures, but have not yet been exercised against a live node or independently reviewed.
 
 `wallet balance` classifies live capacity at one derived address into plain, DAO, typed, and untyped data cells. It is a chain snapshot, not the amount available to spend: pending transactions and maturity are handled during transaction building. It fails if the indexer tip changes during pagination or the configured cell limit is reached. The full-node adapter and an empty-address balance query passed a read-only public testnet probe; a funded-address test is still pending.
+
+The light-client adapter requires explicit script registration from genesis. `light register` updates the local light client's filter state and can trigger a long historical sync. `light activity` refuses unregistered scripts, registrations that start after genesis, and scripts whose indexed capacity height has not reached the reported tip. Light-client integration has a mocked safety test but no live-client acceptance test yet. Full account discovery needs batch registration and sync orchestration before light mode is complete.
 
 The `inspect` command prints wallet metadata, which can be private. Do not paste its output into public issue reports.
 
