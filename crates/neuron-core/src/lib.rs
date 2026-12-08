@@ -12,6 +12,15 @@ use std::str::FromStr;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
+mod discovery;
+mod indexer;
+
+pub use discovery::{
+    AddressActivity, AddressActivitySource, BranchScan, DiscoveryError, DiscoveryOptions,
+    DiscoveryReport, UsedAddress, discover_account,
+};
+pub use indexer::{IndexerAddressSource, IndexerError};
+
 pub const NEURON_ACCOUNT_PATH: &str = "m/44'/309'/0'";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

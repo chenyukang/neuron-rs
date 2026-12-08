@@ -11,4 +11,4 @@ Fund recovery takes priority over old Neuron profile compatibility.
 
 Post-quantum accounts use a separate, versioned key and backup format. Restoring an old mnemonic recovers old locks; protecting those funds with a post-quantum lock requires an explicit on-chain transfer.
 
-The current Rust code proves address derivation against Lumos 0.23.0 vectors only. It does not yet implement chain discovery, encrypted storage, signing, or recovery UX.
+The current Rust code proves address derivation against Lumos 0.23.0 vectors and can scan exact lock scripts through a synced full-node indexer. It does not yet implement encrypted storage, signing, asset classification, or a recovery UI.
