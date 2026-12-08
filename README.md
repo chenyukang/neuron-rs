@@ -28,6 +28,8 @@ cargo run -p neuron-cli -- descriptor-history /path/to/public-account.json --nod
 cargo run -p neuron-cli -- descriptor-dao /path/to/public-account.json --node-url http://127.0.0.1:8114 --index 0
 cargo run -p neuron-cli -- descriptor-inventory /path/to/public-account.json --node-url http://127.0.0.1:8114 --index 0
 cargo run -p neuron-cli -- wallet receive /path/to/new-wallet.json --network testnet
+cargo run -p neuron-cli -- wallet message-sign /path/to/new-wallet.json --network testnet --message-file /path/to/message.txt
+cargo run -p neuron-cli -- message-verify --address ckt1... --signature 0x... --message-file /path/to/message.txt
 cargo run -p neuron-cli -- wallet balance /path/to/new-wallet.json --node-url https://testnet.ckb.dev --network testnet
 cargo run -p neuron-cli -- wallet plan /path/to/new-wallet.json --node-url http://127.0.0.1:8114 --network testnet --receiver ckt1... --amount-shannons 10000000000
 cargo run -p neuron-cli -- wallet plan /path/to/new-wallet.json --node-url http://127.0.0.1:8114 --network testnet --receiver ckt1... --all
@@ -51,6 +53,8 @@ All wallet commands and `discover` are unreviewed development previews. **Use on
 `wallet pq-new` creates an independent SLH-DSA key and encrypted vault. Back up the vault file and its password; `wallet pq-export` reveals a 128-character raw key only after terminal confirmation for a separate offline backup. `wallet pq-import` accepts that key through a masked prompt and rejects a malformed key before creating a vault. A Neuron mnemonic cannot recreate it. This path has unit tests, but no spendable on-chain transaction has been validated.
 
 `wallet pq-plan` requires the official deployed post-quantum sender lock, checks its live code dependency against the pinned hash, and currently sends only to a standard secp256k1 address. Its fee calculation reserves the full 7,893-byte signature lock. `wallet pq-sign` requires an interactive `SIGN` confirmation on testnet, then runs `estimate_cycles` and prints the signed transaction without broadcasting. The public RPCs available in this development environment returned HTTP 403 during a read-only deployment probe, so the live post-quantum path has not been exercised.
+
+`wallet message-sign` creates Neuron's current personal message signature for a derived standard secp256k1 address after an interactive review. `message-verify` checks current hex signatures and Neuron's older base64 signatures without unlocking a wallet. Message files are read as UTF 8, including their exact newline bytes; omitting `--message-file` prompts for one line in a terminal. The signing digest has an independent BLAKE2b fixture, and both formats have local verification fixtures. Message signatures do not authorize CKB transactions.
 
 `discover` checks the full node's reported sync status and indexer before prompting. The phrase is not saved by that command. The node sees the derived addresses being queried. Discovery requires a synced full node with its built-in indexer; it does not currently support the light-client RPC format. The reported live capacity includes capacity occupied by asset and DAO cells, so it is not a spendable-balance calculation. The reported indexer tip is measured before the scan, not a frozen chain snapshot. The node's sync status is not independent proof that its tip matches the wider network.
 
