@@ -17,6 +17,7 @@ cargo run -p neuron-cli -- wallet import /path/to/new-wallet.json
 cargo run -p neuron-cli -- wallet descriptor /path/to/new-wallet.json --network testnet > /path/to/public-account.json
 cargo run -p neuron-cli -- descriptor-address /path/to/public-account.json --index 0
 cargo run -p neuron-cli -- descriptor-scan /path/to/public-account.json --node-url http://127.0.0.1:8114
+cargo run -p neuron-cli -- descriptor-history /path/to/public-account.json --node-url http://127.0.0.1:8114 --index 0
 cargo run -p neuron-cli -- wallet receive /path/to/new-wallet.json --network testnet
 cargo run -p neuron-cli -- wallet balance /path/to/new-wallet.json --node-url https://testnet.ckb.dev --network testnet
 cargo run -p neuron-cli -- wallet plan /path/to/new-wallet.json --node-url http://127.0.0.1:8114 --network testnet --receiver ckt1... --amount-shannons 10000000000
@@ -35,6 +36,8 @@ All wallet commands and `discover` are unreviewed development previews. **Use on
 `wallet plan` prepares an unsigned, single derived-address transfer using plain mature CKB cells. Amounts are in shannons (100,000,000 shannons = 1 CKB). It checks minimum output capacity and limits the calculated fee to 1 CKB by default. `wallet sign` displays the full plan and requires the exact interactive confirmation `SIGN`, then prints a signed transaction without broadcasting. Signing is currently limited to testnet. These paths have been tested against SDK fixtures, but have not yet been exercised against a live node or independently reviewed.
 
 `wallet balance` classifies live capacity at one derived address into plain, DAO, typed, and untyped data cells. It is a chain snapshot, not the amount available to spend: pending transactions and maturity are handled during transaction building. It fails if the indexer tip changes during pagination or the configured cell limit is reached. The full-node adapter and an empty-address balance query passed a read-only public testnet probe; a funded-address test is still pending.
+
+`descriptor-history` lists committed transactions matching one exact lock address, newest first, with the input and output indexes involving that lock. It does not include mempool transactions or calculate transferred amounts. The result reports whether the configured entry cap truncated the history. The query is bounded to the indexer's starting block height and checks that block's hash after scanning; normal new blocks can arrive without invalidating the result.
 
 The desktop window currently supports watch-only balance checks for a single address. It starts on testnet and allows switching networks and editing the full-node RPC URL. RPC work runs off the UI thread, and changing inputs invalidates an in-flight result. Mnemonic and password entry remain in the terminal preview while desktop secret handling is being designed. The desktop code compiles on macOS, but interactive behavior has not been checked by driving the UI.
 

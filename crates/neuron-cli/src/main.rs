@@ -44,6 +44,18 @@ enum Command {
         #[arg(long, default_value_t = 1_000)]
         max_addresses_per_branch: u32,
     },
+    /// Read committed transactions matching one descriptor address.
+    DescriptorHistory {
+        path: PathBuf,
+        #[arg(long)]
+        node_url: String,
+        #[arg(long, value_enum, default_value_t = BranchArg::Receiving)]
+        branch: BranchArg,
+        #[arg(long, default_value_t = 0)]
+        index: u32,
+        #[arg(long, default_value_t = 1_000)]
+        max_entries: u32,
+    },
     /// Work with a locally running CKB light client.
     Light {
         #[command(subcommand)]
@@ -207,20 +219,7 @@ fn run() -> Result<(), String> {
             index,
         } => {
             let descriptor = load_descriptor(&path)?;
-            let address = match descriptor.post_quantum_address() {
-                Ok(address) => {
-                    if index != 0 || !matches!(branch, BranchArg::Receiving) {
-                        return Err(
-                            "Post-quantum descriptors do not support HD branches or indexes".into(),
-                        );
-                    }
-                    address
-                }
-                Err(DescriptorError::NotPostQuantum) => descriptor
-                    .address(branch.into(), index)
-                    .map_err(|error| error.to_string())?,
-                Err(error) => return Err(error.to_string()),
-            };
+            let address = descriptor_address(&descriptor, branch, index)?;
             println!("{address}");
         }
         Command::DescriptorScan {
@@ -266,6 +265,29 @@ fn run() -> Result<(), String> {
                 );
                 println!("Watch-only: this wallet cannot sign for this address.");
             }
+        }
+        Command::DescriptorHistory {
+            path,
+            node_url,
+            branch,
+            index,
+            max_entries,
+        } => {
+            let descriptor = load_descriptor(&path)?;
+            let address = descriptor_address(&descriptor, branch, index)?;
+            let source = IndexerAddressSource::connect(&node_url, descriptor.network().into(), 10)
+                .map_err(|error| error.to_string())?;
+            let history = source
+                .address_history(&address, max_entries)
+                .map_err(|error| error.to_string())?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "address": address,
+                    "history": history,
+                }))
+                .map_err(|error| error.to_string())?
+            );
         }
         Command::Light { command } => run_light(command)?,
         Command::Discover {
@@ -318,6 +340,27 @@ fn load_descriptor(path: &PathBuf) -> Result<AccountDescriptor, String> {
     }
     let json = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
     AccountDescriptor::from_json(&json).map_err(|error| error.to_string())
+}
+
+fn descriptor_address(
+    descriptor: &AccountDescriptor,
+    branch: BranchArg,
+    index: u32,
+) -> Result<String, String> {
+    match descriptor.post_quantum_address() {
+        Ok(address) => {
+            if index != 0 || !matches!(branch, BranchArg::Receiving) {
+                return Err(
+                    "Post-quantum descriptors do not support HD branches or indexes".into(),
+                );
+            }
+            Ok(address)
+        }
+        Err(DescriptorError::NotPostQuantum) => descriptor
+            .address(branch.into(), index)
+            .map_err(|error| error.to_string()),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 fn print_discovery_report(

@@ -1,10 +1,13 @@
 use crate::{AddressActivity, AddressActivitySource};
 use ckb_jsonrpc_types::{JsonBytes, ScriptHashType};
 use ckb_sdk::constants::DAO_TYPE_HASH;
-use ckb_sdk::rpc::ckb_indexer::{Order, ScriptType, SearchKey, SearchMode};
+use ckb_sdk::rpc::ckb_indexer::{
+    CellType, Order, ScriptType, SearchKey, SearchKeyFilter, SearchMode, Tx,
+};
 use ckb_sdk::rpc::{CkbRpcClient, IndexerRpcClient, RpcError};
 use ckb_sdk::types::{Address, NetworkType};
 use ckb_types::H256;
+use serde::Serialize;
 use std::str::FromStr;
 use std::time::Duration;
 use thiserror::Error;
@@ -47,6 +50,12 @@ pub enum IndexerError {
     BalanceTipChanged,
     #[error("Address capacity sum exceeded the supported range")]
     BalanceOverflow,
+    #[error("Address history scan limit must be greater than zero")]
+    InvalidHistoryLimit,
+    #[error("Indexer did not group transactions as requested")]
+    HistoryNotGrouped,
+    #[error("Indexed history snapshot is no longer canonical; retry")]
+    HistorySnapshotInvalidated,
     #[error("CKB RPC request failed: {0}")]
     Rpc(#[from] RpcError),
 }
@@ -56,6 +65,7 @@ pub enum IndexerError {
 /// The node and indexer share one endpoint. Light-client RPC has different
 /// transaction response shapes and needs a separate adapter.
 pub struct IndexerAddressSource {
+    node: CkbRpcClient,
     indexer: IndexerRpcClient,
     network: NetworkType,
     initial_indexer_tip: u64,
@@ -70,6 +80,22 @@ pub struct AddressBalance {
     pub total_shannons: u64,
     pub live_cells: u32,
     pub indexer_tip: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AddressHistoryEntry {
+    pub tx_hash: H256,
+    pub block_number: u64,
+    pub input_indices: Vec<u32>,
+    pub output_indices: Vec<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AddressHistory {
+    pub entries: Vec<AddressHistoryEntry>,
+    pub indexer_tip: u64,
+    /// False means at least one more grouped transaction matched the lock.
+    pub complete: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -144,6 +170,7 @@ impl IndexerAddressSource {
             return Err(IndexerError::IndexerForkMismatch);
         }
         Ok(Self {
+            node,
             indexer,
             network,
             initial_indexer_tip,
@@ -230,6 +257,99 @@ impl IndexerAddressSource {
         }
         Ok(balance)
     }
+
+    /// Fetch committed transactions for one exact lock, newest first.
+    /// This excludes mempool transactions and does not calculate net amounts.
+    pub fn address_history(
+        &self,
+        address: &str,
+        max_entries: u32,
+    ) -> Result<AddressHistory, IndexerError> {
+        if max_entries == 0 {
+            return Err(IndexerError::InvalidHistoryLimit);
+        }
+        let address = Address::from_str(address).map_err(|_| IndexerError::InvalidAddress)?;
+        if address.network() != self.network {
+            return Err(IndexerError::InvalidAddress);
+        }
+        let before = self
+            .indexer
+            .get_indexer_tip()?
+            .ok_or(IndexerError::IndexerNotReady)?;
+        let script: ckb_jsonrpc_types::Script = ckb_types::packed::Script::from(&address).into();
+        let mut search = exact_lock_search(script);
+        search.group_by_transaction = Some(true);
+        let end = before
+            .block_number
+            .value()
+            .checked_add(1)
+            .ok_or(IndexerError::HistorySnapshotInvalidated)?;
+        search.filter = Some(SearchKeyFilter {
+            block_range: Some([0u64.into(), end.into()]),
+            ..Default::default()
+        });
+        let mut entries = Vec::new();
+        let mut cursor = None;
+        let mut complete = true;
+        loop {
+            let limit = max_entries
+                .saturating_sub(entries.len() as u32)
+                .saturating_add(1)
+                .min(100);
+            let page = self.indexer.get_transactions(
+                search.clone(),
+                Order::Desc,
+                limit.into(),
+                cursor.clone(),
+            )?;
+            if page.objects.is_empty() {
+                break;
+            }
+            for transaction in page.objects {
+                if entries.len() >= max_entries as usize {
+                    complete = false;
+                    break;
+                }
+                entries.push(grouped_history_entry(transaction)?);
+            }
+            if !complete {
+                break;
+            }
+            if cursor.as_ref() == Some(&page.last_cursor) {
+                return Err(IndexerError::RepeatedCursor);
+            }
+            cursor = Some(page.last_cursor);
+        }
+        let canonical_hash = self.node.get_block_hash(before.block_number)?;
+        if canonical_hash.as_ref() != Some(&before.block_hash) {
+            return Err(IndexerError::HistorySnapshotInvalidated);
+        }
+        Ok(AddressHistory {
+            entries,
+            indexer_tip: before.block_number.value(),
+            complete,
+        })
+    }
+}
+
+fn grouped_history_entry(transaction: Tx) -> Result<AddressHistoryEntry, IndexerError> {
+    let Tx::Grouped(transaction) = transaction else {
+        return Err(IndexerError::HistoryNotGrouped);
+    };
+    let mut input_indices = Vec::new();
+    let mut output_indices = Vec::new();
+    for (kind, index) in transaction.cells {
+        match kind {
+            CellType::Input => input_indices.push(index.value()),
+            CellType::Output => output_indices.push(index.value()),
+        }
+    }
+    Ok(AddressHistoryEntry {
+        tx_hash: transaction.tx_hash,
+        block_number: transaction.block_number.value(),
+        input_indices,
+        output_indices,
+    })
 }
 
 impl AddressActivitySource for IndexerAddressSource {
@@ -289,6 +409,7 @@ mod tests {
                 .unwrap();
         source.activity(&address).unwrap();
         source.address_balance(&address, 100).unwrap();
+        source.address_history(&address, 100).unwrap();
     }
 
     #[test]
@@ -335,13 +456,45 @@ mod tests {
     }
 
     #[test]
+    fn grouped_history_preserves_inputs_and_outputs() {
+        let grouped: Tx = serde_json::from_value(json!({
+            "tx_hash": MAINNET_GENESIS,
+            "block_number": "0xa",
+            "tx_index": "0x1",
+            "cells": [["input", "0x2"], ["output", "0x3"], ["output", "0x4"]]
+        }))
+        .unwrap();
+        assert_eq!(
+            grouped_history_entry(grouped).unwrap(),
+            AddressHistoryEntry {
+                tx_hash: H256::from_str(MAINNET_GENESIS.trim_start_matches("0x")).unwrap(),
+                block_number: 10,
+                input_indices: vec![2],
+                output_indices: vec![3, 4],
+            }
+        );
+        let ungrouped: Tx = serde_json::from_value(json!({
+            "tx_hash": MAINNET_GENESIS,
+            "block_number": "0xa",
+            "tx_index": "0x1",
+            "io_index": "0x2",
+            "io_type": "input"
+        }))
+        .unwrap();
+        assert!(matches!(
+            grouped_history_entry(ungrouped),
+            Err(IndexerError::HistoryNotGrouped)
+        ));
+    }
+
+    #[test]
     fn rpc_adapter_checks_network_and_queries_exact_address_activity() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let requests = Arc::new(Mutex::new(Vec::new()));
         let captured = Arc::clone(&requests);
         let server = thread::spawn(move || {
-            for _ in 0..7 {
+            for _ in 0..10 {
                 let (mut stream, _) = listener.accept().unwrap();
                 let request = {
                     let mut reader = BufReader::new(&mut stream);
@@ -364,6 +517,7 @@ mod tests {
                     reader.read_exact(&mut body).unwrap();
                     serde_json::from_slice::<serde_json::Value>(&body).unwrap()
                 };
+                let request_index = captured.lock().unwrap().len();
                 let result = match request["method"].as_str().unwrap() {
                     "get_block_hash" => json!(MAINNET_GENESIS),
                     "get_blockchain_info" => json!({
@@ -378,6 +532,13 @@ mod tests {
                     "get_indexer_tip" => json!({
                         "block_hash": MAINNET_GENESIS,
                         "block_number": "0xa"
+                    }),
+                    "get_transactions" if request_index == 8 => json!({
+                        "objects": [
+                            {"tx_hash": MAINNET_GENESIS, "block_number": "0x9", "tx_index": "0x0", "cells": [["output", "0x0"]]},
+                            {"tx_hash": TESTNET_GENESIS, "block_number": "0x8", "tx_index": "0x0", "cells": [["input", "0x0"]]}
+                        ],
+                        "last_cursor": "0x01"
                     }),
                     "get_transactions" => json!({"objects": [], "last_cursor": "0x"}),
                     "get_cells_capacity" => json!({
@@ -409,10 +570,21 @@ mod tests {
                 live_capacity_shannons: 100,
             }
         );
+        let history = source.address_history(address, 1).unwrap();
+        assert_eq!(history.entries.len(), 1);
+        assert_eq!(history.entries[0].block_number, 9);
+        assert_eq!(history.entries[0].output_indices, vec![0]);
+        assert!(!history.complete);
+        assert_eq!(history.indexer_tip, 10);
         server.join().unwrap();
         let requests = requests.lock().unwrap();
         assert_eq!(requests[0]["params"][0], "0x0");
-        for request in requests.iter().skip(5) {
+        for request in requests.iter().filter(|request| {
+            matches!(
+                request["method"].as_str(),
+                Some("get_transactions" | "get_cells_capacity")
+            )
+        }) {
             assert_eq!(request["params"][0]["script_type"], "lock");
             assert_eq!(request["params"][0]["script_search_mode"], "exact");
             assert_eq!(
@@ -420,5 +592,10 @@ mod tests {
                 "0x196f6c1f21f7dbf0df814539b840059facbafc24"
             );
         }
+        assert_eq!(requests[8]["params"][0]["group_by_transaction"], true);
+        assert_eq!(
+            requests[8]["params"][0]["filter"]["block_range"],
+            json!(["0x0", "0xb"])
+        );
     }
 }
