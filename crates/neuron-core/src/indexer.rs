@@ -116,6 +116,19 @@ pub struct AddressInventory {
     pub balance: AddressBalance,
     pub tokens: Vec<TokenBalance>,
     pub unrecognized_typed_cells: u32,
+    pub cells: Vec<CellSummary>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CellSummary {
+    pub out_point: OutPoint,
+    pub block_number: u64,
+    pub capacity_shannons: u64,
+    pub category: CellKind,
+    pub type_script: Option<ckb_jsonrpc_types::Script>,
+    pub data_bytes: usize,
+    pub token_kind: Option<TokenKind>,
+    pub token_amount: Option<String>,
 }
 
 struct TokenAccumulator {
@@ -232,8 +245,9 @@ pub struct AddressHistory {
     pub complete: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CellKind {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CellKind {
     Plain,
     Dao,
     Typed,
@@ -368,6 +382,7 @@ impl IndexerAddressSource {
         };
         let mut tokens = Vec::new();
         let mut unrecognized_typed_cells = 0u32;
+        let mut cells = Vec::new();
         let mut cursor = None;
         let mut pages = 0;
         loop {
@@ -393,16 +408,33 @@ impl IndexerAddressSource {
                 }
                 let data = cell.output_data.ok_or(IndexerError::MissingCellData)?;
                 let capacity = cell.output.capacity.value();
+                let category = classify_cell(cell.output.type_.as_ref(), &data);
+                let mut recognized_token = None;
                 if let Some(type_script) = cell.output.type_.as_ref() {
                     if let Some(kind) = token_kind(type_script, self.network) {
                         accumulate_token(&mut tokens, kind, type_script, &data)?;
-                    } else if classify_cell(Some(type_script), &data) == CellKind::Typed {
+                        recognized_token = Some(kind);
+                    } else if category == CellKind::Typed {
                         unrecognized_typed_cells = unrecognized_typed_cells
                             .checked_add(1)
                             .ok_or(IndexerError::BalanceCellLimit)?;
                     }
                 }
-                let bucket = match classify_cell(cell.output.type_.as_ref(), &data) {
+                cells.push(CellSummary {
+                    out_point: cell.out_point,
+                    block_number: cell.block_number.value(),
+                    capacity_shannons: capacity,
+                    category,
+                    type_script: cell.output.type_,
+                    data_bytes: data.len(),
+                    token_kind: recognized_token,
+                    token_amount: recognized_token.map(|_| {
+                        let mut amount = [0u8; 16];
+                        amount.copy_from_slice(&data.as_bytes()[..16]);
+                        u128::from_le_bytes(amount).to_string()
+                    }),
+                });
+                let bucket = match category {
                     CellKind::Plain => &mut balance.plain_shannons,
                     CellKind::Dao => &mut balance.dao_shannons,
                     CellKind::Typed => &mut balance.typed_shannons,
@@ -447,6 +479,7 @@ impl IndexerAddressSource {
                 })
                 .collect(),
             unrecognized_typed_cells,
+            cells,
         })
     }
 
@@ -839,6 +872,86 @@ mod tests {
             ),
             Err(IndexerError::TokenOverflow)
         ));
+    }
+
+    #[test]
+    fn inventory_rpc_reports_token_and_cell_details_at_one_tip() {
+        let address = "ckb1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqgedakp7g0hm0cdlq298xuyqpvl4ja0cfqhp5jft";
+        let lock: ckb_jsonrpc_types::Script =
+            ckb_types::packed::Script::from(&Address::from_str(address).unwrap()).into();
+        let token = token_script(SUDT_MAINNET_CODE_HASH, "type", 7);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            for _ in 0..8 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let request = {
+                    let mut reader = BufReader::new(&mut stream);
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    let mut length = 0;
+                    loop {
+                        line.clear();
+                        reader.read_line(&mut line).unwrap();
+                        if line == "\r\n" {
+                            break;
+                        }
+                        if let Some(value) =
+                            line.to_ascii_lowercase().strip_prefix("content-length:")
+                        {
+                            length = value.trim().parse::<usize>().unwrap();
+                        }
+                    }
+                    let mut body = vec![0; length];
+                    reader.read_exact(&mut body).unwrap();
+                    serde_json::from_slice::<serde_json::Value>(&body).unwrap()
+                };
+                let result = match request["method"].as_str().unwrap() {
+                    "get_block_hash" => json!(MAINNET_GENESIS),
+                    "get_blockchain_info" => json!({
+                        "chain": "ckb", "median_time": "0x0", "epoch": "0x0",
+                        "difficulty": "0x0", "is_initial_block_download": false, "alerts": []
+                    }),
+                    "get_tip_block_number" => json!("0xa"),
+                    "get_indexer_tip" => json!({
+                        "block_hash": MAINNET_GENESIS, "block_number": "0xa"
+                    }),
+                    "get_cells" => {
+                        assert_eq!(request["params"][0]["script_search_mode"], "exact");
+                        assert_eq!(request["params"][0]["with_data"], true);
+                        json!({
+                            "objects": [
+                                {
+                                    "output": {"capacity": "0x174876e800", "lock": lock, "type": null},
+                                    "output_data": "0x", "out_point": {"tx_hash": MAINNET_GENESIS, "index": "0x0"},
+                                    "block_number": "0x9", "tx_index": "0x0"
+                                },
+                                {
+                                    "output": {"capacity": "0x2540be400", "lock": lock, "type": token},
+                                    "output_data": format!("0x{}", hex::encode(42u128.to_le_bytes())),
+                                    "out_point": {"tx_hash": MAINNET_GENESIS, "index": "0x1"},
+                                    "block_number": "0xa", "tx_index": "0x0"
+                                }
+                            ], "last_cursor": "0x01"
+                        })
+                    }
+                    other => panic!("unexpected method: {other}"),
+                };
+                let response =
+                    json!({"jsonrpc":"2.0", "id":request["id"], "result":result}).to_string();
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", response.len(), response).unwrap();
+            }
+        });
+        let source = IndexerAddressSource::connect(&url, NetworkType::Mainnet, 0).unwrap();
+        let inventory = source.address_inventory(address, 100).unwrap();
+        assert_eq!(inventory.balance.live_cells, 2);
+        assert_eq!(inventory.tokens.len(), 1);
+        assert_eq!(inventory.tokens[0].amount, "42");
+        assert_eq!(inventory.cells.len(), 2);
+        assert_eq!(inventory.cells[0].category, CellKind::Plain);
+        assert_eq!(inventory.cells[1].token_amount.as_deref(), Some("42"));
+        assert_eq!(inventory.cells[1].data_bytes, 16);
+        server.join().unwrap();
     }
 
     #[test]
