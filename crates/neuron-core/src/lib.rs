@@ -14,6 +14,7 @@ use zeroize::Zeroizing;
 
 mod discovery;
 mod indexer;
+mod light;
 mod signing;
 mod transfer;
 
@@ -22,6 +23,7 @@ pub use discovery::{
     DiscoveryReport, UsedAddress, discover_account,
 };
 pub use indexer::{AddressBalance, IndexerAddressSource, IndexerError};
+pub use light::{LightClientAddressSource, LightClientError};
 pub use signing::{SignError, SignedTransfer, sign_prepared_transfer};
 pub use transfer::{PreparedTransfer, TransferError, TransferRequest, prepare_transfer};
 

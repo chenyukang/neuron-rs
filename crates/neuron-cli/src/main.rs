@@ -1,8 +1,9 @@
 use ckb_sdk::types::NetworkType;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use neuron_core::{
-    Branch, DiscoveryOptions, IndexerAddressSource, NeuronAccount, TransferRequest,
-    discover_account, prepare_transfer, sign_prepared_transfer,
+    AddressActivitySource, Branch, DiscoveryOptions, IndexerAddressSource,
+    LightClientAddressSource, NeuronAccount, TransferRequest, discover_account, prepare_transfer,
+    sign_prepared_transfer,
 };
 use neuron_vault::{create, generate_phrase, unlock};
 use std::io::{IsTerminal, Write};
@@ -25,6 +26,11 @@ enum Command {
         #[command(subcommand)]
         command: WalletCommand,
     },
+    /// Work with a locally running CKB light client.
+    Light {
+        #[command(subcommand)]
+        command: LightCommand,
+    },
     /// Discover Neuron addresses through a synced CKB full node and indexer.
     Discover {
         #[arg(long, help = "CKB full-node JSON-RPC URL with the built-in indexer")]
@@ -35,6 +41,28 @@ enum Command {
         gap_limit: u32,
         #[arg(long, default_value_t = 1_000)]
         max_addresses_per_branch: u32,
+    },
+}
+
+#[derive(Subcommand)]
+enum LightCommand {
+    /// Register one address from genesis for light-client filtering.
+    Register {
+        #[arg(long)]
+        node_url: String,
+        #[arg(long, value_enum)]
+        network: Network,
+        #[arg(long)]
+        address: String,
+    },
+    /// Read activity only after the address is registered and fully indexed.
+    Activity {
+        #[arg(long)]
+        node_url: String,
+        #[arg(long, value_enum)]
+        network: Network,
+        #[arg(long)]
+        address: String,
     },
 }
 
@@ -140,6 +168,7 @@ fn run() -> Result<(), String> {
             );
         }
         Command::Wallet { command } => run_wallet(command)?,
+        Command::Light { command } => run_light(command)?,
         Command::Discover {
             node_url,
             network,
@@ -197,6 +226,46 @@ fn run() -> Result<(), String> {
             if !report.complete() {
                 return Err("Discovery is incomplete: the address cap was reached before the unused-address gap. Increase --max-addresses-per-branch and scan again.".into());
             }
+        }
+    }
+    Ok(())
+}
+
+fn run_light(command: LightCommand) -> Result<(), String> {
+    match command {
+        LightCommand::Register {
+            node_url,
+            network,
+            address,
+        } => {
+            let source = LightClientAddressSource::connect(&node_url, network.into())
+                .map_err(|error| error.to_string())?;
+            source
+                .register_address(&address)
+                .map_err(|error| error.to_string())?;
+            println!(
+                "Address registered from genesis. Wait for light-client indexing before querying activity."
+            );
+        }
+        LightCommand::Activity {
+            node_url,
+            network,
+            address,
+        } => {
+            let source = LightClientAddressSource::connect(&node_url, network.into())
+                .map_err(|error| error.to_string())?;
+            let activity = source
+                .activity(&address)
+                .map_err(|error| error.to_string())?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "address": address,
+                    "has_history": activity.has_history,
+                    "live_capacity_shannons": activity.live_capacity_shannons,
+                }))
+                .map_err(|error| error.to_string())?
+            );
         }
     }
     Ok(())
