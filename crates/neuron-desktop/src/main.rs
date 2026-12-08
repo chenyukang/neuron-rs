@@ -1,3 +1,4 @@
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::*;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
@@ -5,7 +6,20 @@ use gpui_kit::component::{
     label::Label,
 };
 use gpui_kit::*;
-use neuron_core::{AddressBalance, IndexerAddressSource};
+use neuron_core::{AddressBalance, AddressHistory, DaoPhase, DaoPositions, IndexerAddressSource};
+
+#[derive(Clone, Copy)]
+enum ReadMode {
+    Balance,
+    History,
+    Dao,
+}
+
+enum ReadResult {
+    Balance(AddressBalance),
+    History(AddressHistory),
+    Dao(DaoPositions),
+}
 
 struct AppView {
     node_url: Entity<InputState>,
@@ -13,12 +27,14 @@ struct AppView {
     network: ckb_sdk::types::NetworkType,
     status: String,
     balance: Option<AddressBalance>,
+    history: Option<AddressHistory>,
+    dao: Option<DaoPositions>,
     request_id: u64,
     _subscriptions: Vec<Subscription>,
 }
 
 impl AppView {
-    fn check_balance(&mut self, cx: &mut Context<Self>) {
+    fn check(&mut self, mode: ReadMode, cx: &mut Context<Self>) {
         let node_url = self.node_url.read(cx).value().to_string();
         let address = self.address.read(cx).value().to_string();
         let network = self.network;
@@ -26,15 +42,26 @@ impl AppView {
         let request_id = self.request_id;
         let requested_url = node_url.clone();
         let requested_address = address.clone();
-        self.status = "Checking node and indexer...".into();
-        self.balance = None;
+        self.status = match mode {
+            ReadMode::Balance => "Checking balance...",
+            ReadMode::History => "Checking committed history...",
+            ReadMode::Dao => "Checking DAO positions...",
+        }
+        .into();
         cx.notify();
         let work = cx.background_executor().spawn(async move {
             let source = IndexerAddressSource::connect(&node_url, network, 10)
                 .map_err(|error| error.to_string())?;
-            source
-                .address_balance(&address, 10_000)
-                .map_err(|error| error.to_string())
+            match mode {
+                ReadMode::Balance => source
+                    .address_balance(&address, 10_000)
+                    .map(ReadResult::Balance),
+                ReadMode::History => source
+                    .address_history(&address, 10)
+                    .map(ReadResult::History),
+                ReadMode::Dao => source.dao_positions(&address, 100).map(ReadResult::Dao),
+            }
+            .map_err(|error| error.to_string())
         });
         cx.spawn(async move |view, cx| {
             let result = work.await;
@@ -46,17 +73,28 @@ impl AppView {
                     || view.node_url.read(cx).value().as_ref() != requested_url.as_str()
                     || view.address.read(cx).value().as_ref() != requested_address.as_str()
                 {
-                    view.status = "Inputs changed. Check the balance again.".into();
+                    view.status = "Inputs changed. Run a new check.".into();
                     view.balance = None;
+                    view.history = None;
+                    view.dao = None;
                     cx.notify();
                     return;
                 }
                 match result {
-                    Ok(balance) => {
+                    Ok(ReadResult::Balance(balance)) => {
                         view.balance = Some(balance);
                         view.status =
-                            "Balance loaded. Capacity in typed and DAO cells is shown separately."
-                                .into();
+                            "Balance loaded. DAO and asset cells are shown separately.".into();
+                    }
+                    Ok(ReadResult::History(history)) => {
+                        view.history = Some(history);
+                        view.status =
+                            "Committed history loaded. Pending transactions are not shown.".into();
+                    }
+                    Ok(ReadResult::Dao(dao)) => {
+                        view.dao = Some(dao);
+                        view.status =
+                            "DAO positions loaded. Compensation is not calculated yet.".into();
                     }
                     Err(error) => view.status = error,
                 }
@@ -87,8 +125,39 @@ impl Render for AppView {
                 format!("Indexer block: {}", balance.indexer_tip),
             ]);
         }
+        if let Some(history) = &self.history {
+            lines.push(format!(
+                "Committed transactions: {}{} (through block {})",
+                history.entries.len(),
+                if history.complete { "" } else { "+" },
+                history.indexer_tip
+            ));
+            for entry in &history.entries {
+                lines.push(format!(
+                    "{:#x} · block {} · {} inputs · {} outputs",
+                    entry.tx_hash,
+                    entry.block_number,
+                    entry.input_indices.len(),
+                    entry.output_indices.len()
+                ));
+            }
+        }
+        if let Some(dao) = &self.dao {
+            lines.push(format!("DAO positions: {}", dao.positions.len()));
+            for position in &dao.positions {
+                let phase = match position.phase {
+                    DaoPhase::Deposited => "Deposited",
+                    DaoPhase::PreparingWithdrawal => "Withdrawal in progress",
+                };
+                lines.push(format!(
+                    "{} · {} shannons · block {}",
+                    phase, position.capacity_shannons, position.block_number
+                ));
+            }
+        }
         div()
             .v_flex()
+            .overflow_y_scrollbar()
             .gap_3()
             .size_full()
             .p_6()
@@ -104,6 +173,8 @@ impl Render for AppView {
                             _ => ckb_sdk::types::NetworkType::Mainnet,
                         };
                         view.balance = None;
+                        view.history = None;
+                        view.dao = None;
                         view.request_id = view.request_id.wrapping_add(1);
                         view.status = "Check the RPC URL and address for the selected network.".into();
                         cx.notify();
@@ -117,7 +188,17 @@ impl Render for AppView {
                 Button::new("check-balance")
                     .primary()
                     .label("Check balance")
-                    .on_click(cx.listener(|view, _, _, cx| view.check_balance(cx))),
+                    .on_click(cx.listener(|view, _, _, cx| view.check(ReadMode::Balance, cx))),
+            )
+            .child(
+                Button::new("check-history")
+                    .label("Check history")
+                    .on_click(cx.listener(|view, _, _, cx| view.check(ReadMode::History, cx))),
+            )
+            .child(
+                Button::new("check-dao")
+                    .label("Check DAO positions")
+                    .on_click(cx.listener(|view, _, _, cx| view.check(ReadMode::Dao, cx))),
             )
             .children(lines.into_iter().map(Label::new))
     }
@@ -144,7 +225,9 @@ fn main() {
                             if matches!(event, InputEvent::Change) {
                                 view.request_id = view.request_id.wrapping_add(1);
                                 view.balance = None;
-                                view.status = "Inputs changed. Check the balance again.".into();
+                                view.history = None;
+                                view.dao = None;
+                                view.status = "Inputs changed. Run a new check.".into();
                                 cx.notify();
                             }
                         };
@@ -158,6 +241,8 @@ fn main() {
                         network: ckb_sdk::types::NetworkType::Testnet,
                         status: "Enter a watch-only address to begin.".into(),
                         balance: None,
+                        history: None,
+                        dao: None,
                         request_id: 0,
                         _subscriptions: subscriptions,
                     }
