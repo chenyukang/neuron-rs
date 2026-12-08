@@ -1,12 +1,14 @@
 use ckb_sdk::types::NetworkType;
+use ckb_types::core::EpochNumberWithFraction;
 use ckb_types::packed::{Byte32, OutPoint};
 use ckb_types::prelude::*;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use neuron_core::{
-    AccountDescriptor, AddressActivitySource, Branch, DaoDepositRequest, DaoPrepareRequest,
-    DescriptorError, DescriptorNetwork, DiscoveryOptions, DiscoveryReport, IndexerAddressSource,
-    LightClientAddressSource, NeuronAccount, PostQuantumKey, TransferRequest, discover_account,
-    prepare_dao_deposit, prepare_dao_withdrawal, prepare_post_quantum_transfer, prepare_transfer,
+    AccountDescriptor, AddressActivitySource, Branch, DaoClaimRequest, DaoDepositRequest,
+    DaoPrepareRequest, DescriptorError, DescriptorNetwork, DiscoveryOptions, DiscoveryReport,
+    IndexerAddressSource, LightClientAddressSource, NeuronAccount, PostQuantumKey, TransferRequest,
+    discover_account, prepare_dao_claim, prepare_dao_deposit, prepare_dao_withdrawal,
+    prepare_post_quantum_transfer, prepare_transfer, sign_prepared_dao_claim,
     sign_prepared_dao_deposit, sign_prepared_dao_withdrawal, sign_prepared_post_quantum_transfer,
     sign_prepared_transfer,
 };
@@ -187,6 +189,10 @@ enum WalletCommand {
     DaoPreparePlan(DaoPrepareArgs),
     /// Review and sign DAO withdrawal phase one on testnet; never broadcasts.
     DaoPrepareSign(DaoPrepareArgs),
+    /// Plan a DAO withdrawal claim and report maturity; never broadcasts.
+    DaoClaimPlan(DaoClaimArgs),
+    /// Review and sign a matured DAO claim on testnet; never broadcasts.
+    DaoClaimSign(DaoClaimArgs),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -264,6 +270,27 @@ struct DaoPrepareArgs {
     deposit_tx_hash: String,
     #[arg(long)]
     deposit_index: u32,
+    #[arg(long, default_value_t = 1_000)]
+    fee_rate: u64,
+    #[arg(long, default_value_t = 100_000_000)]
+    max_fee_shannons: u64,
+    #[arg(long, default_value_t = 0)]
+    sender_index: u32,
+    #[arg(long, value_enum, default_value_t = BranchArg::Receiving)]
+    sender_branch: BranchArg,
+}
+
+#[derive(Args)]
+struct DaoClaimArgs {
+    path: PathBuf,
+    #[arg(long)]
+    node_url: String,
+    #[arg(long, value_enum)]
+    network: Network,
+    #[arg(long)]
+    prepared_tx_hash: String,
+    #[arg(long)]
+    prepared_index: u32,
     #[arg(long, default_value_t = 1_000)]
     fee_rate: u64,
     #[arg(long, default_value_t = 100_000_000)]
@@ -741,6 +768,8 @@ fn run_wallet(command: WalletCommand) -> Result<(), String> {
         WalletCommand::DaoDepositSign(args) => run_dao_deposit(args, true)?,
         WalletCommand::DaoPreparePlan(args) => run_dao_prepare(args, false)?,
         WalletCommand::DaoPrepareSign(args) => run_dao_prepare(args, true)?,
+        WalletCommand::DaoClaimPlan(args) => run_dao_claim(args, false)?,
+        WalletCommand::DaoClaimSign(args) => run_dao_claim(args, true)?,
     }
     Ok(())
 }
@@ -837,14 +866,7 @@ fn run_dao_prepare(args: DaoPrepareArgs, sign: bool) -> Result<(), String> {
             "An interactive terminal is required to review and sign a DAO withdrawal".into(),
         );
     }
-    let tx_hash_bytes = hex::decode(args.deposit_tx_hash.trim_start_matches("0x"))
-        .map_err(|_| "Deposit transaction hash must be 32 bytes of hexadecimal".to_string())?;
-    let tx_hash = Byte32::from_slice(&tx_hash_bytes)
-        .map_err(|_| "Deposit transaction hash must be 32 bytes of hexadecimal".to_string())?;
-    let deposit_out_point = OutPoint::new_builder()
-        .tx_hash(tx_hash)
-        .index(args.deposit_index)
-        .build();
+    let deposit_out_point = parse_out_point(&args.deposit_tx_hash, args.deposit_index)?;
     let network = args.network.into();
     let password = Zeroizing::new(
         rpassword::prompt_password("Vault password: ")
@@ -915,6 +937,121 @@ fn run_dao_prepare(args: DaoPrepareArgs, sign: bool) -> Result<(), String> {
     let cycles = node
         .estimate_cycles(signed.transaction.inner.clone())
         .map_err(|error| format!("Signed DAO withdrawal failed script validation: {error}"))?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "signed": true,
+            "broadcast": false,
+            "script_cycles": cycles.cycles.value(),
+            "fee_shannons": signed.fee_shannons,
+            "transaction": signed.transaction,
+        }))
+        .map_err(|error| error.to_string())?
+    );
+    Ok(())
+}
+
+fn parse_out_point(tx_hash: &str, index: u32) -> Result<OutPoint, String> {
+    let bytes = hex::decode(tx_hash.strip_prefix("0x").unwrap_or(tx_hash))
+        .map_err(|_| "Transaction hash must be 32 bytes of hexadecimal".to_string())?;
+    let hash = Byte32::from_slice(&bytes)
+        .map_err(|_| "Transaction hash must be 32 bytes of hexadecimal".to_string())?;
+    Ok(OutPoint::new_builder().tx_hash(hash).index(index).build())
+}
+
+fn run_dao_claim(args: DaoClaimArgs, sign: bool) -> Result<(), String> {
+    if sign && matches!(args.network, Network::Mainnet) {
+        return Err("DAO claim signing is limited to testnet until security review".into());
+    }
+    if sign && (!std::io::stdin().is_terminal() || !std::io::stdout().is_terminal()) {
+        return Err("An interactive terminal is required to review and sign a DAO claim".into());
+    }
+    let prepared_out_point = parse_out_point(&args.prepared_tx_hash, args.prepared_index)?;
+    let network = args.network.into();
+    let password = Zeroizing::new(
+        rpassword::prompt_password("Vault password: ")
+            .map_err(|error| format!("Could not read vault password: {error}"))?,
+    );
+    let phrase = unlock(&args.path, &password).map_err(|error| error.to_string())?;
+    drop(password);
+    let account = NeuronAccount::from_mnemonic(&phrase).map_err(|error| error.to_string())?;
+    let sender = account
+        .address(args.sender_branch.into(), args.sender_index, network)
+        .map_err(|error| error.to_string())?;
+    let prepared = prepare_dao_claim(&DaoClaimRequest {
+        node_url: &args.node_url,
+        network,
+        sender: &sender,
+        prepared_out_point,
+        fee_rate: args.fee_rate,
+        max_fee_shannons: args.max_fee_shannons,
+    })
+    .map_err(|error| error.to_string())?;
+    let node = ckb_sdk::rpc::CkbRpcClient::new_with_timeout(
+        &args.node_url,
+        std::time::Duration::from_secs(30),
+    )
+    .map_err(|error| error.to_string())?;
+    let current_epoch = EpochNumberWithFraction::from_full_value(
+        node.get_tip_header()
+            .map_err(|error| error.to_string())?
+            .inner
+            .epoch
+            .value(),
+    );
+    let unlock_epoch = EpochNumberWithFraction::from_full_value(prepared.unlock_epoch_full_value);
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "action": "dao_claim",
+            "node_url": args.node_url,
+            "network": match args.network { Network::Mainnet => "mainnet", Network::Testnet => "testnet" },
+            "sender": sender,
+            "prepared_tx_hash": args.prepared_tx_hash,
+            "prepared_index": args.prepared_index,
+            "maximum_withdraw_shannons": prepared.maximum_withdraw_shannons,
+            "fee_shannons": prepared.fee_shannons,
+            "unlock_epoch_full_value": prepared.unlock_epoch_full_value,
+            "current_epoch_full_value": current_epoch.full_value(),
+            "mature": current_epoch >= unlock_epoch,
+            "indexer_tip_before_build": prepared.indexer_tip_before_build,
+            "signed": false,
+            "broadcast": false,
+            "transaction": prepared.transaction(),
+        }))
+        .map_err(|error| error.to_string())?
+    );
+    if !sign {
+        return Ok(());
+    }
+    if current_epoch < unlock_epoch {
+        return Err("DAO claim is not mature at the selected node tip".into());
+    }
+    print!("Type SIGN after reviewing the full DAO claim transaction above: ");
+    std::io::stdout()
+        .flush()
+        .map_err(|error| error.to_string())?;
+    let mut confirmation = String::new();
+    std::io::stdin()
+        .read_line(&mut confirmation)
+        .map_err(|error| format!("Could not read signing confirmation: {error}"))?;
+    if confirmation.trim_end() != "SIGN" {
+        return Err("DAO claim signing cancelled".into());
+    }
+    let signed = sign_prepared_dao_claim(
+        prepared,
+        &phrase,
+        args.sender_branch.into(),
+        args.sender_index,
+        network,
+        &sender,
+        &args.node_url,
+    )
+    .map_err(|error| error.to_string())?;
+    drop(phrase);
+    let cycles = node
+        .estimate_cycles(signed.transaction.inner.clone())
+        .map_err(|error| format!("Signed DAO claim failed script validation: {error}"))?;
     println!(
         "{}",
         serde_json::to_string_pretty(&serde_json::json!({
@@ -1179,7 +1316,7 @@ fn print_post_quantum_identity(key: &PostQuantumKey, network: Network) -> Result
         descriptor.to_json().map_err(|error| error.to_string())?
     );
     println!(
-        "Do not fund this address yet; transaction building and contract validation are incomplete."
+        "Do not fund this address yet; a funded testnet round trip and wallet security review are incomplete."
     );
     Ok(())
 }
@@ -1212,5 +1349,33 @@ mod tests {
                 .unwrap_err()
                 .contains("limited to testnet")
         );
+    }
+
+    #[test]
+    fn dao_claim_signing_rejects_mainnet_before_unlocking() {
+        let args = DaoClaimArgs {
+            path: PathBuf::from("missing-vault.json"),
+            node_url: "http://127.0.0.1:1".into(),
+            network: Network::Mainnet,
+            prepared_tx_hash: "invalid".into(),
+            prepared_index: 0,
+            fee_rate: 1_000,
+            max_fee_shannons: 100_000_000,
+            sender_index: 0,
+            sender_branch: BranchArg::Receiving,
+        };
+        assert!(
+            run_dao_claim(args, true)
+                .unwrap_err()
+                .contains("limited to testnet")
+        );
+    }
+
+    #[test]
+    fn out_point_parser_rejects_malformed_hash() {
+        assert!(parse_out_point("0x1234", 0).is_err());
+        let point = parse_out_point(&format!("0x{}", "ab".repeat(32)), 3).unwrap();
+        let index: u32 = point.index().unpack();
+        assert_eq!(index, 3);
     }
 }

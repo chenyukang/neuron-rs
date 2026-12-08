@@ -8,11 +8,14 @@ use ckb_sdk::traits::{
     CellDepResolver, DefaultCellCollector, DefaultCellDepResolver, DefaultHeaderDepResolver,
     DefaultTransactionDependencyProvider, HeaderDepResolver, TransactionDependencyProvider,
 };
-use ckb_sdk::tx_builder::dao::{DaoDepositBuilder, DaoDepositReceiver, DaoPrepareBuilder};
+use ckb_sdk::tx_builder::dao::{
+    DaoDepositBuilder, DaoDepositReceiver, DaoPrepareBuilder, DaoWithdrawBuilder, DaoWithdrawItem,
+    DaoWithdrawReceiver,
+};
 use ckb_sdk::tx_builder::{CapacityBalancer, TxBuilder};
-use ckb_sdk::types::{Address, NetworkType};
+use ckb_sdk::types::{Address, NetworkType, Since, SinceType};
 use ckb_types::bytes::Bytes;
-use ckb_types::core::{BlockView, Capacity, ScriptHashType, TransactionView};
+use ckb_types::core::{BlockView, Capacity, FeeRate, ScriptHashType, TransactionView};
 use ckb_types::packed::{CellInput, CellOutput, OutPoint, Script, WitnessArgs};
 use ckb_types::prelude::*;
 use std::collections::HashMap;
@@ -55,6 +58,88 @@ pub struct PreparedDaoWithdrawal {
     pub fee_shannons: u64,
     pub indexer_tip_before_build: u64,
     pub(crate) unsigned: TransactionView,
+}
+
+#[derive(Debug, Clone)]
+pub struct DaoClaimRequest<'a> {
+    pub node_url: &'a str,
+    pub network: NetworkType,
+    pub sender: &'a str,
+    pub prepared_out_point: OutPoint,
+    pub fee_rate: u64,
+    pub max_fee_shannons: u64,
+}
+
+pub struct PreparedDaoClaim {
+    pub fee_shannons: u64,
+    pub maximum_withdraw_shannons: u64,
+    pub unlock_epoch_full_value: u64,
+    pub indexer_tip_before_build: u64,
+    pub(crate) unsigned: TransactionView,
+}
+
+impl PreparedDaoClaim {
+    pub fn transaction(&self) -> JsonTransactionView {
+        self.unsigned.clone().into()
+    }
+}
+
+/// Sign a reviewed phase-two DAO claim without submitting it.
+pub fn sign_prepared_dao_claim(
+    prepared: PreparedDaoClaim,
+    phrase: &str,
+    branch: Branch,
+    index: u32,
+    network: NetworkType,
+    expected_sender: &str,
+    node_url: &str,
+) -> Result<SignedDaoDeposit, SignError> {
+    let tx_deps = DefaultTransactionDependencyProvider::new(node_url, 10);
+    let signed = crate::signing::sign_view(
+        prepared.unsigned,
+        &tx_deps,
+        phrase,
+        branch,
+        index,
+        network,
+        expected_sender,
+    )?;
+    Ok(SignedDaoDeposit {
+        transaction: signed.into(),
+        fee_shannons: prepared.fee_shannons,
+    })
+}
+
+#[derive(Debug, Error)]
+pub enum DaoClaimError {
+    #[error("DAO claim requires a standard secp256k1 sender address")]
+    InvalidSender,
+    #[error("DAO claim fee rate and limit must be greater than zero")]
+    InvalidFee,
+    #[error("The requested phase-one DAO cell is not live or does not match the sender")]
+    InvalidPreparedCell,
+    #[error("The DAO deposit and preparation headers are missing or invalid")]
+    InvalidHeaders,
+    #[error("CKB genesis block is unavailable")]
+    MissingGenesis,
+    #[error("Could not configure the CKB RPC client or cell collector")]
+    ClientConfiguration,
+    #[error("Could not resolve CKB cell dependencies: {0}")]
+    CellDeps(String),
+    #[error("The DAO claim builder produced an unexpected transaction")]
+    UnexpectedTransaction,
+    #[error("DAO claim capacity arithmetic overflowed")]
+    CapacityOverflow,
+    #[error("Prepared fee {actual} shannons exceeds the configured limit {limit} shannons")]
+    FeeTooHigh { actual: u64, limit: u64 },
+    #[error("Could not resolve a DAO header: {0}")]
+    HeaderLookup(String),
+    #[error("Could not build a DAO claim: {0}")]
+    Build(#[from] ckb_sdk::tx_builder::TxBuilderError),
+    #[error("CKB RPC request failed: {0}")]
+    Rpc(#[from] ckb_sdk::rpc::RpcError),
+    #[error(transparent)]
+    Chain(#[from] IndexerError),
 }
 
 impl PreparedDaoWithdrawal {
@@ -337,6 +422,208 @@ pub fn prepare_dao_withdrawal(
     })
 }
 
+/// Build phase two of a DAO withdrawal. `unlock_epoch_full_value` is the
+/// absolute epoch encoded into the input's `since`; nodes reject an early claim.
+pub fn prepare_dao_claim(request: &DaoClaimRequest<'_>) -> Result<PreparedDaoClaim, DaoClaimError> {
+    let sender = Address::from_str(request.sender).map_err(|_| DaoClaimError::InvalidSender)?;
+    if sender.network() != request.network {
+        return Err(DaoClaimError::InvalidSender);
+    }
+    let sender_lock = Script::from(&sender);
+    if sender_lock.code_hash() != SIGHASH_TYPE_HASH.pack()
+        || sender_lock.hash_type() != ScriptHashType::Type.into()
+        || sender_lock.args().raw_data().len() != 20
+    {
+        return Err(DaoClaimError::InvalidSender);
+    }
+    if request.fee_rate == 0 || request.max_fee_shannons == 0 {
+        return Err(DaoClaimError::InvalidFee);
+    }
+    let source = IndexerAddressSource::connect(request.node_url, request.network, 10)?;
+    let node = CkbRpcClient::new_with_timeout(request.node_url, Duration::from_secs(15))
+        .map_err(|_| DaoClaimError::ClientConfiguration)?;
+    let live = node.get_live_cell(request.prepared_out_point.clone().into(), true)?;
+    if live.status != "live" {
+        return Err(DaoClaimError::InvalidPreparedCell);
+    }
+    let live_block_hash = live.block_hash;
+    let cell = live.cell.ok_or(DaoClaimError::InvalidPreparedCell)?;
+    let prepared_cell = CellOutput::from(cell.output);
+    let dao_script = Script::new_builder()
+        .code_hash(DAO_TYPE_HASH.pack())
+        .hash_type(ScriptHashType::Type)
+        .build();
+    let data = cell.data.ok_or(DaoClaimError::InvalidPreparedCell)?.content;
+    let deposit_number = if data.as_bytes().len() == 8 {
+        u64::from_le_bytes(data.as_bytes().try_into().unwrap())
+    } else {
+        return Err(DaoClaimError::InvalidPreparedCell);
+    };
+    if deposit_number == 0
+        || prepared_cell.lock() != sender_lock
+        || prepared_cell.type_().to_opt() != Some(dao_script.clone())
+    {
+        return Err(DaoClaimError::InvalidPreparedCell);
+    }
+    let genesis = node
+        .get_block_by_number(0u64.into())?
+        .ok_or(DaoClaimError::MissingGenesis)?;
+    let cell_deps = DefaultCellDepResolver::from_genesis(&BlockView::from(genesis))
+        .map_err(|error| DaoClaimError::CellDeps(error.to_string()))?;
+    let header_deps = DefaultHeaderDepResolver::new(request.node_url);
+    let prepare_header = header_deps
+        .resolve_by_tx(&request.prepared_out_point.tx_hash())
+        .map_err(|error| DaoClaimError::HeaderLookup(error.to_string()))?
+        .ok_or(DaoClaimError::InvalidHeaders)?;
+    let prepare_header_hash: ckb_types::H256 = prepare_header.hash().unpack();
+    if live_block_hash != Some(prepare_header_hash) {
+        return Err(DaoClaimError::InvalidHeaders);
+    }
+    let deposit_header = header_deps
+        .resolve_by_number(deposit_number)
+        .map_err(|error| DaoClaimError::HeaderLookup(error.to_string()))?
+        .ok_or(DaoClaimError::InvalidHeaders)?;
+    if deposit_header.number() > prepare_header.number()
+        || deposit_header.epoch().number() > prepare_header.epoch().number()
+    {
+        return Err(DaoClaimError::InvalidHeaders);
+    }
+    let deposit_dao = deposit_header.dao().raw_data();
+    let prepare_dao = prepare_header.dao().raw_data();
+    if deposit_dao[8..16] == [0u8; 8] || prepare_dao[8..16] == [0u8; 8] {
+        return Err(DaoClaimError::InvalidHeaders);
+    }
+    let occupied = prepared_cell
+        .occupied_capacity(Capacity::bytes(8).map_err(|_| DaoClaimError::CapacityOverflow)?)
+        .map_err(|_| DaoClaimError::CapacityOverflow)?
+        .as_u64();
+    let maximum_withdraw_shannons = ckb_sdk::util::calculate_dao_maximum_withdraw4(
+        &deposit_header,
+        &prepare_header,
+        &prepared_cell,
+        occupied,
+    );
+    let unlock_epoch = ckb_sdk::util::minimal_unlock_point(&deposit_header, &prepare_header);
+    let tx_deps = DefaultTransactionDependencyProvider::new(request.node_url, 10);
+    let mut collector =
+        DefaultCellCollector::new_with_timeout(request.node_url, Duration::from_secs(15))
+            .map_err(|_| DaoClaimError::ClientConfiguration)?;
+    let placeholder = WitnessArgs::new_builder()
+        .lock(Some(Bytes::from(vec![0u8; 65])).pack())
+        .build();
+    let builder = DaoWithdrawBuilder::new(
+        vec![DaoWithdrawItem::new(
+            request.prepared_out_point.clone(),
+            Some(placeholder),
+        )],
+        DaoWithdrawReceiver::LockScript {
+            script: sender_lock.clone(),
+            fee_rate: Some(FeeRate::from_u64(request.fee_rate)),
+        },
+    );
+    let tx = builder.build_base(&mut collector, &cell_deps, &header_deps, &tx_deps)?;
+    let fee_shannons = validate_dao_claim(
+        &tx,
+        &request.prepared_out_point,
+        &sender_lock,
+        maximum_withdraw_shannons,
+        unlock_epoch.full_value(),
+        &deposit_header.hash(),
+        &prepare_header.hash(),
+        request.fee_rate,
+    )?;
+    if fee_shannons > request.max_fee_shannons {
+        return Err(DaoClaimError::FeeTooHigh {
+            actual: fee_shannons,
+            limit: request.max_fee_shannons,
+        });
+    }
+    Ok(PreparedDaoClaim {
+        fee_shannons,
+        maximum_withdraw_shannons,
+        unlock_epoch_full_value: unlock_epoch.full_value(),
+        indexer_tip_before_build: source.initial_indexer_tip(),
+        unsigned: tx,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_dao_claim(
+    tx: &TransactionView,
+    prepared_out_point: &OutPoint,
+    sender_lock: &Script,
+    maximum_withdraw_shannons: u64,
+    unlock_epoch_full_value: u64,
+    deposit_header_hash: &ckb_types::packed::Byte32,
+    prepare_header_hash: &ckb_types::packed::Byte32,
+    fee_rate: u64,
+) -> Result<u64, DaoClaimError> {
+    if tx.inputs().len() != 1
+        || tx.outputs().len() != 1
+        || tx.outputs_data().len() != 1
+        || tx.cell_deps().len() < 2
+    {
+        return Err(DaoClaimError::UnexpectedTransaction);
+    }
+    let input = tx
+        .inputs()
+        .get(0)
+        .ok_or(DaoClaimError::UnexpectedTransaction)?;
+    let expected_since = Since::new(
+        SinceType::EpochNumberWithFraction,
+        unlock_epoch_full_value,
+        false,
+    )
+    .value();
+    let actual_since: u64 = input.since().unpack();
+    if input.previous_output() != *prepared_out_point || actual_since != expected_since {
+        return Err(DaoClaimError::UnexpectedTransaction);
+    }
+    let output = tx.output(0).ok_or(DaoClaimError::UnexpectedTransaction)?;
+    if output.lock() != *sender_lock
+        || output.type_().to_opt().is_some()
+        || !tx.outputs_data().get(0).unwrap().raw_data().is_empty()
+        || !tx
+            .header_deps()
+            .into_iter()
+            .any(|hash| hash == *deposit_header_hash)
+        || !tx
+            .header_deps()
+            .into_iter()
+            .any(|hash| hash == *prepare_header_hash)
+    {
+        return Err(DaoClaimError::UnexpectedTransaction);
+    }
+    let witness = tx
+        .witnesses()
+        .get(0)
+        .ok_or(DaoClaimError::UnexpectedTransaction)?
+        .raw_data();
+    let witness =
+        WitnessArgs::from_slice(&witness).map_err(|_| DaoClaimError::UnexpectedTransaction)?;
+    if witness.lock().to_opt().is_none_or(|lock| {
+        let bytes = lock.raw_data();
+        bytes.len() != 65 || bytes.iter().any(|byte| *byte != 0)
+    }) || witness
+        .input_type()
+        .to_opt()
+        .is_none_or(|data| data.raw_data().as_ref() != [0u8; 8])
+    {
+        return Err(DaoClaimError::UnexpectedTransaction);
+    }
+    let output_capacity: u64 = output.capacity().unpack();
+    let fee_shannons = maximum_withdraw_shannons
+        .checked_sub(output_capacity)
+        .ok_or(DaoClaimError::CapacityOverflow)?;
+    let minimum_fee = FeeRate::from_u64(fee_rate)
+        .fee(tx.data().as_reader().serialized_size_in_block() as u64)
+        .as_u64();
+    if fee_shannons < minimum_fee {
+        return Err(DaoClaimError::UnexpectedTransaction);
+    }
+    Ok(fee_shannons)
+}
+
 fn build_balanced_dao_prepare(
     deposit_out_point: OutPoint,
     sender_lock: Script,
@@ -593,6 +880,125 @@ mod tests {
             prepare_dao_withdrawal(&request),
             Err(DaoPrepareError::InvalidFee)
         ));
+    }
+
+    #[test]
+    fn dao_claim_requires_nonzero_fee_before_network_access() {
+        let request = DaoClaimRequest {
+            node_url: "http://127.0.0.1:1",
+            network: NetworkType::Mainnet,
+            sender: SENDER,
+            prepared_out_point: random_out_point(),
+            fee_rate: 0,
+            max_fee_shannons: 100_000_000,
+        };
+        assert!(matches!(
+            prepare_dao_claim(&request),
+            Err(DaoClaimError::InvalidFee)
+        ));
+    }
+
+    #[test]
+    fn dao_claim_sets_maturity_and_compensation_without_extra_inputs() {
+        use ckb_types::core::HeaderBuilder;
+        use ckb_types::packed::Byte32;
+
+        fn header(number: u64, epoch: u64, ar: u64) -> ckb_types::core::HeaderView {
+            let mut dao = [0u8; 32];
+            dao[8..16].copy_from_slice(&ar.to_le_bytes());
+            HeaderBuilder::default()
+                .number(number)
+                .epoch(ckb_types::core::EpochNumberWithFraction::new(epoch, 0, 100).full_value())
+                .dao(Byte32::from_slice(&dao).unwrap())
+                .build()
+        }
+        let sender = Script::from(&Address::from_str(SENDER).unwrap());
+        let dao_script = Script::new_builder()
+            .code_hash(DAO_TYPE_HASH.pack())
+            .hash_type(ScriptHashType::Type)
+            .build();
+        let prepared_cell = CellOutput::new_builder()
+            .capacity(220 * 100_000_000u64)
+            .lock(sender.clone())
+            .type_(Some(dao_script).pack())
+            .build();
+        let deposit_header = header(100, 1, 10_000_000_000_123_456);
+        let prepare_header = header(18_100, 181, 10_100_000_000_123_456);
+        let out_point = random_out_point();
+        let mut context = Context::default();
+        context.add_header(deposit_header.clone());
+        context.add_header(prepare_header.clone());
+        context.add_live_cell(
+            CellInput::new(out_point.clone(), 0),
+            prepared_cell.clone(),
+            Bytes::from(100u64.to_le_bytes().to_vec()),
+            Some(prepare_header.hash()),
+        );
+        for hash in [SIGHASH_TYPE_HASH, DAO_TYPE_HASH] {
+            let dep = CellDep::new_builder()
+                .out_point(random_out_point())
+                .dep_type(DepType::Code)
+                .build();
+            context.add_cell_dep(dep.clone(), CellOutput::default(), Bytes::default(), None);
+            context.add_cell_dep_map(ScriptId::new_type(hash), dep);
+        }
+        let placeholder = WitnessArgs::new_builder()
+            .lock(Some(Bytes::from(vec![0u8; 65])).pack())
+            .build();
+        let builder = DaoWithdrawBuilder::new(
+            vec![DaoWithdrawItem::new(out_point.clone(), Some(placeholder))],
+            DaoWithdrawReceiver::LockScript {
+                script: sender.clone(),
+                fee_rate: Some(FeeRate::from_u64(1_000)),
+            },
+        );
+        let tx = builder
+            .build_base(
+                &mut context.to_live_cells_context(),
+                &context,
+                &context,
+                &context,
+            )
+            .unwrap();
+        let occupied = prepared_cell
+            .occupied_capacity(Capacity::bytes(8).unwrap())
+            .unwrap()
+            .as_u64();
+        let maximum = ckb_sdk::util::calculate_dao_maximum_withdraw4(
+            &deposit_header,
+            &prepare_header,
+            &prepared_cell,
+            occupied,
+        );
+        let unlock = ckb_sdk::util::minimal_unlock_point(&deposit_header, &prepare_header);
+        let fee = validate_dao_claim(
+            &tx,
+            &out_point,
+            &sender,
+            maximum,
+            unlock.full_value(),
+            &deposit_header.hash(),
+            &prepare_header.hash(),
+            1_000,
+        )
+        .unwrap();
+        assert!(fee > 0 && fee < 1_000_000);
+        assert_eq!(tx.inputs().len(), 1);
+        let claim_capacity: u64 = tx.output(0).unwrap().capacity().unpack();
+        let deposit_capacity: u64 = prepared_cell.capacity().unpack();
+        assert!(claim_capacity > deposit_capacity);
+        context.verify_tx_fee(&tx, 1_000).unwrap();
+        let signed = crate::signing::sign_view(
+            tx.clone(),
+            &context,
+            PHRASE,
+            Branch::Receiving,
+            0,
+            NetworkType::Mainnet,
+            SENDER,
+        )
+        .unwrap();
+        context.verify_tx_fee(&signed, 1_000).unwrap();
     }
 
     #[test]
