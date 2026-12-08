@@ -28,7 +28,9 @@ pub use dao::{
     DaoClaimError, DaoClaimRequest, DaoDepositError, DaoDepositRequest, DaoPrepareError,
     DaoPrepareRequest, PreparedDaoClaim, PreparedDaoDeposit, PreparedDaoWithdrawal,
     SignedDaoDeposit, prepare_dao_claim, prepare_dao_deposit, prepare_dao_withdrawal,
-    sign_prepared_dao_claim, sign_prepared_dao_deposit, sign_prepared_dao_withdrawal,
+    sign_prepared_dao_claim, sign_prepared_dao_claim_from_master, sign_prepared_dao_deposit,
+    sign_prepared_dao_deposit_from_master, sign_prepared_dao_withdrawal,
+    sign_prepared_dao_withdrawal_from_master,
 };
 pub use descriptor::{AccountDescriptor, DescriptorError, DescriptorNetwork, RecoveryRequirement};
 pub use discovery::{
@@ -42,7 +44,8 @@ pub use indexer::{
 };
 pub use light::{LightClientAddressSource, LightClientError};
 pub use message::{
-    MessageError, MessageSignatureFormat, sign_neuron_message, verify_neuron_message,
+    MessageError, MessageSignatureFormat, sign_neuron_message, sign_neuron_message_from_master,
+    verify_neuron_message,
 };
 pub use post_quantum::{
     PARAMETER_ID as PQ_PARAMETER_ID, PUBLIC_KEY_BYTES as PQ_PUBLIC_KEY_BYTES, PostQuantumError,
@@ -52,7 +55,9 @@ pub use post_quantum_tx::{
     PostQuantumTransactionError, message_all as post_quantum_message_all,
     sign_prepared_post_quantum_transfer, sign_transaction as sign_post_quantum_transaction,
 };
-pub use signing::{SignError, SignedTransfer, sign_prepared_transfer};
+pub use signing::{
+    SignError, SignedTransfer, sign_prepared_transfer, sign_prepared_transfer_from_master,
+};
 pub use status::{TransactionStatusError, TransactionStatusReport, transaction_status};
 pub use transfer::{
     PreparedTransfer, SendAllRequest, TransferError, TransferRequest,
@@ -264,6 +269,24 @@ mod tests {
             mnemonic
                 .address(Branch::Receiving, 0, NetworkType::Mainnet)
                 .unwrap()
+        );
+    }
+
+    #[test]
+    fn imported_master_vault_restores_neuron_address() {
+        let bytes: [u8; 64] = hex::decode("1837c1be8e2995ec11cda2b066151be2cfb48adf9e47b151d46adab3a21cdf677923408dadd3c7b56eed15567707ae5e5dca089de972e07f3b860450e2a3b70e")
+            .unwrap().try_into().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("imported.json");
+        neuron_vault::create_neuron_master_key(&path, &bytes, "fixture password 123").unwrap();
+        let restored =
+            neuron_vault::unlock_neuron_master_key(&path, "fixture password 123").unwrap();
+        let account = NeuronAccount::from_master_key(&restored).unwrap();
+        assert_eq!(
+            account
+                .address(Branch::Receiving, 0, NetworkType::Mainnet)
+                .unwrap(),
+            derive_neuron_address(TEST_PHRASE, Branch::Receiving, 0, NetworkType::Mainnet).unwrap()
         );
     }
 }

@@ -110,6 +110,27 @@ pub fn sign_prepared_dao_claim(
     })
 }
 
+pub fn sign_prepared_dao_claim_from_master(
+    prepared: PreparedDaoClaim,
+    master: &[u8; 64],
+    branch: Branch,
+    index: u32,
+    network: NetworkType,
+    expected_sender: &str,
+    node_url: &str,
+) -> Result<SignedDaoDeposit, SignError> {
+    sign_dao_from_master(
+        prepared.unsigned,
+        prepared.fee_shannons,
+        master,
+        branch,
+        index,
+        network,
+        expected_sender,
+        node_url,
+    )
+}
+
 #[derive(Debug, Error)]
 pub enum DaoClaimError {
     #[error("DAO claim requires a standard secp256k1 sender address")]
@@ -172,6 +193,27 @@ pub fn sign_prepared_dao_withdrawal(
         transaction: signed.into(),
         fee_shannons: prepared.fee_shannons,
     })
+}
+
+pub fn sign_prepared_dao_withdrawal_from_master(
+    prepared: PreparedDaoWithdrawal,
+    master: &[u8; 64],
+    branch: Branch,
+    index: u32,
+    network: NetworkType,
+    expected_sender: &str,
+    node_url: &str,
+) -> Result<SignedDaoDeposit, SignError> {
+    sign_dao_from_master(
+        prepared.unsigned,
+        prepared.fee_shannons,
+        master,
+        branch,
+        index,
+        network,
+        expected_sender,
+        node_url,
+    )
 }
 
 #[derive(Debug, Error)]
@@ -750,6 +792,54 @@ pub fn sign_prepared_dao_deposit(
     })
 }
 
+pub fn sign_prepared_dao_deposit_from_master(
+    prepared: PreparedDaoDeposit,
+    master: &[u8; 64],
+    branch: Branch,
+    index: u32,
+    network: NetworkType,
+    expected_sender: &str,
+    node_url: &str,
+) -> Result<SignedDaoDeposit, SignError> {
+    sign_dao_from_master(
+        prepared.unsigned,
+        prepared.fee_shannons,
+        master,
+        branch,
+        index,
+        network,
+        expected_sender,
+        node_url,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sign_dao_from_master(
+    unsigned: TransactionView,
+    fee_shannons: u64,
+    master: &[u8; 64],
+    branch: Branch,
+    index: u32,
+    network: NetworkType,
+    expected_sender: &str,
+    node_url: &str,
+) -> Result<SignedDaoDeposit, SignError> {
+    let tx_deps = DefaultTransactionDependencyProvider::new(node_url, 10);
+    let signed = crate::signing::sign_view_from_master(
+        unsigned,
+        &tx_deps,
+        master,
+        branch,
+        index,
+        network,
+        expected_sender,
+    )?;
+    Ok(SignedDaoDeposit {
+        transaction: signed.into(),
+        fee_shannons,
+    })
+}
+
 pub(crate) fn build_balanced_dao_deposit(
     sender_lock: Script,
     amount_shannons: u64,
@@ -999,6 +1089,22 @@ mod tests {
         )
         .unwrap();
         context.verify_tx_fee(&signed, 1_000).unwrap();
+        let master: [u8; 64] = hex::decode("1837c1be8e2995ec11cda2b066151be2cfb48adf9e47b151d46adab3a21cdf677923408dadd3c7b56eed15567707ae5e5dca089de972e07f3b860450e2a3b70e")
+            .unwrap().try_into().unwrap();
+        let imported_signed = crate::signing::sign_view_from_master(
+            tx,
+            &context,
+            &master,
+            Branch::Receiving,
+            0,
+            NetworkType::Mainnet,
+            SENDER,
+        )
+        .unwrap();
+        assert_eq!(
+            signed.witnesses().as_slice(),
+            imported_signed.witnesses().as_slice()
+        );
     }
 
     #[test]

@@ -10,13 +10,16 @@ use neuron_core::{
     DiscoveryReport, IndexerAddressSource, LightClientAddressSource, MessageSignatureFormat,
     NeuronAccount, PostQuantumKey, SendAllRequest, TokenBalance, TransferRequest, discover_account,
     prepare_dao_claim, prepare_dao_deposit, prepare_dao_withdrawal, prepare_post_quantum_transfer,
-    prepare_send_all, prepare_transfer, sign_neuron_message, sign_prepared_dao_claim,
-    sign_prepared_dao_deposit, sign_prepared_dao_withdrawal, sign_prepared_post_quantum_transfer,
-    sign_prepared_transfer, transaction_status, verify_neuron_message,
+    prepare_send_all, prepare_transfer, sign_neuron_message, sign_neuron_message_from_master,
+    sign_prepared_dao_claim, sign_prepared_dao_claim_from_master, sign_prepared_dao_deposit,
+    sign_prepared_dao_deposit_from_master, sign_prepared_dao_withdrawal,
+    sign_prepared_dao_withdrawal_from_master, sign_prepared_post_quantum_transfer,
+    sign_prepared_transfer, sign_prepared_transfer_from_master, transaction_status,
+    verify_neuron_message,
 };
 use neuron_vault::{
-    create, create_post_quantum_key, generate_phrase, read_legacy_master_key, unlock,
-    unlock_post_quantum_key,
+    VaultError, create, create_neuron_master_key, create_post_quantum_key, generate_phrase,
+    read_legacy_master_key, unlock, unlock_neuron_master_key, unlock_post_quantum_key,
 };
 use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
@@ -175,6 +178,13 @@ enum WalletCommand {
     New { path: PathBuf },
     /// Import an existing English BIP-39 phrase into a new vault file.
     Import { path: PathBuf },
+    /// Import a Neuron/Lumos keystore into a new encrypted master-key vault.
+    KeystoreImport {
+        source: PathBuf,
+        destination: PathBuf,
+        #[arg(long, value_enum)]
+        network: Network,
+    },
     /// Sign a personal message with a derived Neuron address.
     MessageSign {
         path: PathBuf,
@@ -264,6 +274,21 @@ enum TransferAction {
     Plan,
     Sign,
     Send,
+}
+
+enum NeuronSecret {
+    Mnemonic(Zeroizing<String>),
+    Master(Zeroizing<[u8; 64]>),
+}
+
+impl NeuronSecret {
+    fn account(&self) -> Result<NeuronAccount, String> {
+        match self {
+            Self::Mnemonic(phrase) => NeuronAccount::from_mnemonic(phrase),
+            Self::Master(master) => NeuronAccount::from_master_key(master),
+        }
+        .map_err(|error| error.to_string())
+    }
 }
 
 #[derive(Args)]
@@ -860,6 +885,37 @@ fn run_wallet(command: WalletCommand) -> Result<(), String> {
             create(&path, &phrase, &password).map_err(|error| error.to_string())?;
             println!("Encrypted vault created: {}", path.display());
         }
+        WalletCommand::KeystoreImport {
+            source,
+            destination,
+            network,
+        } => {
+            let old_password = Zeroizing::new(
+                rpassword::prompt_password("Legacy keystore password: ")
+                    .map_err(|error| format!("Could not read legacy keystore password: {error}"))?,
+            );
+            let master = read_legacy_master_key(&source, &old_password)
+                .map_err(|error| error.to_string())?;
+            drop(old_password);
+            let account =
+                NeuronAccount::from_master_key(&master).map_err(|error| error.to_string())?;
+            let address = account
+                .address(Branch::Receiving, 0, network.into())
+                .map_err(|error| error.to_string())?;
+            println!("Recovered receiving address 0: {address}");
+            let new_password = prompt_new_password()?;
+            create_neuron_master_key(&destination, &master, &new_password)
+                .map_err(|error| error.to_string())?;
+            drop(master);
+            drop(new_password);
+            println!(
+                "Encrypted master-key vault created: {}",
+                destination.display()
+            );
+            println!(
+                "Keep the original keystore and password until the new vault has passed a separate backup drill. A mnemonic cannot be reconstructed from this key."
+            );
+        }
         WalletCommand::MessageSign {
             path,
             network,
@@ -877,10 +933,9 @@ fn run_wallet(command: WalletCommand) -> Result<(), String> {
                 rpassword::prompt_password("Vault password: ")
                     .map_err(|error| format!("Could not read vault password: {error}"))?,
             );
-            let phrase = unlock(&path, &password).map_err(|error| error.to_string())?;
+            let secret = unlock_neuron_secret(&path, &password)?;
             drop(password);
-            let account =
-                NeuronAccount::from_mnemonic(&phrase).map_err(|error| error.to_string())?;
+            let account = secret.account()?;
             let address = account
                 .address(branch.into(), index, network.into())
                 .map_err(|error| error.to_string())?;
@@ -897,16 +952,25 @@ fn run_wallet(command: WalletCommand) -> Result<(), String> {
             if confirmation.trim_end() != "SIGN" {
                 return Err("Message signing cancelled".into());
             }
-            let signature = sign_neuron_message(
-                &phrase,
-                branch.into(),
-                index,
-                network.into(),
-                &address,
-                &message,
-            )
+            let signature = match secret {
+                NeuronSecret::Mnemonic(phrase) => sign_neuron_message(
+                    &phrase,
+                    branch.into(),
+                    index,
+                    network.into(),
+                    &address,
+                    &message,
+                ),
+                NeuronSecret::Master(master) => sign_neuron_message_from_master(
+                    &master,
+                    branch.into(),
+                    index,
+                    network.into(),
+                    &address,
+                    &message,
+                ),
+            }
             .map_err(|error| error.to_string())?;
-            drop(phrase);
             println!("Signature: {signature}");
         }
         WalletCommand::PqNew { path, network } => {
@@ -967,15 +1031,7 @@ fn run_wallet(command: WalletCommand) -> Result<(), String> {
             println!("{}", secret.as_str());
         }
         WalletCommand::Descriptor { path, network } => {
-            let password = Zeroizing::new(
-                rpassword::prompt_password("Vault password: ")
-                    .map_err(|error| format!("Could not read vault password: {error}"))?,
-            );
-            let phrase = unlock(&path, &password).map_err(|error| error.to_string())?;
-            drop(password);
-            let account =
-                NeuronAccount::from_mnemonic(&phrase).map_err(|error| error.to_string())?;
-            drop(phrase);
+            let account = unlock_neuron_account(&path)?;
             let descriptor = AccountDescriptor::neuron(&account, network.into());
             println!(
                 "{}",
@@ -987,15 +1043,7 @@ fn run_wallet(command: WalletCommand) -> Result<(), String> {
             network,
             index,
         } => {
-            let password = Zeroizing::new(
-                rpassword::prompt_password("Vault password: ")
-                    .map_err(|error| format!("Could not read vault password: {error}"))?,
-            );
-            let phrase = unlock(&path, &password).map_err(|error| error.to_string())?;
-            drop(password);
-            let account =
-                NeuronAccount::from_mnemonic(&phrase).map_err(|error| error.to_string())?;
-            drop(phrase);
+            let account = unlock_neuron_account(&path)?;
             let address = account
                 .address(neuron_core::Branch::Receiving, index, network.into())
                 .map_err(|error| error.to_string())?;
@@ -1012,15 +1060,7 @@ fn run_wallet(command: WalletCommand) -> Result<(), String> {
             let network = network.into();
             let source = IndexerAddressSource::connect(&node_url, network, 10)
                 .map_err(|error| error.to_string())?;
-            let password = Zeroizing::new(
-                rpassword::prompt_password("Vault password: ")
-                    .map_err(|error| format!("Could not read vault password: {error}"))?,
-            );
-            let phrase = unlock(&path, &password).map_err(|error| error.to_string())?;
-            drop(password);
-            let account =
-                NeuronAccount::from_mnemonic(&phrase).map_err(|error| error.to_string())?;
-            drop(phrase);
+            let account = unlock_neuron_account(&path)?;
             let address = account
                 .address(branch.into(), index, network)
                 .map_err(|error| error.to_string())?;
@@ -1074,9 +1114,9 @@ fn run_dao_deposit(args: DaoDepositArgs, sign: bool) -> Result<(), String> {
         rpassword::prompt_password("Vault password: ")
             .map_err(|error| format!("Could not read vault password: {error}"))?,
     );
-    let phrase = unlock(&args.path, &password).map_err(|error| error.to_string())?;
+    let secret = unlock_neuron_secret(&args.path, &password)?;
     drop(password);
-    let account = NeuronAccount::from_mnemonic(&phrase).map_err(|error| error.to_string())?;
+    let account = secret.account()?;
     let sender = account
         .address(args.sender_branch.into(), args.sender_index, network)
         .map_err(|error| error.to_string())?;
@@ -1121,17 +1161,27 @@ fn run_dao_deposit(args: DaoDepositArgs, sign: bool) -> Result<(), String> {
     if confirmation.trim_end() != "SIGN" {
         return Err("DAO deposit signing cancelled".into());
     }
-    let signed = sign_prepared_dao_deposit(
-        prepared,
-        &phrase,
-        args.sender_branch.into(),
-        args.sender_index,
-        network,
-        &sender,
-        &args.node_url,
-    )
+    let signed = match secret {
+        NeuronSecret::Mnemonic(phrase) => sign_prepared_dao_deposit(
+            prepared,
+            &phrase,
+            args.sender_branch.into(),
+            args.sender_index,
+            network,
+            &sender,
+            &args.node_url,
+        ),
+        NeuronSecret::Master(master) => sign_prepared_dao_deposit_from_master(
+            prepared,
+            &master,
+            args.sender_branch.into(),
+            args.sender_index,
+            network,
+            &sender,
+            &args.node_url,
+        ),
+    }
     .map_err(|error| error.to_string())?;
-    drop(phrase);
     println!(
         "{}",
         serde_json::to_string_pretty(&serde_json::json!({
@@ -1160,9 +1210,9 @@ fn run_dao_prepare(args: DaoPrepareArgs, sign: bool) -> Result<(), String> {
         rpassword::prompt_password("Vault password: ")
             .map_err(|error| format!("Could not read vault password: {error}"))?,
     );
-    let phrase = unlock(&args.path, &password).map_err(|error| error.to_string())?;
+    let secret = unlock_neuron_secret(&args.path, &password)?;
     drop(password);
-    let account = NeuronAccount::from_mnemonic(&phrase).map_err(|error| error.to_string())?;
+    let account = secret.account()?;
     let sender = account
         .address(args.sender_branch.into(), args.sender_index, network)
         .map_err(|error| error.to_string())?;
@@ -1206,17 +1256,27 @@ fn run_dao_prepare(args: DaoPrepareArgs, sign: bool) -> Result<(), String> {
     if confirmation.trim_end() != "SIGN" {
         return Err("DAO withdrawal signing cancelled".into());
     }
-    let signed = sign_prepared_dao_withdrawal(
-        prepared,
-        &phrase,
-        args.sender_branch.into(),
-        args.sender_index,
-        network,
-        &sender,
-        &args.node_url,
-    )
+    let signed = match secret {
+        NeuronSecret::Mnemonic(phrase) => sign_prepared_dao_withdrawal(
+            prepared,
+            &phrase,
+            args.sender_branch.into(),
+            args.sender_index,
+            network,
+            &sender,
+            &args.node_url,
+        ),
+        NeuronSecret::Master(master) => sign_prepared_dao_withdrawal_from_master(
+            prepared,
+            &master,
+            args.sender_branch.into(),
+            args.sender_index,
+            network,
+            &sender,
+            &args.node_url,
+        ),
+    }
     .map_err(|error| error.to_string())?;
-    drop(phrase);
     let node = ckb_sdk::rpc::CkbRpcClient::new_with_timeout(
         &args.node_url,
         std::time::Duration::from_secs(30),
@@ -1260,9 +1320,9 @@ fn run_dao_claim(args: DaoClaimArgs, sign: bool) -> Result<(), String> {
         rpassword::prompt_password("Vault password: ")
             .map_err(|error| format!("Could not read vault password: {error}"))?,
     );
-    let phrase = unlock(&args.path, &password).map_err(|error| error.to_string())?;
+    let secret = unlock_neuron_secret(&args.path, &password)?;
     drop(password);
-    let account = NeuronAccount::from_mnemonic(&phrase).map_err(|error| error.to_string())?;
+    let account = secret.account()?;
     let sender = account
         .address(args.sender_branch.into(), args.sender_index, network)
         .map_err(|error| error.to_string())?;
@@ -1326,17 +1386,27 @@ fn run_dao_claim(args: DaoClaimArgs, sign: bool) -> Result<(), String> {
     if confirmation.trim_end() != "SIGN" {
         return Err("DAO claim signing cancelled".into());
     }
-    let signed = sign_prepared_dao_claim(
-        prepared,
-        &phrase,
-        args.sender_branch.into(),
-        args.sender_index,
-        network,
-        &sender,
-        &args.node_url,
-    )
+    let signed = match secret {
+        NeuronSecret::Mnemonic(phrase) => sign_prepared_dao_claim(
+            prepared,
+            &phrase,
+            args.sender_branch.into(),
+            args.sender_index,
+            network,
+            &sender,
+            &args.node_url,
+        ),
+        NeuronSecret::Master(master) => sign_prepared_dao_claim_from_master(
+            prepared,
+            &master,
+            args.sender_branch.into(),
+            args.sender_index,
+            network,
+            &sender,
+            &args.node_url,
+        ),
+    }
     .map_err(|error| error.to_string())?;
-    drop(phrase);
     let cycles = node
         .estimate_cycles(signed.transaction.inner.clone())
         .map_err(|error| format!("Signed DAO claim failed script validation: {error}"))?;
@@ -1372,9 +1442,9 @@ fn run_transfer(args: TransferArgs, action: TransferAction) -> Result<(), String
         rpassword::prompt_password("Vault password: ")
             .map_err(|error| format!("Could not read vault password: {error}"))?,
     );
-    let phrase = unlock(&args.path, &password).map_err(|error| error.to_string())?;
+    let secret = unlock_neuron_secret(&args.path, &password)?;
     drop(password);
-    let account = NeuronAccount::from_mnemonic(&phrase).map_err(|error| error.to_string())?;
+    let account = secret.account()?;
     let sender = account
         .address(args.sender_branch.into(), args.sender_index, network)
         .map_err(|error| error.to_string())?;
@@ -1443,17 +1513,27 @@ fn run_transfer(args: TransferArgs, action: TransferAction) -> Result<(), String
     if confirmation.trim_end() != confirmation_word {
         return Err("Transfer cancelled".into());
     }
-    let signed = sign_prepared_transfer(
-        prepared,
-        &phrase,
-        args.sender_branch.into(),
-        args.sender_index,
-        network,
-        &sender,
-        &args.node_url,
-    )
+    let signed = match secret {
+        NeuronSecret::Mnemonic(phrase) => sign_prepared_transfer(
+            prepared,
+            &phrase,
+            args.sender_branch.into(),
+            args.sender_index,
+            network,
+            &sender,
+            &args.node_url,
+        ),
+        NeuronSecret::Master(master) => sign_prepared_transfer_from_master(
+            prepared,
+            &master,
+            args.sender_branch.into(),
+            args.sender_index,
+            network,
+            &sender,
+            &args.node_url,
+        ),
+    }
     .map_err(|error| error.to_string())?;
-    drop(phrase);
     if action == TransferAction::Send {
         let node = ckb_sdk::rpc::CkbRpcClient::new_with_timeout(
             &args.node_url,
@@ -1587,6 +1667,26 @@ fn prompt_new_password() -> Result<Zeroizing<String>, String> {
         return Err("Vault passwords do not match".into());
     }
     Ok(password)
+}
+
+fn unlock_neuron_account(path: &Path) -> Result<NeuronAccount, String> {
+    let password = Zeroizing::new(
+        rpassword::prompt_password("Vault password: ")
+            .map_err(|error| format!("Could not read vault password: {error}"))?,
+    );
+    unlock_neuron_secret(path, &password)?.account()
+}
+
+fn unlock_neuron_secret(path: &Path, password: &str) -> Result<NeuronSecret, String> {
+    match unlock(path, password) {
+        Ok(phrase) => Ok(NeuronSecret::Mnemonic(phrase)),
+        Err(VaultError::InvalidFormat) => {
+            let master =
+                unlock_neuron_master_key(path, password).map_err(|error| error.to_string())?;
+            Ok(NeuronSecret::Master(master))
+        }
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 fn parse_post_quantum_secret(text: &str) -> Result<Zeroizing<[u8; 64]>, String> {

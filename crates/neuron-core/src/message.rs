@@ -46,11 +46,33 @@ pub fn sign_neuron_message(
     address: &str,
     text: &str,
 ) -> Result<String, MessageError> {
+    let key = crate::signing::derive_key(phrase, branch, index)?;
+    sign_with_key(key, network, address, text)
+}
+
+/// Sign the same Neuron format using an imported master extended key.
+pub fn sign_neuron_message_from_master(
+    master: &[u8; 64],
+    branch: Branch,
+    index: u32,
+    network: NetworkType,
+    address: &str,
+    text: &str,
+) -> Result<String, MessageError> {
+    let key = crate::signing::derive_key_from_master(master, branch, index)?;
+    sign_with_key(key, network, address, text)
+}
+
+fn sign_with_key(
+    key: secp256k1::SecretKey,
+    network: NetworkType,
+    address: &str,
+    text: &str,
+) -> Result<String, MessageError> {
     let target = parse_standard_address(address)?;
     if target.network() != network {
         return Err(MessageError::InvalidAddress);
     }
-    let key = crate::signing::derive_key(phrase, branch, index)?;
     let secp = Secp256k1::new();
     let public = secp256k1::PublicKey::from_secret_key(&secp, &key);
     let derived = Address::new(network, AddressPayload::from_pubkey(&public), true);
@@ -158,6 +180,20 @@ mod tests {
         )
         .unwrap();
         assert_eq!(signature.len(), 132);
+        let master: [u8; 64] = hex::decode("1837c1be8e2995ec11cda2b066151be2cfb48adf9e47b151d46adab3a21cdf677923408dadd3c7b56eed15567707ae5e5dca089de972e07f3b860450e2a3b70e")
+            .unwrap().try_into().unwrap();
+        assert_eq!(
+            signature,
+            sign_neuron_message_from_master(
+                &master,
+                Branch::Receiving,
+                0,
+                NetworkType::Mainnet,
+                ADDRESS,
+                "hello"
+            )
+            .unwrap()
+        );
         // Produced independently by @ckb-lumos/lumos 0.23.0 from the
         // public BIP-39 fixture phrase and Neuron's message hash routine.
         assert_eq!(
