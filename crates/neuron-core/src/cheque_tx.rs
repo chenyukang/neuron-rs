@@ -49,8 +49,8 @@ pub enum ChequeClaimError {
     InvalidSettings,
     #[error("No matching live Cheque cell exists for this sender and recipient")]
     NoCheque,
-    #[error("The recipient needs an existing standard cell of this sUDT type before claiming")]
-    NoReceiverTokenCell,
+    #[error("The matching ACP token cell is malformed")]
+    MalformedAcpTokenCell,
     #[error("The pinned Cheque dep group is unavailable")]
     ChequeDeployment,
     #[error("The selected Cheque or recipient token cell changed during planning")]
@@ -306,8 +306,32 @@ pub fn prepare_basic_sudt_cheque_claim(
         .cells
         .into_iter()
         .find(|cell| cell.type_script.as_ref() == Some(&json_type) && cell.data_bytes == 16)
-        .map(|cell| OutPoint::from(cell.out_point))
-        .ok_or(ChequeClaimError::NoReceiverTokenCell)?;
+        .map(|cell| OutPoint::from(cell.out_point));
+    let acp_address = if receiver_point.is_none() {
+        Some(
+            crate::acp_address_for_standard(request.receiver)
+                .map_err(|_| ChequeClaimError::InvalidParticipants)?,
+        )
+    } else {
+        None
+    };
+    let acp_point = if let Some(acp_address) = &acp_address {
+        let acp_inventory = source.address_inventory(acp_address, request.max_cells)?;
+        let match_cell = acp_inventory
+            .cells
+            .into_iter()
+            .find(|cell| cell.type_script.as_ref() == Some(&json_type));
+        match match_cell {
+            Some(cell) if cell.data_bytes == 16 => Some(OutPoint::from(cell.out_point)),
+            Some(_) => return Err(ChequeClaimError::MalformedAcpTokenCell),
+            None => None,
+        }
+    } else {
+        None
+    };
+    let acp_lock = acp_address.as_ref().map(|acp_address| {
+        Script::from(&Address::from_str(acp_address).expect("derived ACP address is valid"))
+    });
     let tx_deps = DefaultTransactionDependencyProvider::new(request.node_url, 10);
     let cheque_cell = tx_deps
         .get_cell(&cheque_point)
@@ -315,23 +339,46 @@ pub fn prepare_basic_sudt_cheque_claim(
     let cheque_data = tx_deps
         .get_cell_data(&cheque_point)
         .map_err(|_| ChequeClaimError::StaleCell)?;
-    let receiver_cell = tx_deps
-        .get_cell(&receiver_point)
-        .map_err(|_| ChequeClaimError::StaleCell)?;
-    let receiver_data = tx_deps
-        .get_cell_data(&receiver_point)
-        .map_err(|_| ChequeClaimError::StaleCell)?;
+    let recipient_point = receiver_point.as_ref().or(acp_point.as_ref());
+    let (recipient_output, receiver_amount) = if let Some(point) = recipient_point {
+        let cell = tx_deps
+            .get_cell(point)
+            .map_err(|_| ChequeClaimError::StaleCell)?;
+        let data = tx_deps
+            .get_cell_data(point)
+            .map_err(|_| ChequeClaimError::StaleCell)?;
+        let expected_lock = if receiver_point.is_some() {
+            &receiver_lock
+        } else {
+            acp_lock.as_ref().expect("ACP lock exists with ACP input")
+        };
+        if cell.lock() != *expected_lock
+            || cell.type_().to_opt() != Some(type_script.clone())
+            || data.len() != 16
+        {
+            return Err(ChequeClaimError::StaleCell);
+        }
+        (
+            cell,
+            u128::from_le_bytes(data.as_ref().try_into().expect("16 bytes")),
+        )
+    } else {
+        let cell = CellOutput::new_builder()
+            .lock(acp_lock.expect("ACP lock exists without standard token cell"))
+            .type_(Some(type_script.clone()).pack())
+            .build();
+        let occupied = cell
+            .occupied_capacity(ckb_types::core::Capacity::bytes(16).expect("fixed data length"))
+            .map_err(|_| ChequeClaimError::Overflow)?;
+        (cell.as_builder().capacity(occupied).build(), 0)
+    };
     if cheque_cell.lock() != cheque_lock
         || cheque_cell.type_().to_opt() != Some(type_script.clone())
         || cheque_data.len() != 16
-        || receiver_cell.lock() != receiver_lock
-        || receiver_cell.type_().to_opt() != Some(type_script.clone())
-        || receiver_data.len() != 16
     {
         return Err(ChequeClaimError::StaleCell);
     }
     let cheque_amount = u128::from_le_bytes(cheque_data.as_ref().try_into().expect("16 bytes"));
-    let receiver_amount = u128::from_le_bytes(receiver_data.as_ref().try_into().expect("16 bytes"));
     let new_amount = cheque_amount
         .checked_add(receiver_amount)
         .ok_or(ChequeClaimError::Overflow)?;
@@ -347,17 +394,26 @@ pub fn prepare_basic_sudt_cheque_claim(
     let receiver_dep = deps
         .resolve(&receiver_lock)
         .ok_or(ChequeClaimError::ChequeDeployment)?;
+    let acp_dep = if acp_point.is_some() {
+        let dep = crate::acp_tx::acp_dep(request.network)
+            .map_err(|_| ChequeClaimError::ChequeDeployment)?;
+        if node.get_live_cell(dep.out_point().into(), false)?.status != "live" {
+            return Err(ChequeClaimError::ChequeDeployment);
+        }
+        Some(dep)
+    } else {
+        None
+    };
     let data = Bytes::from(new_amount.to_le_bytes().to_vec());
     let placeholder = WitnessArgs::new_builder()
         .lock(Some(Bytes::from(vec![0u8; 65])).pack())
         .build();
-    let base = TransactionBuilder::default()
+    let mut base = TransactionBuilder::default()
         .cell_dep(cheque_dep.clone())
         .cell_dep(sudt_dep.clone())
         .cell_dep(receiver_dep.clone())
         .input(CellInput::new(cheque_point.clone(), 0))
-        .input(CellInput::new(receiver_point.clone(), 0))
-        .output(receiver_cell.clone())
+        .output(recipient_output.clone())
         .output_data(data.pack())
         .output(
             CellOutput::new_builder()
@@ -366,9 +422,20 @@ pub fn prepare_basic_sudt_cheque_claim(
                 .build(),
         )
         .output_data(Bytes::new().pack())
-        .witness(Bytes::new().pack())
-        .witness(placeholder.as_bytes().pack())
-        .build();
+        .witness(Bytes::new().pack());
+    if let Some(dep) = &acp_dep {
+        base = base.cell_dep(dep.clone());
+    }
+    if let Some(point) = recipient_point {
+        base = base
+            .input(CellInput::new(point.clone(), 0))
+            .witness(if receiver_point.is_some() {
+                placeholder.as_bytes().pack()
+            } else {
+                Bytes::new().pack()
+            });
+    }
+    let base = base.build();
     let mut collector = DefaultCellCollector::new_with_timeout(
         request.node_url,
         std::time::Duration::from_secs(15),
@@ -384,12 +451,13 @@ pub fn prepare_basic_sudt_cheque_claim(
     let inputs = tx.inputs().into_iter().collect::<Vec<_>>();
     let outputs = tx.outputs().into_iter().collect::<Vec<_>>();
     let output_data = tx.outputs_data().into_iter().collect::<Vec<_>>();
-    if inputs.len() < 2
+    let fee_payer_start = if recipient_point.is_some() { 2 } else { 1 };
+    if inputs.len() <= fee_payer_start
         || outputs.len() < 2
         || outputs.len() > 3
         || inputs[0].previous_output() != cheque_point
-        || inputs[1].previous_output() != receiver_point
-        || outputs[0] != receiver_cell
+        || recipient_point.is_some_and(|point| inputs[1].previous_output() != *point)
+        || outputs[0] != recipient_output
         || output_data[0].raw_data() != data
         || outputs[1].lock() != sender_lock
         || outputs[1].type_().to_opt().is_some()
@@ -398,6 +466,9 @@ pub fn prepare_basic_sudt_cheque_claim(
         || !tx.cell_deps().into_iter().any(|dep| dep == cheque_dep)
         || !tx.cell_deps().into_iter().any(|dep| dep == sudt_dep)
         || !tx.cell_deps().into_iter().any(|dep| dep == receiver_dep)
+        || acp_dep
+            .as_ref()
+            .is_some_and(|expected| !tx.cell_deps().into_iter().any(|dep| dep == *expected))
     {
         return Err(ChequeClaimError::UnexpectedTransaction);
     }
@@ -410,7 +481,9 @@ pub fn prepare_basic_sudt_cheque_claim(
         let cell = tx_deps
             .get_cell(&input.previous_output())
             .map_err(|_| ChequeClaimError::StaleCell)?;
-        if index >= 2 && (cell.lock() != receiver_lock || cell.type_().to_opt().is_some()) {
+        if index >= fee_payer_start
+            && (cell.lock() != receiver_lock || cell.type_().to_opt().is_some())
+        {
             return Err(ChequeClaimError::UnexpectedTransaction);
         }
         input_capacity = input_capacity

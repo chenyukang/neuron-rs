@@ -64,6 +64,38 @@ Cheque capacity to the sender. At indexer tip 23,329,313, the Cheque lock
 again held no live cells and the recipient held one 1,002-unit sUDT cell.
 Mature sender withdrawal is still untested.
 
+To test a claim without a preexisting token cell, receiving index 4 was
+funded with 200 CKB in transaction
+`0x827bb5b1f987b9a33ef14f1640fb39857da2f5be32eb4b149f25586c02e8f0e0`
+(block 23,329,366, 516-shannon fee). A three-unit Cheque then committed as
+`0x4ca29e7eeb078e4e2933ff156578a4f85359fdadb4b2df8545506823e3d28230`
+in block 23,329,395 with a 936-shannon fee. The first claim plan refused
+because funding a new ACP token cell from one 200 CKB input would leave a
+plain change cell below its minimum capacity. A second 100 CKB funding
+transaction
+`0x9329067fbce2682d7e014721380524c91c2985fbe5f6424f2056f9d8cd9f35fe`
+committed in block 23,329,422 (464-shannon fee). The resulting claim passed
+live script validation at 1,890,393 cycles and transaction
+`0x3f1aebf98cc298644e44fef0628797158539fb6dd93fe23479f496953bfddc31`
+committed in block 23,329,462. It paid an 852-shannon fee, returned the
+three-unit Cheque's 165 CKB capacity to the sender, and created one three-unit
+sUDT cell at the recipient's ACP lock. At indexer tip 23,329,464, that ACP
+lock held exactly one three-unit sUDT cell and the Cheque lock was empty.
+
+A later two-unit Cheque issue
+`0x00b6a3ebffadbea4aa702b4c2a1a52ebcd585e7f55065434b3a0be1c92ee7af2`
+committed in block 23,330,022. The node connection failed after submission,
+so the CLI initially reported an uncertain result; a subsequent canonical
+status query confirmed the transaction committed. The recipient claim
+consumed that Cheque and the existing three-unit ACP cell, recreated the ACP
+cell with five units at its original capacity, and returned the Cheque's
+165 CKB to the sender. The signed transaction passed node validation at
+1,962,946 cycles and paid an 889-shannon fee. Transaction
+`0x616c94821214f9f491f1092a3348883571ca2abf5b4a54f8979e0e1e9b87dced`
+committed in block 23,330,170. At indexer tips 23,330,173–23,330,174,
+the Cheque lock had no live cells and the recipient ACP lock held exactly one
+five-unit sUDT cell.
+
 | Step | Transaction hash | Block | Observed result |
 | --- | --- | ---: | --- |
 | Faucet funding | `0xfda9b52fc70b44b7bcc1e8dd1ccb4ff75e2e1cd561a47004e65d6cf6ff85ffc5` | 23317600 | Address 0 held 10,000 CKB |
