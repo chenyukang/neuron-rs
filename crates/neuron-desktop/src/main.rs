@@ -13,8 +13,9 @@ use neuron_core::{
     AddressBalance, AddressHistory, AddressInventory, Branch, DaoPhase, DaoPositions,
     DiscoveryOptions, DiscoveryReport, FeeQuote, IndexerAddressSource, OfflinePlainReview,
     OfflinePlainTransferPackage, OfflinePostQuantumPackage, OfflinePostQuantumReview,
-    OfflineSignedPlainTransfer, RecoveryRequirement, TransactionStatusSource, fee_quote,
-    merge_account_dao, merge_account_history, merge_account_inventories, transaction_status,
+    OfflineSignedPlainTransfer, RecoveryRequirement, TransactionStatusSource,
+    acp_address_for_standard, fee_quote, merge_account_dao, merge_account_history,
+    merge_account_inventories, transaction_status,
 };
 use neuron_journal::{CellProtection, Journal, JournalRecord, ProtectedCell};
 use zeroize::Zeroizing;
@@ -63,6 +64,7 @@ fn watch_address(descriptor: &AccountDescriptor) -> Result<String, String> {
 enum ReadMode {
     Balance,
     Assets,
+    Acp,
     History,
     Dao,
 }
@@ -70,6 +72,7 @@ enum ReadMode {
 enum ReadResult {
     Balance(AddressBalance),
     Assets(AddressInventory, Vec<ProtectedCell>),
+    Acp(String, AddressInventory),
     History(AddressHistory),
     Dao(DaoPositions),
 }
@@ -136,6 +139,7 @@ struct AppView {
     status: String,
     balance: Option<AddressBalance>,
     assets: Option<AddressInventory>,
+    acp_assets: Option<(String, AddressInventory)>,
     protected_cells: Vec<ProtectedCell>,
     cell_note: Entity<InputState>,
     cell_busy: bool,
@@ -1323,6 +1327,7 @@ impl AppView {
         self.submitted_hash = None;
         self.balance = None;
         self.assets = None;
+        self.acp_assets = None;
         self.protected_cells.clear();
         self.selected_cells.clear();
         self.account_inventory = None;
@@ -1732,6 +1737,7 @@ impl AppView {
         self.status = match mode {
             ReadMode::Balance => "Checking balance...",
             ReadMode::Assets => "Checking assets and live cells...",
+            ReadMode::Acp => "Checking the owner's Anyone-Can-Pay cells...",
             ReadMode::History => "Checking committed history...",
             ReadMode::Dao => "Checking DAO positions...",
         }
@@ -1757,6 +1763,14 @@ impl AppView {
                     let protected = CellProtection::open_local()?.list(network_name)?;
                     Ok(ReadResult::Assets(inventory, protected))
                 }
+                ReadMode::Acp => {
+                    let acp_address =
+                        acp_address_for_standard(&address).map_err(|error| error.to_string())?;
+                    let inventory = source
+                        .address_inventory(&acp_address, 100)
+                        .map_err(|error| error.to_string())?;
+                    Ok(ReadResult::Acp(acp_address, inventory))
+                }
                 ReadMode::History => source
                     .address_history(&address, 10)
                     .map(ReadResult::History)
@@ -1780,6 +1794,7 @@ impl AppView {
                     view.status = "Inputs changed. Run a new check.".into();
                     view.balance = None;
                     view.assets = None;
+                    view.acp_assets = None;
                     view.protected_cells.clear();
                     view.selected_cells.clear();
                     view.history = None;
@@ -1799,6 +1814,11 @@ impl AppView {
                         view.protected_cells = protected;
                         view.status =
                             "Assets and cells loaded from one checked indexer tip.".into();
+                    }
+                    Ok(ReadResult::Acp(address, assets)) => {
+                        view.acp_assets = Some((address, assets));
+                        view.status =
+                            "Anyone-Can-Pay cells loaded from one checked indexer tip.".into();
                     }
                     Ok(ReadResult::History(history)) => {
                         view.history = Some(history);
@@ -2286,6 +2306,30 @@ impl Render for AppView {
                 "Asset indexer block: {}",
                 assets.balance.indexer_tip
             ));
+        }
+        if let Some((address, assets)) = &self.acp_assets {
+            lines.push(format!(
+                "Anyone-Can-Pay address: {address} · {} shannons in {} cells (indexer block {})",
+                assets.balance.total_shannons,
+                assets.balance.live_cells,
+                assets.balance.indexer_tip
+            ));
+            for token in &assets.tokens {
+                lines.push(format!(
+                    "ACP {:?}: {} units in {} cells · type args {:?}",
+                    token.kind, token.amount, token.live_cells, token.type_script.args
+                ));
+            }
+            for cell in &assets.cells {
+                lines.push(format!(
+                    "ACP {:?}: {} shannons · {:#x}:{} · token units {}",
+                    cell.category,
+                    cell.capacity_shannons,
+                    cell.out_point.tx_hash,
+                    cell.out_point.index.value(),
+                    cell.token_amount.as_deref().unwrap_or("—")
+                ));
+            }
         }
         if let Some(assets) = &self.account_inventory {
             lines.push(format!(
@@ -2849,6 +2893,11 @@ impl Render for AppView {
                     .label("Check assets and cells")
                     .on_click(cx.listener(|view, _, _, cx| view.check(ReadMode::Assets, cx))),
             )
+            .child(
+                Button::new("check-acp")
+                    .label("Check Anyone-Can-Pay cells")
+                    .on_click(cx.listener(|view, _, _, cx| view.check(ReadMode::Acp, cx))),
+            )
             .child(Label::new("Cell note for local protection (first saved address only)"))
             .child(Input::new(&self.cell_note).id("cell-note"))
             .child(Label::new(format!("Selected plain cells for next plan: {} (none means automatic selection)", self.selected_cells.len())))
@@ -3058,6 +3107,7 @@ fn main() {
                                 view.request_id = view.request_id.wrapping_add(1);
                                 view.balance = None;
                                 view.assets = None;
+                                view.acp_assets = None;
                                 view.protected_cells.clear();
                                 view.selected_cells.clear();
                                 view.account_inventory = None;
@@ -3083,6 +3133,7 @@ fn main() {
                                     view.request_id = view.request_id.wrapping_add(1);
                                     view.balance = None;
                                     view.assets = None;
+                                    view.acp_assets = None;
                                     view.protected_cells.clear();
                                     view.selected_cells.clear();
                                     view.history = None;
@@ -3155,6 +3206,7 @@ fn main() {
                         status,
                         balance: None,
                         assets: None,
+                        acp_assets: None,
                         protected_cells: Vec::new(),
                         cell_note,
                         cell_busy: false,
