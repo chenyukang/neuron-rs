@@ -34,6 +34,11 @@ cargo run -p neuron-cli -- wallet receive /path/to/new-wallet.json --network tes
 cargo run -p neuron-cli -- wallet message-sign /path/to/new-wallet.json --network testnet --message-file /path/to/message.txt
 cargo run -p neuron-cli -- message-verify --address ckt1... --signature 0x... --message-file /path/to/message.txt
 cargo run -p neuron-cli -- transaction-status --node-url http://127.0.0.1:8114 --network testnet --tx-hash 0x...
+cargo run -p neuron-cli -- offline-plan /path/to/public-account.json /path/to/unsigned-package.json --node-url http://127.0.0.1:8114 --receiver ckt1... --amount-shannons 10000000000
+cargo run -p neuron-cli -- offline-inspect /path/to/unsigned-package.json
+cargo run -p neuron-cli -- offline-sign /path/to/new-wallet.json /path/to/unsigned-package.json /path/to/signed-package.json
+cargo run -p neuron-cli -- offline-inspect /path/to/signed-package.json --signed
+cargo run -p neuron-cli -- offline-submit /path/to/signed-package.json --node-url http://127.0.0.1:8114
 cargo run -p neuron-cli -- wallet balance /path/to/new-wallet.json --node-url https://testnet.ckb.dev --network testnet
 cargo run -p neuron-cli -- wallet plan /path/to/new-wallet.json --node-url http://127.0.0.1:8114 --network testnet --receiver ckt1... --amount-shannons 10000000000
 cargo run -p neuron-cli -- wallet plan /path/to/new-wallet.json --node-url http://127.0.0.1:8114 --network testnet --receiver ckt1... --all
@@ -78,6 +83,8 @@ All wallet commands and `discover` are unreviewed development previews. **Use on
 `descriptor-history` lists committed transactions matching one exact lock address, newest first, with the input and output indexes involving that lock. With `--details`, it resolves up to 100 transactions and reports each lock's nominal CKB input, output, and signed net capacity delta. These are capacity movements, not token amounts or DAO compensation. It does not include mempool transactions. The result reports whether the configured entry cap truncated the history. The query is bounded to the indexer's starting block height and checks that block's hash after scanning; normal new blocks can arrive without invalidating the result.
 
 `transaction-status` checks one hash on a synced full node and reports pending, proposed, committed, rejected, or unknown. It preserves the node's rejection reason and checks the canonical block hash for a committed result. Unknown only means the selected node cannot currently find the transaction; it is not proof that a submission never reached the network.
+
+`offline-plan` creates a versioned, testnet-only plain-CKB package from a public Neuron descriptor. It includes the full parent transactions for its inputs. `offline-inspect` recomputes their hashes, checks the sender lock, outputs, standard witness placeholder, exact genesis dependency, and fee without node access. `offline-sign` repeats those checks before using a password-unlocked mnemonic or imported master key; it has no RPC argument. `offline-submit` checks the signed package again, requires `SEND`, validates it with the connected testnet node, and broadcasts. A funded transfer completed this flow. Parent hashes authenticate cell contents but cannot prove offline that the inputs are still live or canonical. The package format is new and does not claim compatibility with Neuron's offline-sign JSON.
 
 `descriptor-dao` lists live DAO deposit cells and phase-one withdrawal cells at one address. It reads phase-one cells' original deposit block number from the 8-byte cell data. Reported capacity is nominal cell capacity; `wallet dao-claim-plan` calculates compensation and unlock epoch for a selected position.
 

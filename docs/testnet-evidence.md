@@ -14,6 +14,7 @@ wallet's node-status query, which rechecks the canonical block reference.
 | Post-quantum spend | `0x4f28d64f1ffc624ac8c23fd50c11e2c86f4750d02d84af13aa522ebfbe0cb488` | 23317864 | Post-quantum address sent 500 CKB to address 2; fee 8,304 shannons; live script check 12,485,789 cycles |
 | DAO deposit | `0x934d6a201f6c9409169153fa12ba72b6d2c792175cc93dc31854bf952eb78aef` | 23317944 | Address 0 deposited 500 CKB; fee 562 shannons; live script check 1,631,766 cycles |
 | DAO withdrawal preparation | `0x40aa86e049e1c5217770727e8e652b99d603f849a27643a372cdfd227f930803` | 23317957 | Deposit output 0 entered phase one without reducing its 500 CKB nominal capacity; fee 646 shannons came from another plain cell; live script check 1,642,947 cycles |
+| Offline-signed plain transfer | `0xa7b666723c579d4b1c8e6ec4adffa64b1eea9badaff27c961c33fbb66e70cef2` | 23325342 | A versioned package with two full parent transactions was signed with no node URL, then separately validated and submitted; address 3 received 100 CKB; fee 516 shannons; live script check 1,658,192 cycles |
 
 After the last transaction, the full-node indexer reported 49,999,991,696
 shannons in the post-quantum change cell and 59,999,999,645 shannons across
@@ -30,6 +31,12 @@ prevents a live claim test from completing on the same day.
 The detailed history query reconciled address 1's 100 CKB inflow and outflow,
 the post-quantum address's 1,000 CKB inflow and 50,000,008,304 shannon
 outflow, and the DAO preparation's 646 shannon net capacity decrease.
+
+Offline package inspection rejected changes to the reviewed amount, a parent
+output's capacity, the unsigned output, the dependency set, and the signed
+output. These checks detect changes to the package; they do not prove that
+parent transactions are canonical or that inputs remain live. The online
+submit stage validates the signed transaction against the connected node.
 
 This proves one funded testnet path for each submitted operation. It does not
 cover a mature DAO claim, mainnet signing, recovery from an independent

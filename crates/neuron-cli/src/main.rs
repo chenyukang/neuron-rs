@@ -9,7 +9,8 @@ use neuron_core::{
     AccountDescriptor, AddressActivitySource, AddressInventory, Branch, DaoClaimRequest,
     DaoDepositRequest, DaoPrepareRequest, DescriptorError, DescriptorNetwork, DiscoveryOptions,
     DiscoveryReport, IndexerAddressSource, LightClientAddressSource, MessageSignatureFormat,
-    NeuronAccount, PostQuantumKey, SendAllRequest, TokenBalance, TransferRequest, discover_account,
+    NeuronAccount, OfflinePlainTransferPackage, OfflineSignedPlainTransfer, PostQuantumKey,
+    SendAllRequest, TokenBalance, TransferRequest, create_offline_plain_package, discover_account,
     prepare_dao_claim, prepare_dao_deposit, prepare_dao_withdrawal, prepare_post_quantum_transfer,
     prepare_send_all, prepare_transfer, sign_neuron_message, sign_neuron_message_from_master,
     sign_prepared_dao_claim, sign_prepared_dao_claim_from_master, sign_prepared_dao_deposit,
@@ -22,6 +23,7 @@ use neuron_vault::{
     VaultError, create, create_neuron_master_key, create_post_quantum_key, generate_phrase,
     read_legacy_master_key, unlock, unlock_neuron_master_key, unlock_post_quantum_key,
 };
+use std::fs::OpenOptions;
 use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -61,6 +63,26 @@ enum Command {
         network: Network,
         #[arg(long)]
         tx_hash: String,
+    },
+    /// Build a portable unsigned plain-CKB package using a public descriptor.
+    OfflinePlan(OfflinePlanArgs),
+    /// Validate and summarize a portable unsigned or signed package offline.
+    OfflineInspect {
+        path: PathBuf,
+        #[arg(long)]
+        signed: bool,
+    },
+    /// Verify and sign a portable package without network access.
+    OfflineSign {
+        vault: PathBuf,
+        package: PathBuf,
+        output: PathBuf,
+    },
+    /// Validate and submit an offline-signed package on testnet.
+    OfflineSubmit {
+        signed: PathBuf,
+        #[arg(long)]
+        node_url: String,
     },
     /// Manage an encrypted recovery phrase vault.
     Wallet {
@@ -335,6 +357,26 @@ struct TransferArgs {
 }
 
 #[derive(Args)]
+struct OfflinePlanArgs {
+    descriptor: PathBuf,
+    output: PathBuf,
+    #[arg(long)]
+    node_url: String,
+    #[arg(long)]
+    receiver: String,
+    #[arg(long)]
+    amount_shannons: u64,
+    #[arg(long, default_value_t = 1_000)]
+    fee_rate: u64,
+    #[arg(long, default_value_t = 100_000_000)]
+    max_fee_shannons: u64,
+    #[arg(long, default_value_t = 0)]
+    sender_index: u32,
+    #[arg(long, value_enum, default_value_t = BranchArg::Receiving)]
+    sender_branch: BranchArg,
+}
+
+#[derive(Args)]
 struct PqTransferArgs {
     path: PathBuf,
     #[arg(long)]
@@ -523,6 +565,30 @@ fn run() -> Result<(), String> {
                 serde_json::to_string_pretty(&report).map_err(|error| error.to_string())?
             );
         }
+        Command::OfflinePlan(args) => run_offline_plan(args)?,
+        Command::OfflineInspect { path, signed } => {
+            if signed {
+                let package: OfflineSignedPlainTransfer = read_bounded_json(&path)?;
+                let review = package.review().map_err(|error| error.to_string())?;
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&review).map_err(|error| error.to_string())?
+                );
+            } else {
+                let package: OfflinePlainTransferPackage = read_bounded_json(&path)?;
+                let review = package.review().map_err(|error| error.to_string())?;
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&review).map_err(|error| error.to_string())?
+                );
+            }
+        }
+        Command::OfflineSign {
+            vault,
+            package,
+            output,
+        } => run_offline_sign(&vault, &package, &output)?,
+        Command::OfflineSubmit { signed, node_url } => run_offline_submit(&signed, &node_url)?,
         Command::Wallet { command } => run_wallet(command)?,
         Command::DescriptorAddress {
             path,
@@ -1131,6 +1197,164 @@ fn run_wallet(command: WalletCommand) -> Result<(), String> {
         WalletCommand::DaoClaimSign(args) => run_dao_claim(args, TransferAction::Sign)?,
         WalletCommand::DaoClaimSend(args) => run_dao_claim(args, TransferAction::Send)?,
     }
+    Ok(())
+}
+
+fn run_offline_plan(args: OfflinePlanArgs) -> Result<(), String> {
+    let descriptor = load_descriptor(&args.descriptor)?;
+    if descriptor.network() != DescriptorNetwork::Testnet {
+        return Err("Offline plain signing is limited to testnet".into());
+    }
+    let sender = descriptor_address(&descriptor, args.sender_branch, args.sender_index)?;
+    let prepared = prepare_transfer(&TransferRequest {
+        node_url: &args.node_url,
+        network: NetworkType::Testnet,
+        sender: &sender,
+        receiver: &args.receiver,
+        amount_shannons: args.amount_shannons,
+        fee_rate: args.fee_rate,
+        max_fee_shannons: args.max_fee_shannons,
+    })
+    .map_err(|error| error.to_string())?;
+    let package = create_offline_plain_package(
+        &prepared,
+        descriptor.network(),
+        &sender,
+        &args.receiver,
+        args.sender_branch.into(),
+        args.sender_index,
+        args.amount_shannons,
+        &args.node_url,
+    )
+    .map_err(|error| error.to_string())?;
+    let review = package.review().map_err(|error| error.to_string())?;
+    write_json_exclusive(&args.output, &package)?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "output": args.output,
+            "review": review,
+            "signed": false,
+            "broadcast": false,
+        }))
+        .map_err(|error| error.to_string())?
+    );
+    Ok(())
+}
+
+fn run_offline_sign(vault: &Path, package_path: &Path, output: &Path) -> Result<(), String> {
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        return Err("An interactive terminal is required to review an offline signature".into());
+    }
+    let package: OfflinePlainTransferPackage = read_bounded_json(package_path)?;
+    let review = package.review().map_err(|error| error.to_string())?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "review": review,
+            "unsigned_transaction": package.transaction,
+            "node_access": false,
+        }))
+        .map_err(|error| error.to_string())?
+    );
+    print!("Type SIGN after reviewing the full offline transaction above: ");
+    std::io::stdout()
+        .flush()
+        .map_err(|error| error.to_string())?;
+    let mut confirmation = String::new();
+    std::io::stdin()
+        .read_line(&mut confirmation)
+        .map_err(|error| format!("Could not read signing confirmation: {error}"))?;
+    if confirmation.trim_end() != "SIGN" {
+        return Err("Offline signing cancelled".into());
+    }
+    let password = Zeroizing::new(
+        rpassword::prompt_password("Vault password: ")
+            .map_err(|error| format!("Could not read vault password: {error}"))?,
+    );
+    let secret = unlock_neuron_secret(vault, &password)?;
+    drop(password);
+    let signed = match secret {
+        NeuronSecret::Mnemonic(phrase) => package.sign_with_mnemonic(&phrase),
+        NeuronSecret::Master(master) => package.sign_with_master(&master),
+    }
+    .map_err(|error| error.to_string())?;
+    signed.review().map_err(|error| error.to_string())?;
+    write_json_exclusive(output, &signed)?;
+    println!("Signed package created: {}", output.display());
+    println!("Transaction hash: {:#x}", signed.signed_transaction.hash);
+    Ok(())
+}
+
+fn run_offline_submit(signed_path: &Path, node_url: &str) -> Result<(), String> {
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        return Err("An interactive terminal is required to submit an offline signature".into());
+    }
+    let signed: OfflineSignedPlainTransfer = read_bounded_json(signed_path)?;
+    let review = signed.review().map_err(|error| error.to_string())?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "review": review,
+            "signed_transaction": signed.signed_transaction,
+            "submit_after_confirmation": true,
+        }))
+        .map_err(|error| error.to_string())?
+    );
+    print!("Type SEND after reviewing the full signed transaction above: ");
+    std::io::stdout()
+        .flush()
+        .map_err(|error| error.to_string())?;
+    let mut confirmation = String::new();
+    std::io::stdin()
+        .read_line(&mut confirmation)
+        .map_err(|error| format!("Could not read submission confirmation: {error}"))?;
+    if confirmation.trim_end() != "SEND" {
+        return Err("Offline submission cancelled".into());
+    }
+    IndexerAddressSource::connect(node_url, NetworkType::Testnet, 10)
+        .map_err(|error| error.to_string())?;
+    let node =
+        ckb_sdk::rpc::CkbRpcClient::new_with_timeout(node_url, std::time::Duration::from_secs(30))
+            .map_err(|error| error.to_string())?;
+    let cycles = node
+        .estimate_cycles(signed.signed_transaction.inner.clone())
+        .map_err(|error| format!("Offline-signed transaction failed script validation: {error}"))?;
+    submit_validated_transaction(&node, signed.signed_transaction, cycles.cycles.value())
+}
+
+fn read_bounded_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
+    const LIMIT: u64 = 4 * 1024 * 1024;
+    let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
+    let metadata = file.metadata().map_err(|error| error.to_string())?;
+    if !metadata.is_file() || metadata.len() > LIMIT {
+        return Err("Package must be a regular JSON file of at most 4 MiB".into());
+    }
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    if bytes.len() as u64 > LIMIT {
+        return Err("Package exceeds the 4 MiB limit".into());
+    }
+    serde_json::from_slice(&bytes).map_err(|error| format!("Invalid package JSON: {error}"))
+}
+
+fn write_json_exclusive<T: serde::Serialize>(path: &Path, value: &T) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(value).map_err(|error| error.to_string())?;
+    if bytes.len() > 4 * 1024 * 1024 {
+        return Err("Package exceeds the 4 MiB limit".into());
+    }
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path).map_err(|error| error.to_string())?;
+    file.write_all(&bytes).map_err(|error| error.to_string())?;
+    file.sync_all().map_err(|error| error.to_string())?;
     Ok(())
 }
 

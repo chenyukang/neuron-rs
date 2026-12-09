@@ -20,7 +20,7 @@ gate passes. Offline CLI fixtures are marked as partial.
 | Pending, failed, and amended transactions | `services/tx/failed-transaction.ts`, `services/amend-transaction.ts` | Single-hash node status lookup; no local tracking | Mempool, replacement, and restart fixtures |
 | DAO deposit, prepare, claim | `components/NervosDAO`, `services/transaction-sender.ts` | Funded testnet deposit and phase-one withdrawal committed; phase-two plan and maturity guard verified | Mature claim after 180 epochs, desktop flow, security review |
 | Multisig configuration and spending | `services/multisig.ts`, `components/MultisigAddressCreateDialog` | Absent | Legacy config import and multi-party signing fixture |
-| Offline transaction signing | `services/offline-sign.ts`, `components/OfflineSign` | Plans and signatures are printed as JSON | Portable unsigned package and offline signer fixture |
+| Offline transaction signing | `services/offline-sign.ts`, `components/OfflineSign` | Versioned plain-CKB package with authenticated parent transactions; offline sign and separate testnet submit committed | DAO, token, multisig, post-quantum packages and desktop flow |
 | Personal message signing | `services/sign-message.ts`, `components/SignAndVerify` | CLI sign and old/new verify; Lumos signature vector | Desktop flow and Neuron UI comparison |
 | sUDT and xUDT | `services/asset-account-service.ts`, `components/SUDTAccountPile` | Read-only exact-type balances | Token issue, receive, send, and capacity fixtures |
 | Anyone Can Pay and Cheque | `services/anyone-can-pay.ts`, `services/asset-account-service.ts` | Absent | Script-specific live transaction fixtures |

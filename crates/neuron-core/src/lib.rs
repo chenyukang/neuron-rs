@@ -18,6 +18,7 @@ mod discovery;
 mod indexer;
 mod light;
 mod message;
+mod offline;
 mod post_quantum;
 mod post_quantum_tx;
 mod signing;
@@ -47,6 +48,10 @@ pub use message::{
     MessageError, MessageSignatureFormat, sign_neuron_message, sign_neuron_message_from_master,
     verify_neuron_message,
 };
+pub use offline::{
+    OfflineError, OfflinePlainReview, OfflinePlainTransferPackage, OfflineSignedPlainTransfer,
+    create_offline_plain_package,
+};
 pub use post_quantum::{
     PARAMETER_ID as PQ_PARAMETER_ID, PUBLIC_KEY_BYTES as PQ_PUBLIC_KEY_BYTES, PostQuantumError,
     PostQuantumKey, SECRET_KEY_BYTES as PQ_SECRET_KEY_BYTES, SIGNATURE_BYTES as PQ_SIGNATURE_BYTES,
@@ -66,7 +71,8 @@ pub use transfer::{
 
 pub const NEURON_ACCOUNT_PATH: &str = "m/44'/309'/0'";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Branch {
     Receiving,
     Change,
