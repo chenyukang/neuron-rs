@@ -4,6 +4,9 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+mod cell_protection;
+pub use cell_protection::{CellProtection, ProtectedCell};
+
 const VERSION: u8 = 1;
 const MAX_RECORDS: usize = 1_000;
 

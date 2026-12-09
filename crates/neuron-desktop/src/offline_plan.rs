@@ -1,7 +1,9 @@
 use neuron_core::{
     AccountDescriptor, Branch, DescriptorNetwork, OfflinePlainReview, SendAllRequest,
-    TransferRequest, create_offline_plain_package, prepare_send_all, prepare_transfer,
+    TransferRequest, create_offline_plain_package, prepare_send_all_excluding,
+    prepare_transfer_excluding,
 };
+use neuron_journal::CellProtection;
 use std::io::Write;
 use std::path::Path;
 
@@ -36,25 +38,32 @@ pub fn create_plain_plan(request: PlainPlanRequest<'_>) -> Result<OfflinePlainRe
     let sender = descriptor
         .address(branch, index)
         .map_err(|error| error.to_string())?;
+    let excluded = CellProtection::open_local()?.excluded_outpoints("testnet")?;
     let prepared = match amount_shannons {
-        Some(amount_shannons) => prepare_transfer(&TransferRequest {
-            node_url,
-            network: ckb_sdk::types::NetworkType::Testnet,
-            sender: &sender,
-            receiver,
-            amount_shannons,
-            fee_rate,
-            max_fee_shannons: 100_000_000,
-        }),
-        None => prepare_send_all(&SendAllRequest {
-            node_url,
-            network: ckb_sdk::types::NetworkType::Testnet,
-            sender: &sender,
-            receiver,
-            fee_rate,
-            max_fee_shannons: 100_000_000,
-            max_cells: 100,
-        }),
+        Some(amount_shannons) => prepare_transfer_excluding(
+            &TransferRequest {
+                node_url,
+                network: ckb_sdk::types::NetworkType::Testnet,
+                sender: &sender,
+                receiver,
+                amount_shannons,
+                fee_rate,
+                max_fee_shannons: 100_000_000,
+            },
+            &excluded,
+        ),
+        None => prepare_send_all_excluding(
+            &SendAllRequest {
+                node_url,
+                network: ckb_sdk::types::NetworkType::Testnet,
+                sender: &sender,
+                receiver,
+                fee_rate,
+                max_fee_shannons: 100_000_000,
+                max_cells: 100,
+            },
+            &excluded,
+        ),
     }
     .map_err(|error| error.to_string())?;
     let amount_shannons = prepared

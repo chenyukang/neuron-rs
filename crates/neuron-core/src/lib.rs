@@ -96,7 +96,8 @@ pub use status::{
 };
 pub use transfer::{
     PreparedTransfer, SendAllRequest, TransferError, TransferRequest, prepare_multisig_funding,
-    prepare_post_quantum_transfer, prepare_send_all, prepare_transfer,
+    prepare_post_quantum_transfer, prepare_post_quantum_transfer_excluding, prepare_send_all,
+    prepare_send_all_excluding, prepare_transfer, prepare_transfer_excluding,
 };
 pub use xudt::{
     XudtError, XudtIssueRequest, XudtTransferRequest, basic_sudt_type, basic_sudt_type_from_args,
