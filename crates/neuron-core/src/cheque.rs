@@ -6,9 +6,9 @@ use ckb_types::prelude::*;
 use std::str::FromStr;
 use thiserror::Error;
 
-const MAINNET_CHEQUE_CODE_HASH: &str =
+pub(crate) const MAINNET_CHEQUE_CODE_HASH: &str =
     "e4d4ecc6e5f9a059bf2f7a82cca292083aebc0c421566a52484fe2ec51a9fb0c";
-const TESTNET_CHEQUE_CODE_HASH: &str =
+pub(crate) const TESTNET_CHEQUE_CODE_HASH: &str =
     "60d5f39efce409c587cb9ea359cefdead650ca128f0bd9cb3855348f98c70d5b";
 
 #[derive(Debug, Error)]

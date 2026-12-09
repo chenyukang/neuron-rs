@@ -10,7 +10,9 @@ use ckb_sdk::traits::{
 };
 use ckb_sdk::tx_builder::unlock_tx;
 use ckb_sdk::types::{Address, AddressPayload, NetworkType, ScriptId};
-use ckb_sdk::unlock::{AcpUnlocker, ScriptUnlocker, SecpSighashUnlocker};
+use ckb_sdk::unlock::{
+    AcpUnlocker, ChequeAction, ChequeUnlocker, ScriptUnlocker, SecpSighashUnlocker,
+};
 use ckb_types::core::TransactionView;
 use std::collections::HashMap;
 use std::str::FromStr;
@@ -83,6 +85,54 @@ pub fn sign_prepared_transfer_from_master(
     })
 }
 
+pub fn sign_prepared_cheque_claim(
+    prepared: PreparedTransfer,
+    phrase: &str,
+    branch: Branch,
+    index: u32,
+    network: NetworkType,
+    receiver: &str,
+    node_url: &str,
+) -> Result<SignedTransfer, SignError> {
+    let key = derive_key(phrase, branch, index)?;
+    sign_cheque_claim_with_key(prepared, key, network, receiver, node_url)
+}
+
+pub fn sign_prepared_cheque_claim_from_master(
+    prepared: PreparedTransfer,
+    master: &[u8; 64],
+    branch: Branch,
+    index: u32,
+    network: NetworkType,
+    receiver: &str,
+    node_url: &str,
+) -> Result<SignedTransfer, SignError> {
+    let key = derive_key_from_master(master, branch, index)?;
+    sign_cheque_claim_with_key(prepared, key, network, receiver, node_url)
+}
+
+fn sign_cheque_claim_with_key(
+    prepared: PreparedTransfer,
+    key: secp256k1::SecretKey,
+    network: NetworkType,
+    receiver: &str,
+    node_url: &str,
+) -> Result<SignedTransfer, SignError> {
+    let tx_deps = DefaultTransactionDependencyProvider::new(node_url, 10);
+    let signed = sign_view_with_key_mode(
+        prepared.unsigned,
+        &tx_deps,
+        key,
+        network,
+        receiver,
+        AcpSigning::ChequeClaim,
+    )?;
+    Ok(SignedTransfer {
+        transaction: JsonTransactionView::from(signed),
+        fee_shannons: prepared.fee_shannons,
+    })
+}
+
 pub(crate) fn sign_view(
     unsigned: TransactionView,
     tx_deps: &dyn TransactionDependencyProvider,
@@ -131,6 +181,7 @@ enum AcpSigning {
     None,
     Deposit,
     Owner,
+    ChequeClaim,
 }
 
 pub(crate) fn sign_acp_view(
@@ -235,7 +286,7 @@ fn sign_view_with_key_mode(
     let unlocker = SecpSighashUnlocker::from(Box::new(signer) as Box<_>);
     let mut unlockers: HashMap<ScriptId, Box<dyn ScriptUnlocker>> = HashMap::new();
     unlockers.insert(ScriptId::new_type(SIGHASH_TYPE_HASH), Box::new(unlocker));
-    if !matches!(acp_signing, AcpSigning::None) {
+    if matches!(acp_signing, AcpSigning::Deposit | AcpSigning::Owner) {
         let acp_hash = match network {
             NetworkType::Mainnet => ACP_TYPE_HASH_LINA,
             NetworkType::Testnet => ACP_TYPE_HASH_AGGRON,
@@ -247,6 +298,21 @@ fn sign_view_with_key_mode(
         unlockers.insert(
             ScriptId::new_type(acp_hash),
             Box::new(AcpUnlocker::from(Box::new(acp_signer) as Box<_>)),
+        );
+    }
+    if matches!(acp_signing, AcpSigning::ChequeClaim) {
+        let code_hash = match network {
+            NetworkType::Mainnet => crate::cheque::MAINNET_CHEQUE_CODE_HASH,
+            NetworkType::Testnet => crate::cheque::TESTNET_CHEQUE_CODE_HASH,
+            _ => return Err(SignError::WrongSender),
+        };
+        let code_hash = ckb_types::H256::from_str(code_hash).expect("fixed cheque hash");
+        unlockers.insert(
+            ScriptId::new_type(code_hash),
+            Box::new(ChequeUnlocker::from((
+                Box::new(SecpCkbRawKeySigner::new_with_secret_keys(vec![key])) as Box<_>,
+                ChequeAction::Claim,
+            ))),
         );
     }
     let expected_hash = unsigned.hash();

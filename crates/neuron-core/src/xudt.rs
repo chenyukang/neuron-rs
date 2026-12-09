@@ -52,8 +52,10 @@ pub struct XudtIssueRequest<'a> {
 
 #[derive(Debug, Error)]
 pub enum XudtError {
-    #[error("Sender and receiver must be standard CKB addresses on the selected network")]
+    #[error("Sender or receiver address is invalid or unsupported on the selected network")]
     InvalidAddress,
+    #[error("Cheque lock does not match the supplied standard sender and recipient")]
+    ChequeReceiverMismatch,
     #[error("Token amount and fee settings must be greater than zero")]
     InvalidAmount,
     #[error("Token type args are invalid for the selected standard")]
@@ -110,20 +112,37 @@ pub fn prepare_basic_xudt_transfer(
     request: &XudtTransferRequest<'_>,
 ) -> Result<PreparedTransfer, XudtError> {
     let type_script = basic_xudt_type_from_args(request.type_args)?;
-    prepare_token_transfer(request, type_script, verify_deployment)
+    prepare_token_transfer(request, type_script, verify_deployment, false)
 }
 
 pub fn prepare_basic_sudt_transfer(
     request: &XudtTransferRequest<'_>,
 ) -> Result<PreparedTransfer, XudtError> {
     let type_script = basic_sudt_type_from_args(request.type_args, request.network)?;
-    prepare_token_transfer(request, type_script, verify_sudt_deployment)
+    prepare_token_transfer(request, type_script, verify_sudt_deployment, false)
+}
+
+/// Create a new sUDT Cheque cell for a standard recipient. The Cheque lock is
+/// derived from the complete sender and recipient lock scripts, then matched
+/// against the request's receiver before any network access.
+pub fn prepare_basic_sudt_cheque_issue(
+    request: &XudtTransferRequest<'_>,
+    recipient: &str,
+) -> Result<PreparedTransfer, XudtError> {
+    let expected = crate::cheque_address(request.sender, recipient)
+        .map_err(|_| XudtError::ChequeReceiverMismatch)?;
+    if request.receiver != expected {
+        return Err(XudtError::ChequeReceiverMismatch);
+    }
+    let type_script = basic_sudt_type_from_args(request.type_args, request.network)?;
+    prepare_token_transfer(request, type_script, verify_sudt_deployment, true)
 }
 
 fn prepare_token_transfer(
     request: &XudtTransferRequest<'_>,
     type_script: Script,
     verify: fn(&CkbRpcClient, NetworkType) -> Result<CellDep, XudtError>,
+    cheque_receiver: bool,
 ) -> Result<PreparedTransfer, XudtError> {
     if request.amount == 0 || request.fee_rate == 0 || request.max_fee_shannons == 0 {
         return Err(XudtError::InvalidAmount);
@@ -138,7 +157,7 @@ fn prepare_token_transfer(
     }
     let sender_lock = Script::from(&sender);
     let receiver_lock = Script::from(&receiver);
-    if !is_standard(&sender_lock) || !is_standard(&receiver_lock) {
+    if !is_standard(&sender_lock) || (!cheque_receiver && !is_standard(&receiver_lock)) {
         return Err(XudtError::InvalidAddress);
     }
     let source = IndexerAddressSource::connect(request.node_url, request.network, 10)?;
@@ -590,7 +609,10 @@ fn verify_deployment(node: &CkbRpcClient, network: NetworkType) -> Result<CellDe
         .build())
 }
 
-fn verify_sudt_deployment(node: &CkbRpcClient, network: NetworkType) -> Result<CellDep, XudtError> {
+pub(crate) fn verify_sudt_deployment(
+    node: &CkbRpcClient,
+    network: NetworkType,
+) -> Result<CellDep, XudtError> {
     let tx_hash = match network {
         NetworkType::Mainnet => SUDT_MAINNET_DEP,
         NetworkType::Testnet => SUDT_TESTNET_DEP,
@@ -739,6 +761,27 @@ mod tests {
     use super::*;
     use ckb_sdk::test_util::{Context, random_out_point};
     use ckb_sdk::types::ScriptId;
+
+    #[test]
+    fn cheque_issuance_requires_the_exact_ordered_participants() {
+        let sender = "ckt1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqguq99mtzgjgklp53mq9alxrf0wcx6202ggvt55c";
+        let recipient = "ckt1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqdm58z2npe0zwumtm94k3kphvmkklf942sgvf6ry";
+        let request = XudtTransferRequest {
+            node_url: "http://127.0.0.1:1",
+            network: NetworkType::Testnet,
+            sender,
+            receiver: recipient,
+            type_args: "0000000000000000000000000000000000000000000000000000000000000000",
+            amount: 1,
+            fee_rate: 1_000,
+            max_fee_shannons: 100_000_000,
+            max_cells: 100,
+        };
+        assert!(matches!(
+            prepare_basic_sudt_cheque_issue(&request, recipient),
+            Err(XudtError::ChequeReceiverMismatch)
+        ));
+    }
 
     #[test]
     fn basic_issuance_balances_capacity_and_preserves_token_amount() {
