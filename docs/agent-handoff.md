@@ -1,0 +1,90 @@
+# Neuron Rust rewrite handoff — 2026-12-09
+
+This is a point-in-time development handoff, not a release-readiness claim.
+The original Neuron reference is `nervosnetwork/neuron` at
+`f246c39daef8da80363b479d13d34b42a364c225`. Read
+[the implementation plan](plan.md), [feature matrix](feature-matrix.md),
+and [testnet evidence](testnet-evidence.md) for the full scope and results.
+
+## Product decisions
+
+- Keep wallet, chain, signing, storage, and GPUI presentation separate.
+- Recover ordinary accounts from Neuron-compatible mnemonic paths. Import
+  supported keystores and public multisig configurations where a mnemonic is
+  insufficient. Legacy profile/cache format compatibility is optional; do
+  not make it a prerequisite for recovery.
+- Keep the post-quantum key separate from the mnemonic and provide an
+  explicit migration and backup path.
+- Use English for project-facing copy, documentation, and progress updates.
+- Development signing and submission are testnet-only. Treat this wallet as
+  unreviewed and use disposable funds.
+
+## Completed and verified in this work sequence
+
+- Added exact ACP public derivation and inventory, plain ACP creation,
+  deposit, and owner withdrawal, plus a read-only ACP desktop view.
+- Added Cheque derivation and inventory, sUDT issue, recipient claim to a
+  standard cell, first ACP cell, and existing ACP cell, plus a guarded
+  six-epoch sender withdrawal planner. A live immature Cheque was rejected;
+  mature sender withdrawal has not been accepted on-chain.
+- Added direct basic sUDT and xUDT ACP deposit and owner withdrawal, and
+  first typed ACP cell creation for both standards. Both standards completed
+  live partial owner withdrawals with an ACP remainder. xUDT also completed
+  a full create/deposit/withdraw round trip; sUDT direct deposit and full
+  withdrawal completed earlier.
+- On public testnet, a duplicate first xUDT ACP cell creation plan and a
+  withdrawal larger than the ACP token balance failed before signing.
+- Latest observed indexer tip `23,330,854`: receiving index 4's ACP lock held
+  60 sUDT and 60 xUDT units in separate cells. Its standard lock held 55 sUDT
+  and 150 xUDT units. The exact transaction hashes, blocks, fees, and node
+  script cycles are recorded in [testnet evidence](testnet-evidence.md).
+- The latest local focused checks passed: `cargo test -p neuron-core
+  -p neuron-cli --locked` (89 core and 7 CLI tests, one deliberately ignored
+  live RPC probe), `cargo clippy -p neuron-core -p neuron-cli --all-targets
+  --locked -- -D warnings`, `cargo fmt --all`, and `git diff --check`.
+
+The code for partial token withdrawal is in
+`crates/neuron-core/src/acp_token_tx.rs` and its CLI `--amount` option is in
+`crates/neuron-cli/src/main.rs`. Omitting `--amount` withdraws the full typed
+cell; a smaller positive amount preserves the ACP cell and creates a new
+standard typed cell. The owner needs plain CKB for the new cell and a valid
+change output. The node validated both sUDT and xUDT partial spends live.
+
+## Current local development setup
+
+- Repository: `/Users/yukang/code/neuron-rs`, branch `main`.
+- Toolchain: Rust 1.100.0. If Cargo selects a different toolchain, use
+  `RUSTUP_TOOLCHAIN=1.100.0` and
+  `CARGO=/Users/yukang/.rustup/toolchains/1.100.0-aarch64-apple-darwin/bin/cargo`.
+- Disposable testnet fixtures are under
+  `/tmp/neuron-testnet-20261208-MpafbF`. `wallet.json` is the vault and
+  `descriptor.json` is public. The password and phrase are in a separate
+  local secret file: never print, copy into the repo, or include them in
+  tool output. The local `cheque-safe-run.py` helper reads the password,
+  redacts it, verifies selected review fields, and confirms interactive
+  testnet commands. Review a fresh plan and check `transaction-status`
+  before retrying any uncertain submission.
+- Public testnet RPC used for the evidence: `https://testnet.ckb.dev`.
+  It has occasionally failed transiently. A failed request before review
+  is safe to retry; an uncertain send must be checked by hash first.
+
+## Next work, ordered by product value
+
+1. Continue feature parity from the matrix: desktop token and ACP/Cheque
+   transaction flows, NFT/Spore inventory and transfer, node and light-client
+   lifecycle, pending/replacement behavior, and recovery/export gaps.
+2. Add the missing live mature Cheque sender withdrawal acceptance after a
+   Cheque reaches six complete epochs. Check the chain maturity rule and
+   status by hash; do not report this as accepted before it commits.
+3. Expand desktop acceptance across supported platforms, recovery drills,
+   packaging, accessibility/localization, and independent security review.
+   The CI matrix exists but has no remote result because this repository
+   has no configured Git remote.
+4. Keep the feature matrix and evidence honest. CLI tests and signed
+   testnet transactions do not establish desktop or mainnet readiness.
+
+No physical Ledger device is available. Hardware acceptance therefore
+needs a device later. Do not drive the user's UI for verification; build and
+install code, then let the user inspect it. Do not publish GitHub issue or
+pull-request comments or reviews without the exact `gh-comment` token in
+the user's message requesting that operation.
