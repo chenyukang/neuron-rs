@@ -15,12 +15,14 @@ use neuron_core::{
     XudtTransferRequest, acp_address_for_standard, create_offline_multisig_package,
     create_offline_plain_package, create_offline_post_quantum_package, discover_account, fee_quote,
     merge_account_dao, merge_account_history, merge_account_inventories,
-    prepare_acp_creation_selected, prepare_acp_deposit, prepare_basic_sudt_issue,
-    prepare_basic_sudt_transfer, prepare_basic_xudt_issue, prepare_basic_xudt_transfer,
-    prepare_dao_claim, prepare_dao_deposit, prepare_dao_withdrawal, prepare_multisig_funding,
-    prepare_multisig_transfer, prepare_post_quantum_transfer_excluding, prepare_send_all_selected,
-    prepare_transfer_selected, sign_neuron_message, sign_neuron_message_from_master,
-    sign_prepared_acp_deposit, sign_prepared_acp_deposit_from_master, sign_prepared_dao_claim,
+    prepare_acp_creation_selected, prepare_acp_deposit, prepare_acp_withdrawal,
+    prepare_basic_sudt_issue, prepare_basic_sudt_transfer, prepare_basic_xudt_issue,
+    prepare_basic_xudt_transfer, prepare_dao_claim, prepare_dao_deposit, prepare_dao_withdrawal,
+    prepare_multisig_funding, prepare_multisig_transfer, prepare_post_quantum_transfer_excluding,
+    prepare_send_all_selected, prepare_transfer_selected, sign_neuron_message,
+    sign_neuron_message_from_master, sign_prepared_acp_deposit,
+    sign_prepared_acp_deposit_from_master, sign_prepared_acp_withdrawal,
+    sign_prepared_acp_withdrawal_from_master, sign_prepared_dao_claim,
     sign_prepared_dao_claim_from_master, sign_prepared_dao_deposit,
     sign_prepared_dao_deposit_from_master, sign_prepared_dao_withdrawal,
     sign_prepared_dao_withdrawal_from_master, sign_prepared_multisig_transfer,
@@ -543,6 +545,12 @@ enum WalletCommand {
     AcpDepositSign(TransferArgs),
     /// Deposit plain CKB into an existing Anyone-Can-Pay cell on testnet.
     AcpDepositSend(TransferArgs),
+    /// Prepare closing the owner's one plain Anyone-Can-Pay cell.
+    AcpWithdrawPlan(TransferArgs),
+    /// Review and sign closing the owner's plain Anyone-Can-Pay cell.
+    AcpWithdrawSign(TransferArgs),
+    /// Close the owner's plain Anyone-Can-Pay cell on testnet.
+    AcpWithdrawSend(TransferArgs),
     /// Prepare an unsigned post-quantum CKB transfer; never broadcasts.
     PqPlan(PqTransferArgs),
     /// Review and sign a post-quantum transfer on testnet; never broadcasts.
@@ -605,6 +613,7 @@ enum PlainTransferKind {
     Ordinary,
     AcpCreation,
     AcpDeposit,
+    AcpWithdrawal,
 }
 
 #[derive(Clone, Copy)]
@@ -2253,6 +2262,15 @@ fn run_wallet(command: WalletCommand) -> Result<(), String> {
         WalletCommand::AcpDepositSend(args) => {
             run_transfer(args, TransferAction::Send, PlainTransferKind::AcpDeposit)?
         }
+        WalletCommand::AcpWithdrawPlan(args) => {
+            run_transfer(args, TransferAction::Plan, PlainTransferKind::AcpWithdrawal)?
+        }
+        WalletCommand::AcpWithdrawSign(args) => {
+            run_transfer(args, TransferAction::Sign, PlainTransferKind::AcpWithdrawal)?
+        }
+        WalletCommand::AcpWithdrawSend(args) => {
+            run_transfer(args, TransferAction::Send, PlainTransferKind::AcpWithdrawal)?
+        }
         WalletCommand::PqPlan(args) => run_post_quantum_transfer(args, TransferAction::Plan)?,
         WalletCommand::PqSign(args) => run_post_quantum_transfer(args, TransferAction::Sign)?,
         WalletCommand::PqSend(args) => run_post_quantum_transfer(args, TransferAction::Send)?,
@@ -3656,8 +3674,22 @@ fn run_transfer(
         return Err("An interactive terminal is required to review and sign a transfer".into());
     }
     let network = args.network.into();
-    if kind != PlainTransferKind::Ordinary && (args.all || args.multisig_descriptor.is_some()) {
-        return Err("ACP transactions require an exact amount and no multisig policy".into());
+    if matches!(
+        kind,
+        PlainTransferKind::AcpCreation | PlainTransferKind::AcpDeposit
+    ) && (args.all || args.multisig_descriptor.is_some())
+    {
+        return Err(
+            "ACP creation and deposits require an exact amount and no multisig policy".into(),
+        );
+    }
+    if kind == PlainTransferKind::AcpWithdrawal
+        && (!args.all || args.multisig_descriptor.is_some() || !args.selected_cells.is_empty())
+    {
+        return Err(
+            "ACP withdrawal requires --all, a standard receiver, and no manual cell selection"
+                .into(),
+        );
     }
     if kind == PlainTransferKind::AcpDeposit && !args.selected_cells.is_empty() {
         return Err("Manual plain cell selection is not yet available for ACP deposits".into());
@@ -3699,19 +3731,20 @@ fn run_transfer(
     let excluded = CellProtection::open_local()?.excluded_outpoints(network_name(args.network))?;
     let selected = parse_selected_cells(&args.selected_cells)?;
     let prepared = if args.all {
-        prepare_send_all_selected(
-            &SendAllRequest {
-                node_url: &args.node_url,
-                network,
-                sender: &sender,
-                receiver: &args.receiver,
-                fee_rate: args.fee_rate,
-                max_fee_shannons: args.max_fee_shannons,
-                max_cells: args.max_cells,
-            },
-            &excluded,
-            &selected,
-        )
+        let request = SendAllRequest {
+            node_url: &args.node_url,
+            network,
+            sender: &sender,
+            receiver: &args.receiver,
+            fee_rate: args.fee_rate,
+            max_fee_shannons: args.max_fee_shannons,
+            max_cells: args.max_cells,
+        };
+        if kind == PlainTransferKind::AcpWithdrawal {
+            prepare_acp_withdrawal(&request, &excluded)
+        } else {
+            prepare_send_all_selected(&request, &excluded, &selected)
+        }
     } else {
         let request = TransferRequest {
             node_url: &args.node_url,
@@ -3757,6 +3790,8 @@ fn run_transfer(
         "multisig_policy_supplied": multisig_policy.is_some(),
         "acp_creation": kind == PlainTransferKind::AcpCreation,
         "acp_deposit": kind == PlainTransferKind::AcpDeposit,
+        "acp_withdrawal": kind == PlainTransferKind::AcpWithdrawal,
+        "acp_source_address": if kind == PlainTransferKind::AcpWithdrawal { Some(acp_address_for_standard(&sender).map_err(|error| error.to_string())?) } else { None },
         "amount_shannons": amount_shannons,
         "send_all": args.all,
         "fee_shannons": prepared.fee_shannons,
@@ -3803,6 +3838,28 @@ fn run_transfer(
         }
         (NeuronSecret::Master(master), PlainTransferKind::AcpDeposit) => {
             sign_prepared_acp_deposit_from_master(
+                prepared,
+                &master,
+                args.sender_branch.into(),
+                args.sender_index,
+                network,
+                &sender,
+                &args.node_url,
+            )
+        }
+        (NeuronSecret::Mnemonic(phrase), PlainTransferKind::AcpWithdrawal) => {
+            sign_prepared_acp_withdrawal(
+                prepared,
+                &phrase,
+                args.sender_branch.into(),
+                args.sender_index,
+                network,
+                &sender,
+                &args.node_url,
+            )
+        }
+        (NeuronSecret::Master(master), PlainTransferKind::AcpWithdrawal) => {
+            sign_prepared_acp_withdrawal_from_master(
                 prepared,
                 &master,
                 args.sender_branch.into(),

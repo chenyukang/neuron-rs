@@ -630,7 +630,7 @@ fn plain_mature_cell_query(sender_lock: Script) -> CellQueryOptions {
     query
 }
 
-fn build_send_all_transaction(
+pub(crate) fn build_send_all_transaction(
     mut cells: Vec<LiveCell>,
     sender_lock: Script,
     receiver_lock: Script,

@@ -1,10 +1,12 @@
-//! Plain CKB payments into one existing Anyone-Can-Pay cell.
+//! Plain CKB deposits and owner withdrawal for Anyone-Can-Pay cells.
 
-use crate::signing::{sign_acp_view, sign_acp_view_from_master};
-use crate::transfer::is_standard_sighash_lock;
+use crate::signing::{
+    sign_acp_owner_view, sign_acp_owner_view_from_master, sign_acp_view, sign_acp_view_from_master,
+};
+use crate::transfer::{build_send_all_transaction, is_standard_sighash_lock};
 use crate::{
-    Branch, CellKind, IndexerAddressSource, PreparedTransfer, SignError, TransferError,
-    TransferRequest,
+    Branch, CellKind, IndexerAddressSource, PreparedTransfer, SendAllRequest, SignError,
+    TransferError, TransferRequest,
 };
 use ckb_jsonrpc_types::TransactionView as JsonTransactionView;
 use ckb_sdk::constants::{ACP_TYPE_HASH_AGGRON, ACP_TYPE_HASH_LINA, SIGHASH_TYPE_HASH};
@@ -12,7 +14,7 @@ use ckb_sdk::rpc::CkbRpcClient;
 use ckb_sdk::traits::{
     CellCollector, CellDepResolver, DefaultCellCollector, DefaultCellDepResolver,
     DefaultHeaderDepResolver, DefaultTransactionDependencyProvider, SecpCkbRawKeySigner,
-    TransactionDependencyProvider,
+    TransactionDependencyProvider, ValueRangeOption,
 };
 use ckb_sdk::tx_builder::acp::{AcpTransferBuilder, AcpTransferReceiver};
 use ckb_sdk::tx_builder::{CapacityBalancer, TxBuilder};
@@ -271,6 +273,102 @@ fn validate_acp_deposit(
         .ok_or(TransferError::CapacityOverflow)
 }
 
+/// Close exactly one plain ACP cell controlled by the sender's key. The
+/// standard output holds the cell's capacity less the network fee.
+pub fn prepare_acp_withdrawal(
+    request: &SendAllRequest<'_>,
+    excluded: &[OutPoint],
+) -> Result<PreparedTransfer, TransferError> {
+    if request.fee_rate == 0 || request.max_fee_shannons == 0 || request.max_cells == 0 {
+        return Err(TransferError::InvalidAmountOrFee);
+    }
+    let sender = Address::from_str(request.sender).map_err(|_| TransferError::InvalidAddress)?;
+    let receiver =
+        Address::from_str(request.receiver).map_err(|_| TransferError::InvalidAddress)?;
+    if sender.network() != request.network || receiver.network() != request.network {
+        return Err(TransferError::InvalidAddress);
+    }
+    let sender_lock = Script::from(&sender);
+    let receiver_lock = Script::from(&receiver);
+    if !is_standard_sighash_lock(&sender_lock) || !is_standard_sighash_lock(&receiver_lock) {
+        return Err(TransferError::UnsupportedLock);
+    }
+    let acp_address = crate::acp_address_for_standard(request.sender)
+        .map_err(|_| TransferError::AcpReceiverMismatch)?;
+    let acp_lock = Script::from(
+        &Address::from_str(&acp_address).map_err(|_| TransferError::AcpReceiverMismatch)?,
+    );
+    let source = IndexerAddressSource::connect(request.node_url, request.network, 10)?;
+    let inventory = source.address_inventory(&acp_address, request.max_cells)?;
+    let plain: Vec<_> = inventory
+        .cells
+        .iter()
+        .filter(|cell| cell.category == CellKind::Plain)
+        .collect();
+    if plain.len() != 1 {
+        return Err(TransferError::AcpPlainCellCount);
+    }
+    let point = OutPoint::from(plain[0].out_point.clone());
+    if excluded.contains(&point) {
+        return Err(TransferError::SelectedCellUnavailable);
+    }
+    let node = CkbRpcClient::new_with_timeout(request.node_url, Duration::from_secs(15))
+        .map_err(|_| TransferError::ClientConfiguration)?;
+    let dependency = acp_dep(request.network)?;
+    let deployment = node.get_live_cell(dependency.out_point().into(), false)?;
+    if deployment.status != "live" {
+        return Err(TransferError::AcpDeployment);
+    }
+    let genesis = node
+        .get_block_by_number(0u64.into())?
+        .ok_or(TransferError::MissingGenesis)?;
+    let mut cell_deps = DefaultCellDepResolver::from_genesis(&BlockView::from(genesis))
+        .map_err(|error| TransferError::CellDeps(error.to_string()))?;
+    cell_deps.insert(
+        ScriptId::from(&acp_lock),
+        dependency,
+        "Anyone-Can-Pay lock".into(),
+    );
+    let tx_deps = DefaultTransactionDependencyProvider::new(request.node_url, 10);
+    let mut collector =
+        DefaultCellCollector::new_with_timeout(request.node_url, Duration::from_secs(15))
+            .map_err(|_| TransferError::CollectorConfiguration)?;
+    collector.set_acceptable_indexer_leftbehind(10);
+    let mut query = ckb_sdk::traits::CellQueryOptions::new_lock(acp_lock.clone());
+    query.script_search_mode = Some(ckb_sdk::rpc::ckb_indexer::SearchMode::Exact);
+    query.secondary_script_len_range = Some(ValueRangeOption::new_exact(0));
+    query.data_len_range = Some(ValueRangeOption::new_exact(0));
+    query.with_data = Some(true);
+    query.min_total_capacity = u64::MAX;
+    let (cells, _) = collector.collect_live_cells(&query, false)?;
+    let cells: Vec<_> = cells
+        .into_iter()
+        .filter(|cell| cell.out_point == point)
+        .collect();
+    if cells.len() != 1 {
+        return Err(TransferError::SelectedCellUnavailable);
+    }
+    let (tx, fee_shannons) = build_send_all_transaction(
+        cells,
+        acp_lock,
+        receiver_lock,
+        request.fee_rate,
+        &cell_deps,
+        &tx_deps,
+    )?;
+    if fee_shannons > request.max_fee_shannons {
+        return Err(TransferError::FeeTooHigh {
+            actual: fee_shannons,
+            limit: request.max_fee_shannons,
+        });
+    }
+    Ok(PreparedTransfer {
+        fee_shannons,
+        indexer_tip_before_build: source.initial_indexer_tip(),
+        unsigned: tx,
+    })
+}
+
 pub fn sign_prepared_acp_deposit(
     prepared: PreparedTransfer,
     phrase: &str,
@@ -307,6 +405,56 @@ pub fn sign_prepared_acp_deposit_from_master(
 ) -> Result<crate::signing::SignedTransfer, SignError> {
     let tx_deps = DefaultTransactionDependencyProvider::new(node_url, 10);
     let signed = sign_acp_view_from_master(
+        prepared.unsigned,
+        &tx_deps,
+        master,
+        branch,
+        index,
+        network,
+        expected_sender,
+    )?;
+    Ok(crate::signing::SignedTransfer {
+        transaction: JsonTransactionView::from(signed),
+        fee_shannons: prepared.fee_shannons,
+    })
+}
+
+pub fn sign_prepared_acp_withdrawal(
+    prepared: PreparedTransfer,
+    phrase: &str,
+    branch: Branch,
+    index: u32,
+    network: NetworkType,
+    expected_sender: &str,
+    node_url: &str,
+) -> Result<crate::signing::SignedTransfer, SignError> {
+    let tx_deps = DefaultTransactionDependencyProvider::new(node_url, 10);
+    let signed = sign_acp_owner_view(
+        prepared.unsigned,
+        &tx_deps,
+        phrase,
+        branch,
+        index,
+        network,
+        expected_sender,
+    )?;
+    Ok(crate::signing::SignedTransfer {
+        transaction: JsonTransactionView::from(signed),
+        fee_shannons: prepared.fee_shannons,
+    })
+}
+
+pub fn sign_prepared_acp_withdrawal_from_master(
+    prepared: PreparedTransfer,
+    master: &[u8; 64],
+    branch: Branch,
+    index: u32,
+    network: NetworkType,
+    expected_sender: &str,
+    node_url: &str,
+) -> Result<crate::signing::SignedTransfer, SignError> {
+    let tx_deps = DefaultTransactionDependencyProvider::new(node_url, 10);
+    let signed = sign_acp_owner_view_from_master(
         prepared.unsigned,
         &tx_deps,
         master,
