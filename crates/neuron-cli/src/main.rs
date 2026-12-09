@@ -14,12 +14,14 @@ use neuron_core::{
     PostQuantumKey, RecoveryRequirement, SendAllRequest, TransferRequest, XudtIssueRequest,
     XudtTransferRequest, acp_address_for_standard, create_offline_multisig_package,
     create_offline_plain_package, create_offline_post_quantum_package, discover_account, fee_quote,
-    merge_account_dao, merge_account_history, merge_account_inventories, prepare_basic_sudt_issue,
+    merge_account_dao, merge_account_history, merge_account_inventories,
+    prepare_acp_creation_selected, prepare_acp_deposit, prepare_basic_sudt_issue,
     prepare_basic_sudt_transfer, prepare_basic_xudt_issue, prepare_basic_xudt_transfer,
     prepare_dao_claim, prepare_dao_deposit, prepare_dao_withdrawal, prepare_multisig_funding,
     prepare_multisig_transfer, prepare_post_quantum_transfer_excluding, prepare_send_all_selected,
     prepare_transfer_selected, sign_neuron_message, sign_neuron_message_from_master,
-    sign_prepared_dao_claim, sign_prepared_dao_claim_from_master, sign_prepared_dao_deposit,
+    sign_prepared_acp_deposit, sign_prepared_acp_deposit_from_master, sign_prepared_dao_claim,
+    sign_prepared_dao_claim_from_master, sign_prepared_dao_deposit,
     sign_prepared_dao_deposit_from_master, sign_prepared_dao_withdrawal,
     sign_prepared_dao_withdrawal_from_master, sign_prepared_multisig_transfer,
     sign_prepared_post_quantum_transfer, sign_prepared_transfer,
@@ -529,6 +531,18 @@ enum WalletCommand {
     Sign(TransferArgs),
     /// Review, sign, and submit a plain CKB transfer on testnet only.
     Send(TransferArgs),
+    /// Prepare the owner's first plain Anyone-Can-Pay cell.
+    AcpCreatePlan(TransferArgs),
+    /// Review and sign the owner's first plain Anyone-Can-Pay cell.
+    AcpCreateSign(TransferArgs),
+    /// Create the owner's first plain Anyone-Can-Pay cell on testnet.
+    AcpCreateSend(TransferArgs),
+    /// Prepare a plain CKB payment into an existing Anyone-Can-Pay cell.
+    AcpDepositPlan(TransferArgs),
+    /// Review and sign an Anyone-Can-Pay deposit without broadcasting.
+    AcpDepositSign(TransferArgs),
+    /// Deposit plain CKB into an existing Anyone-Can-Pay cell on testnet.
+    AcpDepositSend(TransferArgs),
     /// Prepare an unsigned post-quantum CKB transfer; never broadcasts.
     PqPlan(PqTransferArgs),
     /// Review and sign a post-quantum transfer on testnet; never broadcasts.
@@ -584,6 +598,13 @@ enum TransferAction {
     Plan,
     Sign,
     Send,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PlainTransferKind {
+    Ordinary,
+    AcpCreation,
+    AcpDeposit,
 }
 
 #[derive(Clone, Copy)]
@@ -2205,9 +2226,33 @@ fn run_wallet(command: WalletCommand) -> Result<(), String> {
                 .map_err(|error| error.to_string())?
             );
         }
-        WalletCommand::Plan(args) => run_transfer(args, TransferAction::Plan)?,
-        WalletCommand::Sign(args) => run_transfer(args, TransferAction::Sign)?,
-        WalletCommand::Send(args) => run_transfer(args, TransferAction::Send)?,
+        WalletCommand::Plan(args) => {
+            run_transfer(args, TransferAction::Plan, PlainTransferKind::Ordinary)?
+        }
+        WalletCommand::Sign(args) => {
+            run_transfer(args, TransferAction::Sign, PlainTransferKind::Ordinary)?
+        }
+        WalletCommand::Send(args) => {
+            run_transfer(args, TransferAction::Send, PlainTransferKind::Ordinary)?
+        }
+        WalletCommand::AcpCreatePlan(args) => {
+            run_transfer(args, TransferAction::Plan, PlainTransferKind::AcpCreation)?
+        }
+        WalletCommand::AcpCreateSign(args) => {
+            run_transfer(args, TransferAction::Sign, PlainTransferKind::AcpCreation)?
+        }
+        WalletCommand::AcpCreateSend(args) => {
+            run_transfer(args, TransferAction::Send, PlainTransferKind::AcpCreation)?
+        }
+        WalletCommand::AcpDepositPlan(args) => {
+            run_transfer(args, TransferAction::Plan, PlainTransferKind::AcpDeposit)?
+        }
+        WalletCommand::AcpDepositSign(args) => {
+            run_transfer(args, TransferAction::Sign, PlainTransferKind::AcpDeposit)?
+        }
+        WalletCommand::AcpDepositSend(args) => {
+            run_transfer(args, TransferAction::Send, PlainTransferKind::AcpDeposit)?
+        }
         WalletCommand::PqPlan(args) => run_post_quantum_transfer(args, TransferAction::Plan)?,
         WalletCommand::PqSign(args) => run_post_quantum_transfer(args, TransferAction::Sign)?,
         WalletCommand::PqSend(args) => run_post_quantum_transfer(args, TransferAction::Send)?,
@@ -3595,7 +3640,11 @@ fn run_dao_claim(args: DaoClaimArgs, action: TransferAction) -> Result<(), Strin
     Ok(())
 }
 
-fn run_transfer(args: TransferArgs, action: TransferAction) -> Result<(), String> {
+fn run_transfer(
+    args: TransferArgs,
+    action: TransferAction,
+    kind: PlainTransferKind,
+) -> Result<(), String> {
     if action != TransferAction::Plan && matches!(args.network, Network::Mainnet) {
         return Err(
             "Signing is limited to testnet until the wallet security review is complete".into(),
@@ -3607,6 +3656,12 @@ fn run_transfer(args: TransferArgs, action: TransferAction) -> Result<(), String
         return Err("An interactive terminal is required to review and sign a transfer".into());
     }
     let network = args.network.into();
+    if kind != PlainTransferKind::Ordinary && (args.all || args.multisig_descriptor.is_some()) {
+        return Err("ACP transactions require an exact amount and no multisig policy".into());
+    }
+    if kind == PlainTransferKind::AcpDeposit && !args.selected_cells.is_empty() {
+        return Err("Manual plain cell selection is not yet available for ACP deposits".into());
+    }
     let multisig_policy = if let Some(path) = &args.multisig_descriptor {
         if args.all {
             return Err("Multisig funding needs an exact amount, not --all".into());
@@ -3669,7 +3724,11 @@ fn run_transfer(args: TransferArgs, action: TransferAction) -> Result<(), String
             fee_rate: args.fee_rate,
             max_fee_shannons: args.max_fee_shannons,
         };
-        if let Some(policy) = &multisig_policy {
+        if kind == PlainTransferKind::AcpCreation {
+            prepare_acp_creation_selected(&request, &excluded, &selected)
+        } else if kind == PlainTransferKind::AcpDeposit {
+            prepare_acp_deposit(&request, &excluded)
+        } else if let Some(policy) = &multisig_policy {
             if !selected.is_empty() {
                 return Err("Manual cell selection is unavailable for multisig funding".into());
             }
@@ -3682,7 +3741,12 @@ fn run_transfer(args: TransferArgs, action: TransferAction) -> Result<(), String
     CellProtection::open_local()?
         .ensure_unprotected(network_name(args.network), &prepared.transaction())?;
     let transaction = prepared.transaction();
-    let amount_shannons = transaction.inner.outputs[0].capacity.value();
+    let amount_shannons = if kind == PlainTransferKind::AcpDeposit {
+        args.amount_shannons
+            .expect("ACP deposit requires an amount")
+    } else {
+        transaction.inner.outputs[0].capacity.value()
+    };
     let review = serde_json::json!({
         "node_url": args.node_url,
         "network": match args.network { Network::Mainnet => "mainnet", Network::Testnet => "testnet" },
@@ -3691,6 +3755,8 @@ fn run_transfer(args: TransferArgs, action: TransferAction) -> Result<(), String
         "sender_branch": match args.sender_branch { BranchArg::Receiving => "receiving", BranchArg::Change => "change" },
         "receiver": args.receiver,
         "multisig_policy_supplied": multisig_policy.is_some(),
+        "acp_creation": kind == PlainTransferKind::AcpCreation,
+        "acp_deposit": kind == PlainTransferKind::AcpDeposit,
         "amount_shannons": amount_shannons,
         "send_all": args.all,
         "fee_shannons": prepared.fee_shannons,
@@ -3723,8 +3789,30 @@ fn run_transfer(args: TransferArgs, action: TransferAction) -> Result<(), String
     if confirmation.trim_end() != confirmation_word {
         return Err("Transfer cancelled".into());
     }
-    let signed = match secret {
-        NeuronSecret::Mnemonic(phrase) => sign_prepared_transfer(
+    let signed = match (secret, kind) {
+        (NeuronSecret::Mnemonic(phrase), PlainTransferKind::AcpDeposit) => {
+            sign_prepared_acp_deposit(
+                prepared,
+                &phrase,
+                args.sender_branch.into(),
+                args.sender_index,
+                network,
+                &sender,
+                &args.node_url,
+            )
+        }
+        (NeuronSecret::Master(master), PlainTransferKind::AcpDeposit) => {
+            sign_prepared_acp_deposit_from_master(
+                prepared,
+                &master,
+                args.sender_branch.into(),
+                args.sender_index,
+                network,
+                &sender,
+                &args.node_url,
+            )
+        }
+        (NeuronSecret::Mnemonic(phrase), _) => sign_prepared_transfer(
             prepared,
             &phrase,
             args.sender_branch.into(),
@@ -3733,7 +3821,7 @@ fn run_transfer(args: TransferArgs, action: TransferAction) -> Result<(), String
             &sender,
             &args.node_url,
         ),
-        NeuronSecret::Master(master) => sign_prepared_transfer_from_master(
+        (NeuronSecret::Master(master), _) => sign_prepared_transfer_from_master(
             prepared,
             &master,
             args.sender_branch.into(),
@@ -3745,6 +3833,8 @@ fn run_transfer(args: TransferArgs, action: TransferAction) -> Result<(), String
     }
     .map_err(|error| error.to_string())?;
     if action == TransferAction::Send {
+        CellProtection::open_local()?
+            .ensure_unprotected(network_name(args.network), &signed.transaction)?;
         let node = ckb_sdk::rpc::CkbRpcClient::new_with_timeout(
             &args.node_url,
             std::time::Duration::from_secs(15),

@@ -4,13 +4,13 @@ use bitcoin::Network as BitcoinNetwork;
 use bitcoin::bip32::{DerivationPath, Xpriv};
 use bitcoin::secp256k1::Secp256k1;
 use ckb_jsonrpc_types::TransactionView as JsonTransactionView;
-use ckb_sdk::constants::SIGHASH_TYPE_HASH;
+use ckb_sdk::constants::{ACP_TYPE_HASH_AGGRON, ACP_TYPE_HASH_LINA, SIGHASH_TYPE_HASH};
 use ckb_sdk::traits::{
     DefaultTransactionDependencyProvider, SecpCkbRawKeySigner, TransactionDependencyProvider,
 };
 use ckb_sdk::tx_builder::unlock_tx;
 use ckb_sdk::types::{Address, AddressPayload, NetworkType, ScriptId};
-use ckb_sdk::unlock::{ScriptUnlocker, SecpSighashUnlocker};
+use ckb_sdk::unlock::{AcpUnlocker, ScriptUnlocker, SecpSighashUnlocker};
 use ckb_types::core::TransactionView;
 use std::collections::HashMap;
 use std::str::FromStr;
@@ -116,6 +116,43 @@ fn sign_view_with_key(
     network: NetworkType,
     expected_sender: &str,
 ) -> Result<TransactionView, SignError> {
+    sign_view_with_key_mode(unsigned, tx_deps, key, network, expected_sender, false)
+}
+
+pub(crate) fn sign_acp_view(
+    unsigned: TransactionView,
+    tx_deps: &dyn TransactionDependencyProvider,
+    phrase: &str,
+    branch: Branch,
+    index: u32,
+    network: NetworkType,
+    expected_sender: &str,
+) -> Result<TransactionView, SignError> {
+    let key = derive_key(phrase, branch, index)?;
+    sign_view_with_key_mode(unsigned, tx_deps, key, network, expected_sender, true)
+}
+
+pub(crate) fn sign_acp_view_from_master(
+    unsigned: TransactionView,
+    tx_deps: &dyn TransactionDependencyProvider,
+    master: &[u8; 64],
+    branch: Branch,
+    index: u32,
+    network: NetworkType,
+    expected_sender: &str,
+) -> Result<TransactionView, SignError> {
+    let key = derive_key_from_master(master, branch, index)?;
+    sign_view_with_key_mode(unsigned, tx_deps, key, network, expected_sender, true)
+}
+
+fn sign_view_with_key_mode(
+    unsigned: TransactionView,
+    tx_deps: &dyn TransactionDependencyProvider,
+    key: secp256k1::SecretKey,
+    network: NetworkType,
+    expected_sender: &str,
+    allow_acp: bool,
+) -> Result<TransactionView, SignError> {
     let public = secp256k1::PublicKey::from_secret_key(&secp256k1::Secp256k1::new(), &key);
     let address = Address::new(network, AddressPayload::from_pubkey(&public), true).to_string();
     if address != expected_sender {
@@ -125,6 +162,19 @@ fn sign_view_with_key(
     let unlocker = SecpSighashUnlocker::from(Box::new(signer) as Box<_>);
     let mut unlockers: HashMap<ScriptId, Box<dyn ScriptUnlocker>> = HashMap::new();
     unlockers.insert(ScriptId::new_type(SIGHASH_TYPE_HASH), Box::new(unlocker));
+    if allow_acp {
+        let acp_hash = match network {
+            NetworkType::Mainnet => ACP_TYPE_HASH_LINA,
+            NetworkType::Testnet => ACP_TYPE_HASH_AGGRON,
+            _ => return Err(SignError::WrongSender),
+        };
+        unlockers.insert(
+            ScriptId::new_type(acp_hash),
+            Box::new(AcpUnlocker::from(
+                Box::<SecpCkbRawKeySigner>::default() as Box<_>
+            )),
+        );
+    }
     let expected_hash = unsigned.hash();
     let (signed, still_locked) = unlock_tx(unsigned, tx_deps, &unlockers)?;
     if !still_locked.is_empty() {
