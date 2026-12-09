@@ -41,6 +41,9 @@ account, require `SEND`, validate its scripts on a synced testnet full node,
 and submit it. The expected hash is recorded in the local transaction journal
 before broadcast. If the node call times out, check that hash and the journal
 before trying again; a timeout does not prove the transaction failed.
+The desktop transaction journal can refresh up to 100 saved hashes in one
+checked node session. It keeps each result, including `unknown` and a node's
+rejection reason, across restarts.
 
 The desktop preview verifies Neuron's current hex and legacy base64 personal
 message signatures. It can sign a single-line message from a selected testnet

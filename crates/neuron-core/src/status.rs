@@ -40,24 +40,39 @@ pub fn transaction_status(
     network: NetworkType,
     tx_hash: H256,
 ) -> Result<TransactionStatusReport, TransactionStatusError> {
-    IndexerAddressSource::connect(node_url, network, 10)?;
-    let node = CkbRpcClient::new_with_timeout(node_url, Duration::from_secs(15))
-        .map_err(|_| TransactionStatusError::ClientConfiguration)?;
-    let response = node.get_transaction(tx_hash.clone())?;
-    let report = status_report(tx_hash, response)?;
-    if report.status == Status::Committed {
-        let number = report
-            .block_number
-            .ok_or(TransactionStatusError::MissingBlockReference)?;
-        let hash = report
-            .block_hash
-            .as_ref()
-            .ok_or(TransactionStatusError::MissingBlockReference)?;
-        if node.get_block_hash(number.into())?.as_ref() != Some(hash) {
-            return Err(TransactionStatusError::ReorgDuringLookup);
-        }
+    TransactionStatusSource::connect(node_url, network)?.status(tx_hash)
+}
+
+/// Reuse one checked node connection when reconciling a batch of local hashes.
+pub struct TransactionStatusSource {
+    node: CkbRpcClient,
+}
+
+impl TransactionStatusSource {
+    pub fn connect(node_url: &str, network: NetworkType) -> Result<Self, TransactionStatusError> {
+        IndexerAddressSource::connect(node_url, network, 10)?;
+        let node = CkbRpcClient::new_with_timeout(node_url, Duration::from_secs(15))
+            .map_err(|_| TransactionStatusError::ClientConfiguration)?;
+        Ok(Self { node })
     }
-    Ok(report)
+
+    pub fn status(&self, tx_hash: H256) -> Result<TransactionStatusReport, TransactionStatusError> {
+        let response = self.node.get_transaction(tx_hash.clone())?;
+        let report = status_report(tx_hash, response)?;
+        if report.status == Status::Committed {
+            let number = report
+                .block_number
+                .ok_or(TransactionStatusError::MissingBlockReference)?;
+            let hash = report
+                .block_hash
+                .as_ref()
+                .ok_or(TransactionStatusError::MissingBlockReference)?;
+            if self.node.get_block_hash(number.into())?.as_ref() != Some(hash) {
+                return Err(TransactionStatusError::ReorgDuringLookup);
+            }
+        }
+        Ok(report)
+    }
 }
 
 fn status_report(

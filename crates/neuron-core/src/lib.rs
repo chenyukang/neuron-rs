@@ -91,7 +91,9 @@ pub use post_quantum_tx::{
 pub use signing::{
     SignError, SignedTransfer, sign_prepared_transfer, sign_prepared_transfer_from_master,
 };
-pub use status::{TransactionStatusError, TransactionStatusReport, transaction_status};
+pub use status::{
+    TransactionStatusError, TransactionStatusReport, TransactionStatusSource, transaction_status,
+};
 pub use transfer::{
     PreparedTransfer, SendAllRequest, TransferError, TransferRequest, prepare_multisig_funding,
     prepare_post_quantum_transfer, prepare_send_all, prepare_transfer,
