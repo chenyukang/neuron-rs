@@ -23,6 +23,10 @@ transactions, and shows the exact amount, fee, and output count. The package is
 created exclusively with mode `0600` on Unix. Sign and submit it using the
 `offline-sign` and `offline-submit` CLI commands after separate review; the
 desktop does not broadcast it.
+The planner also has a send-all mode for one selected address. It sweeps only
+mature plain CKB cells and records the resulting exact amount and fee in the
+same portable package. It does not sweep other HD addresses or asset and DAO
+cells.
 
 The desktop preview can load that unsigned package, verify its inputs and
 outputs, match its sender to the selected public account, and sign it with a

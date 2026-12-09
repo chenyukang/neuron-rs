@@ -1,6 +1,6 @@
 use neuron_core::{
-    AccountDescriptor, Branch, DescriptorNetwork, OfflinePlainReview, TransferRequest,
-    create_offline_plain_package, prepare_transfer,
+    AccountDescriptor, Branch, DescriptorNetwork, OfflinePlainReview, SendAllRequest,
+    TransferRequest, create_offline_plain_package, prepare_send_all, prepare_transfer,
 };
 use std::io::Write;
 use std::path::Path;
@@ -11,7 +11,7 @@ pub struct PlainPlanRequest<'a> {
     pub receiver: &'a str,
     pub branch: Branch,
     pub index: u32,
-    pub amount_shannons: u64,
+    pub amount_shannons: Option<u64>,
     pub fee_rate: u64,
     pub output: &'a Path,
 }
@@ -36,16 +36,35 @@ pub fn create_plain_plan(request: PlainPlanRequest<'_>) -> Result<OfflinePlainRe
     let sender = descriptor
         .address(branch, index)
         .map_err(|error| error.to_string())?;
-    let prepared = prepare_transfer(&TransferRequest {
-        node_url,
-        network: ckb_sdk::types::NetworkType::Testnet,
-        sender: &sender,
-        receiver,
-        amount_shannons,
-        fee_rate,
-        max_fee_shannons: 100_000_000,
-    })
+    let prepared = match amount_shannons {
+        Some(amount_shannons) => prepare_transfer(&TransferRequest {
+            node_url,
+            network: ckb_sdk::types::NetworkType::Testnet,
+            sender: &sender,
+            receiver,
+            amount_shannons,
+            fee_rate,
+            max_fee_shannons: 100_000_000,
+        }),
+        None => prepare_send_all(&SendAllRequest {
+            node_url,
+            network: ckb_sdk::types::NetworkType::Testnet,
+            sender: &sender,
+            receiver,
+            fee_rate,
+            max_fee_shannons: 100_000_000,
+            max_cells: 100,
+        }),
+    }
     .map_err(|error| error.to_string())?;
+    let amount_shannons = prepared
+        .transaction()
+        .inner
+        .outputs
+        .first()
+        .ok_or("Prepared transaction has no receiver output")?
+        .capacity
+        .value();
     let package = create_offline_plain_package(
         &prepared,
         DescriptorNetwork::Testnet,
