@@ -62,7 +62,10 @@ pub fn create_plain_plan(request: PlainPlanRequest<'_>) -> Result<OfflinePlainRe
     Ok(review)
 }
 
-fn write_package_exclusive<T: serde::Serialize>(output: &Path, value: &T) -> Result<(), String> {
+pub(crate) fn write_package_exclusive<T: serde::Serialize>(
+    output: &Path,
+    value: &T,
+) -> Result<(), String> {
     let bytes = serde_json::to_vec_pretty(value).map_err(|error| error.to_string())?;
     if bytes.len() > 4 * 1024 * 1024 {
         return Err("Package exceeds the 4 MiB limit".into());
