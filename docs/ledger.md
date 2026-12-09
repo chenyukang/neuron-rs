@@ -10,7 +10,10 @@ The hardware account address at that path is distinct from a mnemonic wallet's
 account-0 receiving address at `m/44'/309'/0'/0/0`. A dedicated public
 descriptor now stores the wallet ID and compressed public key for that single
 address. The desktop can import it as a watch-only account. Mapping it to the
-mnemonic descriptor would show the wrong address.
+mnemonic descriptor would show the wrong address. The CLI also has a testnet-only
+`ledger message-sign` path that requires terminal confirmation, asks the device
+to sign, and verifies the returned signature locally before printing it.
+Physical-device acceptance is still pending.
 
 The APDU format follows the [Magickbase CKB Ledger bindings](https://github.com/Magickbase/hw-app-ckb/tree/develop/src)
 at commit `78fd71b48b4f33881e4f3c3170eb1ef780c69713`. Mock tests check path
