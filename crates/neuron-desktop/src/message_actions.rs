@@ -90,5 +90,25 @@ mod tests {
                 .unwrap()
                 .starts_with("Signature does not")
         );
+        let multiline = "first line\nsecond line\n";
+        let (address, signature) = sign_testnet_message(
+            &descriptor,
+            &path,
+            "long test password",
+            Branch::Receiving,
+            0,
+            multiline,
+        )
+        .unwrap();
+        assert!(
+            verify_message(&address, multiline, &signature)
+                .unwrap()
+                .starts_with("Valid")
+        );
+        assert!(
+            verify_message(&address, "first line\nsecond line", &signature)
+                .unwrap()
+                .starts_with("Signature does not")
+        );
     }
 }
