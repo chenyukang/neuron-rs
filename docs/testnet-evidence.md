@@ -47,8 +47,22 @@ recipient plain CKB input. The signed claim passed node script validation at
 `0xe9e0e45ac37b4f768dde18aa6233423e8a85fed67ca2fc640f32a7261cdd31cf`
 committed in block 23,329,108. At indexer tip 23,329,114, the Cheque lock
 held no live cells and the recipient held one 1,001-unit sUDT cell of the
-exact type. Sender withdrawal and claims without an existing standard
-recipient token cell have not been tested or implemented.
+exact type. Mature sender withdrawal and claims without an existing standard
+recipient token cell have not been tested.
+
+A second one-unit Cheque transaction
+`0x94e73f183afbe0c255d1fe27a5ccb0debd059832d42200b2f6af9a34393a5dd8`
+committed in block 23,329,273 with an 884-shannon fee. The new sender
+withdrawal planner refused it with the six-epoch maturity error before
+producing a transaction. Its epoch boundary unit test covers fractional
+positions on both sides of the exact six-epoch point. To release the test
+capacity, the recipient claimed the one-unit Cheque in transaction
+`0xd62149999cdfe5a88beab513357f85653e89aa539842a0925e9c5ba337dcea41`,
+committed in block 23,329,296 with an 852-shannon fee. The planned recipient
+sUDT cell increased from 1,001 to 1,002 units and returned the 165 CKB
+Cheque capacity to the sender. At indexer tip 23,329,313, the Cheque lock
+again held no live cells and the recipient held one 1,002-unit sUDT cell.
+Mature sender withdrawal is still untested.
 
 | Step | Transaction hash | Block | Observed result |
 | --- | --- | ---: | --- |

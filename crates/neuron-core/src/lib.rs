@@ -51,7 +51,10 @@ pub use acp_tx::{
     sign_prepared_acp_withdrawal_from_master,
 };
 pub use cheque::{ChequeError, cheque_address};
-pub use cheque_tx::{ChequeClaimError, ChequeClaimRequest, prepare_basic_sudt_cheque_claim};
+pub use cheque_tx::{
+    ChequeClaimError, ChequeClaimRequest, ChequeWithdrawError, ChequeWithdrawRequest,
+    prepare_basic_sudt_cheque_claim, prepare_basic_sudt_cheque_withdrawal,
+};
 pub use dao::{
     DaoClaimError, DaoClaimRequest, DaoDepositError, DaoDepositRequest, DaoPrepareError,
     DaoPrepareRequest, PreparedDaoClaim, PreparedDaoDeposit, PreparedDaoWithdrawal,
@@ -102,6 +105,7 @@ pub use post_quantum_tx::{
 };
 pub use signing::{
     SignError, SignedTransfer, sign_prepared_cheque_claim, sign_prepared_cheque_claim_from_master,
+    sign_prepared_cheque_withdrawal, sign_prepared_cheque_withdrawal_from_master,
     sign_prepared_transfer, sign_prepared_transfer_from_master,
 };
 pub use status::{
