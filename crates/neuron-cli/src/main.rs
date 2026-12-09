@@ -96,6 +96,11 @@ enum Command {
         index: u32,
         #[arg(long, default_value_t = 1_000)]
         max_entries: u32,
+        #[arg(
+            long,
+            help = "Resolve nominal CKB capacity deltas, capped at 100 entries"
+        )]
+        details: bool,
     },
     /// List live DAO cells for one public descriptor address.
     DescriptorDao {
@@ -578,18 +583,32 @@ fn run() -> Result<(), String> {
             branch,
             index,
             max_entries,
+            details,
         } => {
             let descriptor = load_descriptor(&path)?;
             let address = descriptor_address(&descriptor, branch, index)?;
             let source = IndexerAddressSource::connect(&node_url, descriptor.network().into(), 10)
                 .map_err(|error| error.to_string())?;
-            let history = source
-                .address_history(&address, max_entries)
-                .map_err(|error| error.to_string())?;
+            let history = if details {
+                serde_json::to_value(
+                    source
+                        .address_history_details(&address, max_entries.min(100))
+                        .map_err(|error| error.to_string())?,
+                )
+                .map_err(|error| error.to_string())?
+            } else {
+                serde_json::to_value(
+                    source
+                        .address_history(&address, max_entries)
+                        .map_err(|error| error.to_string())?,
+                )
+                .map_err(|error| error.to_string())?
+            };
             println!(
                 "{}",
                 serde_json::to_string_pretty(&serde_json::json!({
                     "address": address,
+                    "detailed": details,
                     "history": history,
                 }))
                 .map_err(|error| error.to_string())?
