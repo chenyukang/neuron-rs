@@ -50,7 +50,10 @@ pub use message::{
     MessageError, MessageSignatureFormat, sign_neuron_message, sign_neuron_message_from_master,
     verify_neuron_message,
 };
-pub use multisig::{MultisigError, MultisigPolicy, MultisigVersion};
+pub use multisig::{
+    MultisigError, MultisigPolicy, MultisigSigner, MultisigTransferRequest, MultisigVersion,
+    prepare_multisig_transfer, sign_prepared_multisig_transfer,
+};
 pub use offline::{
     OfflineError, OfflinePlainReview, OfflinePlainTransferPackage, OfflineSignedPlainTransfer,
     create_offline_plain_package,
@@ -68,7 +71,7 @@ pub use signing::{
 };
 pub use status::{TransactionStatusError, TransactionStatusReport, transaction_status};
 pub use transfer::{
-    PreparedTransfer, SendAllRequest, TransferError, TransferRequest,
+    PreparedTransfer, SendAllRequest, TransferError, TransferRequest, prepare_multisig_funding,
     prepare_post_quantum_transfer, prepare_send_all, prepare_transfer,
 };
 pub use xudt::{
