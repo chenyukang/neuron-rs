@@ -16,6 +16,7 @@ mod account_dao;
 mod account_history;
 mod account_inventory;
 mod acp;
+mod acp_token_tx;
 mod acp_tx;
 mod cheque;
 mod cheque_tx;
@@ -45,6 +46,7 @@ pub use account_inventory::{
     AccountInventoryError, AccountInventorySummary, merge_account_inventories,
 };
 pub use acp::{AcpError, acp_address_for_standard};
+pub use acp_token_tx::{AcpSudtDepositError, AcpSudtDepositRequest, prepare_acp_sudt_deposit};
 pub use acp_tx::{
     prepare_acp_deposit, prepare_acp_withdrawal, sign_prepared_acp_deposit,
     sign_prepared_acp_deposit_from_master, sign_prepared_acp_withdrawal,
