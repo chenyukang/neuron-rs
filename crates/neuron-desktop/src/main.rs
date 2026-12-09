@@ -9,7 +9,9 @@ use gpui_kit::*;
 use neuron_core::{
     AccountDescriptor, AddressBalance, AddressHistory, AddressInventory, Branch, DaoPhase,
     DaoPositions, DiscoveryOptions, DiscoveryReport, IndexerAddressSource, RecoveryRequirement,
+    transaction_status,
 };
+use neuron_journal::{Journal, JournalRecord};
 
 mod watch_store;
 use watch_store::{WatchPortfolio, WatchStore};
@@ -56,6 +58,8 @@ struct AppView {
     history: Option<AddressHistory>,
     dao: Option<DaoPositions>,
     discovery: Option<DiscoveryReport>,
+    journal: Vec<JournalRecord>,
+    journal_request_id: u64,
     request_id: u64,
     _subscriptions: Vec<Subscription>,
 }
@@ -153,6 +157,121 @@ impl AppView {
         self.history = None;
         self.dao = None;
         self.discovery = None;
+        self.journal.clear();
+        self.journal_request_id = self.journal_request_id.wrapping_add(1);
+    }
+
+    fn load_journal(&mut self, cx: &mut Context<Self>) {
+        let network = self.network;
+        self.journal_request_id = self.journal_request_id.wrapping_add(1);
+        let request_id = self.journal_request_id;
+        self.status = "Loading locally submitted transactions...".into();
+        cx.notify();
+        let work = cx.background_executor().spawn(async move {
+            let records = Journal::open_local()?.list()?;
+            let name = if network == ckb_sdk::types::NetworkType::Mainnet {
+                "mainnet"
+            } else {
+                "testnet"
+            };
+            Ok::<_, String>(
+                records
+                    .into_iter()
+                    .filter(|record| record.network == name)
+                    .collect::<Vec<_>>(),
+            )
+        });
+        cx.spawn(async move |view, cx| {
+            let result = work.await;
+            let _ = view.update(cx, |view, cx| {
+                if view.journal_request_id != request_id || view.network != network {
+                    return;
+                }
+                match result {
+                    Ok(records) => {
+                        view.status = format!(
+                            "Loaded {} local transactions. Statuses are cached until refreshed.",
+                            records.len()
+                        );
+                        view.journal = records;
+                    }
+                    Err(error) => {
+                        view.status = format!("Could not load transaction journal: {error}")
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn refresh_transaction(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(record) = self.journal.get(index).cloned() else {
+            self.status = "Select a tracked transaction first.".into();
+            cx.notify();
+            return;
+        };
+        let network = self.network;
+        let expected_network = if network == ckb_sdk::types::NetworkType::Mainnet {
+            "mainnet"
+        } else {
+            "testnet"
+        };
+        if record.network != expected_network {
+            self.status = "Tracked transaction belongs to another network.".into();
+            cx.notify();
+            return;
+        }
+        let node_url = self.node_url.read(cx).value().to_string();
+        self.journal_request_id = self.journal_request_id.wrapping_add(1);
+        let request_id = self.journal_request_id;
+        self.status = "Refreshing transaction status...".into();
+        cx.notify();
+        let requested_url = node_url.clone();
+        let work = cx.background_executor().spawn(async move {
+            let journal = Journal::open_local()?;
+            let stored = journal
+                .get(&record.tx_hash)?
+                .ok_or("Tracked transaction is missing")?;
+            if stored.network != expected_network {
+                return Err("Tracked transaction belongs to another network".into());
+            }
+            let report = transaction_status(&node_url, network, record.tx_hash)
+                .map_err(|error| error.to_string())?;
+            journal.update_status(
+                &report.tx_hash,
+                report.status.clone(),
+                report.rejection_reason,
+            )?;
+            let records = journal.list()?;
+            Ok::<_, String>((
+                report.status,
+                records
+                    .into_iter()
+                    .filter(|item| item.network == expected_network)
+                    .collect::<Vec<_>>(),
+            ))
+        });
+        cx.spawn(async move |view, cx| {
+            let result = work.await;
+            let _ = view.update(cx, |view, cx| {
+                if view.journal_request_id != request_id
+                    || view.network != network
+                    || view.node_url.read(cx).value().as_ref() != requested_url.as_str()
+                {
+                    return;
+                }
+                match result {
+                    Ok((status, records)) => {
+                        view.status = format!("Transaction status refreshed: {status:?}.");
+                        view.journal = records;
+                    }
+                    Err(error) => view.status = format!("Could not refresh transaction: {error}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn restore_descriptor_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -484,6 +603,24 @@ impl Render for AppView {
                     }))
             })
             .collect::<Vec<_>>();
+        let journal_buttons = self
+            .journal
+            .iter()
+            .enumerate()
+            .map(|(index, record)| {
+                let hash = format!("{:#x}", record.tx_hash);
+                let short_hash = format!("{}…{}", &hash[..10], &hash[hash.len() - 8..]);
+                let chain_status = record
+                    .chain_status
+                    .as_ref()
+                    .map_or("Not checked".into(), |status| format!("{status:?}"));
+                Button::new(format!("refresh-tx-{index}"))
+                    .label(format!("Refresh {short_hash} · {chain_status}"))
+                    .on_click(
+                        cx.listener(move |view, _, _, cx| view.refresh_transaction(index, cx)),
+                    )
+            })
+            .collect::<Vec<_>>();
         div()
             .v_flex()
             .overflow_y_scrollbar()
@@ -570,6 +707,13 @@ impl Render for AppView {
                     .label("Check DAO positions")
                     .on_click(cx.listener(|view, _, _, cx| view.check(ReadMode::Dao, cx))),
             )
+            .child(Label::new("Local transactions · Unknown does not prove a send failed"))
+            .child(
+                Button::new("load-journal")
+                    .label("Load local transactions")
+                    .on_click(cx.listener(|view, _, _, cx| view.load_journal(cx))),
+            )
+            .children(journal_buttons)
             .children(lines.into_iter().map(Label::new))
     }
 }
@@ -651,6 +795,8 @@ fn main() {
                         history: None,
                         dao: None,
                         discovery: None,
+                        journal: Vec::new(),
+                        journal_request_id: 0,
                         request_id: 0,
                         _subscriptions: subscriptions,
                     }

@@ -30,7 +30,7 @@ pub struct Journal {
 }
 
 impl Journal {
-    pub fn default() -> Result<Self, String> {
+    pub fn open_local() -> Result<Self, String> {
         let data = dirs::data_local_dir().ok_or("Could not locate the local data directory")?;
         Ok(Self {
             root: data.join("neuron-rs").join("transactions"),
