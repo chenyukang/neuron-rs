@@ -108,6 +108,15 @@ lock held one 748,983-unit sUDT cell. Together with the unchanged 250,000
 units at receiving index 2 and 1,002 units at index 3, these balances sum
 to the issued 1,000,000 units.
 
+The ACP cell owner then signed a full typed withdrawal with the receiving
+index 4 key. The node validated both the ACP owner signature and sUDT type
+script at 3,280,785 cycles. Transaction
+`0xe1a67633bc6421e12541885c051ad278217d7cfe35847e6e19e1ace6ca61ea65`
+committed in block 23,330,331 with a 776-shannon fee paid from a separate
+plain CKB input. At indexer tip 23,330,335, the ACP lock held no live cells
+and receiving index 4 held one fifteen-unit standard sUDT cell. The typed
+cell kept its 142 CKB capacity; its token amount was unchanged.
+
 | Step | Transaction hash | Block | Observed result |
 | --- | --- | ---: | --- |
 | Faucet funding | `0xfda9b52fc70b44b7bcc1e8dd1ccb4ff75e2e1cd561a47004e65d6cf6ff85ffc5` | 23317600 | Address 0 held 10,000 CKB |

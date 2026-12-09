@@ -27,6 +27,16 @@ pub struct AcpSudtDepositRequest<'a> {
     pub max_cells: u32,
 }
 
+pub struct AcpSudtWithdrawRequest<'a> {
+    pub node_url: &'a str,
+    pub network: NetworkType,
+    pub owner: &'a str,
+    pub type_args: &'a str,
+    pub fee_rate: u64,
+    pub max_fee_shannons: u64,
+    pub max_cells: u32,
+}
+
 #[derive(Debug, Error)]
 pub enum AcpSudtDepositError {
     #[error("Sender and ACP recipient must be standard addresses on the selected network")]
@@ -57,6 +67,194 @@ pub enum AcpSudtDepositError {
     Chain(#[from] IndexerError),
     #[error("CKB RPC request failed: {0}")]
     Rpc(#[from] ckb_sdk::rpc::RpcError),
+}
+
+#[derive(Debug, Error)]
+pub enum AcpSudtWithdrawError {
+    #[error("Owner must be a standard address on the selected network")]
+    InvalidOwner,
+    #[error("Fee settings and cell limit must be greater than zero")]
+    InvalidSettings,
+    #[error("Exactly one existing ACP cell of this sUDT type is required")]
+    AcpCellCount,
+    #[error("The ACP cell changed during planning")]
+    StaleCell,
+    #[error("ACP deployment is unavailable")]
+    AcpDeployment,
+    #[error("Capacity overflowed")]
+    Overflow,
+    #[error("The balanced ACP token withdrawal changed an expected input or output")]
+    UnexpectedTransaction,
+    #[error("Prepared fee {actual} exceeds configured limit {limit} shannons")]
+    FeeTooHigh { actual: u64, limit: u64 },
+    #[error("Could not build ACP token withdrawal: {0}")]
+    Build(String),
+    #[error(transparent)]
+    Token(#[from] XudtError),
+    #[error(transparent)]
+    Chain(#[from] IndexerError),
+    #[error("CKB RPC request failed: {0}")]
+    Rpc(#[from] ckb_sdk::rpc::RpcError),
+}
+
+pub fn prepare_acp_sudt_withdrawal(
+    request: &AcpSudtWithdrawRequest<'_>,
+) -> Result<PreparedTransfer, AcpSudtWithdrawError> {
+    if request.fee_rate == 0 || request.max_fee_shannons == 0 || request.max_cells == 0 {
+        return Err(AcpSudtWithdrawError::InvalidSettings);
+    }
+    let owner = Address::from_str(request.owner).map_err(|_| AcpSudtWithdrawError::InvalidOwner)?;
+    if owner.network() != request.network {
+        return Err(AcpSudtWithdrawError::InvalidOwner);
+    }
+    let owner_lock = Script::from(&owner);
+    let acp_address = crate::acp_address_for_standard(request.owner)
+        .map_err(|_| AcpSudtWithdrawError::InvalidOwner)?;
+    let acp_lock = Script::from(&Address::from_str(&acp_address).expect("derived ACP address"));
+    let type_script = crate::xudt::basic_sudt_type_from_args(request.type_args, request.network)?;
+    let json_type: ckb_jsonrpc_types::Script = type_script.clone().into();
+    let source = IndexerAddressSource::connect(request.node_url, request.network, 10)?;
+    let cells = source
+        .address_inventory(&acp_address, request.max_cells)?
+        .cells;
+    let matches = cells
+        .into_iter()
+        .filter(|cell| cell.type_script.as_ref() == Some(&json_type))
+        .map(|cell| (OutPoint::from(cell.out_point), cell.data_bytes))
+        .collect::<Vec<_>>();
+    if matches.len() != 1 || matches[0].1 != 16 {
+        return Err(AcpSudtWithdrawError::AcpCellCount);
+    }
+    let acp_point = matches[0].0.clone();
+    let tx_deps = DefaultTransactionDependencyProvider::new(request.node_url, 10);
+    let acp_cell = tx_deps
+        .get_cell(&acp_point)
+        .map_err(|_| AcpSudtWithdrawError::StaleCell)?;
+    let acp_data = tx_deps
+        .get_cell_data(&acp_point)
+        .map_err(|_| AcpSudtWithdrawError::StaleCell)?;
+    if acp_cell.lock() != acp_lock
+        || acp_cell.type_().to_opt() != Some(type_script)
+        || acp_data.len() != 16
+    {
+        return Err(AcpSudtWithdrawError::StaleCell);
+    }
+    let node = CkbRpcClient::new_with_timeout(request.node_url, std::time::Duration::from_secs(15))
+        .map_err(|error| AcpSudtWithdrawError::Build(error.to_string()))?;
+    let acp_dep =
+        crate::acp_tx::acp_dep(request.network).map_err(|_| AcpSudtWithdrawError::AcpDeployment)?;
+    if node
+        .get_live_cell(acp_dep.out_point().into(), false)?
+        .status
+        != "live"
+    {
+        return Err(AcpSudtWithdrawError::AcpDeployment);
+    }
+    let sudt_dep = crate::xudt::verify_sudt_deployment(&node, request.network)?;
+    let genesis = node
+        .get_block_by_number(0u64.into())?
+        .ok_or(AcpSudtWithdrawError::AcpDeployment)?;
+    let deps = DefaultCellDepResolver::from_genesis(&BlockView::from(genesis))
+        .map_err(|error| AcpSudtWithdrawError::Build(error.to_string()))?;
+    let owner_dep = deps
+        .resolve(&owner_lock)
+        .ok_or(AcpSudtWithdrawError::AcpDeployment)?;
+    let placeholder = WitnessArgs::new_builder()
+        .lock(Some(Bytes::from(vec![0u8; 65])).pack())
+        .build();
+    let owner_output = acp_cell
+        .clone()
+        .as_builder()
+        .lock(owner_lock.clone())
+        .build();
+    let base = TransactionBuilder::default()
+        .cell_dep(acp_dep.clone())
+        .cell_dep(sudt_dep.clone())
+        .cell_dep(owner_dep.clone())
+        .input(CellInput::new(acp_point.clone(), 0))
+        .output(owner_output.clone())
+        .output_data(acp_data.clone().pack())
+        .witness(placeholder.as_bytes().pack())
+        .build();
+    let mut collector = DefaultCellCollector::new_with_timeout(
+        request.node_url,
+        std::time::Duration::from_secs(15),
+    )
+    .map_err(|error| AcpSudtWithdrawError::Build(error.to_string()))?;
+    collector.set_acceptable_indexer_leftbehind(10);
+    let headers = DefaultHeaderDepResolver::new(request.node_url);
+    let mut balancer =
+        CapacityBalancer::new_simple(owner_lock.clone(), placeholder, request.fee_rate);
+    let tx = balancer
+        .balance_tx_capacity(&base, &mut collector, &tx_deps, &deps, &headers)
+        .map_err(|error| AcpSudtWithdrawError::Build(error.to_string()))?;
+    let inputs = tx.inputs().into_iter().collect::<Vec<_>>();
+    let outputs = tx.outputs().into_iter().collect::<Vec<_>>();
+    let output_data = tx.outputs_data().into_iter().collect::<Vec<_>>();
+    if inputs.len() < 2
+        || outputs.is_empty()
+        || outputs.len() > 2
+        || inputs[0].previous_output() != acp_point
+        || outputs[0] != owner_output
+        || output_data[0].raw_data() != acp_data
+        || !tx.cell_deps().into_iter().any(|dep| dep == acp_dep)
+        || !tx.cell_deps().into_iter().any(|dep| dep == sudt_dep)
+        || !tx.cell_deps().into_iter().any(|dep| dep == owner_dep)
+    {
+        return Err(AcpSudtWithdrawError::UnexpectedTransaction);
+    }
+    let mut input_capacity = 0u64;
+    for (index, input) in inputs.iter().enumerate() {
+        let since: u64 = input.since().unpack();
+        let cell = tx_deps
+            .get_cell(&input.previous_output())
+            .map_err(|_| AcpSudtWithdrawError::StaleCell)?;
+        let data = tx_deps
+            .get_cell_data(&input.previous_output())
+            .map_err(|_| AcpSudtWithdrawError::StaleCell)?;
+        if since != 0
+            || index > 0
+                && (cell.lock() != owner_lock
+                    || cell.type_().to_opt().is_some()
+                    || !data.is_empty())
+        {
+            return Err(AcpSudtWithdrawError::UnexpectedTransaction);
+        }
+        input_capacity = input_capacity
+            .checked_add(cell.capacity().unpack())
+            .ok_or(AcpSudtWithdrawError::Overflow)?;
+    }
+    if outputs.len() == 2
+        && (outputs[1].lock() != owner_lock
+            || outputs[1].type_().to_opt().is_some()
+            || !output_data[1].raw_data().is_empty())
+    {
+        return Err(AcpSudtWithdrawError::UnexpectedTransaction);
+    }
+    let output_capacity = outputs
+        .iter()
+        .try_fold(0u64, |sum, cell| sum.checked_add(cell.capacity().unpack()))
+        .ok_or(AcpSudtWithdrawError::Overflow)?;
+    let fee = input_capacity
+        .checked_sub(output_capacity)
+        .ok_or(AcpSudtWithdrawError::Overflow)?;
+    let required = FeeRate::from_u64(request.fee_rate)
+        .fee(tx.data().as_reader().serialized_size_in_block() as u64)
+        .as_u64();
+    if fee < required {
+        return Err(AcpSudtWithdrawError::UnexpectedTransaction);
+    }
+    if fee > request.max_fee_shannons {
+        return Err(AcpSudtWithdrawError::FeeTooHigh {
+            actual: fee,
+            limit: request.max_fee_shannons,
+        });
+    }
+    Ok(PreparedTransfer {
+        fee_shannons: fee,
+        indexer_tip_before_build: source.initial_indexer_tip(),
+        unsigned: tx,
+    })
 }
 
 pub fn prepare_acp_sudt_deposit(
@@ -319,6 +517,23 @@ mod tests {
         assert!(matches!(
             prepare_acp_sudt_deposit(&request),
             Err(AcpSudtDepositError::InvalidSettings)
+        ));
+    }
+
+    #[test]
+    fn withdrawal_rejects_invalid_settings_before_network_access() {
+        let request = AcpSudtWithdrawRequest {
+            node_url: "http://127.0.0.1:1",
+            network: NetworkType::Testnet,
+            owner: "invalid",
+            type_args: "invalid",
+            fee_rate: 0,
+            max_fee_shannons: 1000,
+            max_cells: 100,
+        };
+        assert!(matches!(
+            prepare_acp_sudt_withdrawal(&request),
+            Err(AcpSudtWithdrawError::InvalidSettings)
         ));
     }
 }
