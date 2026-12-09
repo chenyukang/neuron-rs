@@ -10,12 +10,12 @@ use neuron_core::{
     DaoDepositRequest, DaoPrepareRequest, DescriptorError, DescriptorNetwork, DiscoveryOptions,
     DiscoveryReport, IndexerAddressSource, LightClientAddressSource, MessageSignatureFormat,
     NeuronAccount, OfflinePlainTransferPackage, OfflineSignedPlainTransfer, PostQuantumKey,
-    SendAllRequest, TokenBalance, TransferRequest, XudtIssueRequest, create_offline_plain_package,
-    discover_account, prepare_basic_xudt_issue, prepare_dao_claim, prepare_dao_deposit,
-    prepare_dao_withdrawal, prepare_post_quantum_transfer, prepare_send_all, prepare_transfer,
-    sign_neuron_message, sign_neuron_message_from_master, sign_prepared_dao_claim,
-    sign_prepared_dao_claim_from_master, sign_prepared_dao_deposit,
-    sign_prepared_dao_deposit_from_master, sign_prepared_dao_withdrawal,
+    SendAllRequest, TokenBalance, TransferRequest, XudtIssueRequest, XudtTransferRequest,
+    create_offline_plain_package, discover_account, prepare_basic_xudt_issue,
+    prepare_basic_xudt_transfer, prepare_dao_claim, prepare_dao_deposit, prepare_dao_withdrawal,
+    prepare_post_quantum_transfer, prepare_send_all, prepare_transfer, sign_neuron_message,
+    sign_neuron_message_from_master, sign_prepared_dao_claim, sign_prepared_dao_claim_from_master,
+    sign_prepared_dao_deposit, sign_prepared_dao_deposit_from_master, sign_prepared_dao_withdrawal,
     sign_prepared_dao_withdrawal_from_master, sign_prepared_post_quantum_transfer,
     sign_prepared_transfer, sign_prepared_transfer_from_master, transaction_status,
     verify_neuron_message,
@@ -315,6 +315,12 @@ enum WalletCommand {
     XudtIssueSign(XudtIssueArgs),
     /// Review, sign, and submit basic xUDT issuance on testnet.
     XudtIssueSend(XudtIssueArgs),
+    /// Plan a basic xUDT transfer between standard locks.
+    XudtTransferPlan(XudtTransferArgs),
+    /// Review and sign a basic xUDT transfer; never submits.
+    XudtTransferSign(XudtTransferArgs),
+    /// Review, sign, and submit a basic xUDT transfer on testnet.
+    XudtTransferSend(XudtTransferArgs),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -420,6 +426,31 @@ struct XudtIssueArgs {
     fee_rate: u64,
     #[arg(long, default_value_t = 100_000_000)]
     max_fee_shannons: u64,
+    #[arg(long, default_value_t = 0)]
+    sender_index: u32,
+    #[arg(long, value_enum, default_value_t = BranchArg::Receiving)]
+    sender_branch: BranchArg,
+}
+
+#[derive(Args)]
+struct XudtTransferArgs {
+    path: PathBuf,
+    #[arg(long)]
+    node_url: String,
+    #[arg(long, value_enum)]
+    network: Network,
+    #[arg(long)]
+    receiver: String,
+    #[arg(long, help = "Exact 36-byte basic xUDT type args in hex")]
+    type_args: String,
+    #[arg(long, help = "Unsigned decimal token units")]
+    amount: u128,
+    #[arg(long, default_value_t = 1_000)]
+    fee_rate: u64,
+    #[arg(long, default_value_t = 100_000_000)]
+    max_fee_shannons: u64,
+    #[arg(long, default_value_t = 1_000)]
+    max_cells: u32,
     #[arg(long, default_value_t = 0)]
     sender_index: u32,
     #[arg(long, value_enum, default_value_t = BranchArg::Receiving)]
@@ -1259,6 +1290,9 @@ fn run_wallet(command: WalletCommand) -> Result<(), String> {
         WalletCommand::XudtIssuePlan(args) => run_xudt_issue(args, TransferAction::Plan)?,
         WalletCommand::XudtIssueSign(args) => run_xudt_issue(args, TransferAction::Sign)?,
         WalletCommand::XudtIssueSend(args) => run_xudt_issue(args, TransferAction::Send)?,
+        WalletCommand::XudtTransferPlan(args) => run_xudt_transfer(args, TransferAction::Plan)?,
+        WalletCommand::XudtTransferSign(args) => run_xudt_transfer(args, TransferAction::Sign)?,
+        WalletCommand::XudtTransferSend(args) => run_xudt_transfer(args, TransferAction::Send)?,
     }
     Ok(())
 }
@@ -1551,6 +1585,106 @@ fn run_xudt_issue(args: XudtIssueArgs, action: TransferAction) -> Result<(), Str
     let cycles = node
         .estimate_cycles(signed.transaction.inner.clone())
         .map_err(|error| format!("Signed xUDT issuance failed script validation: {error}"))?;
+    if action == TransferAction::Send {
+        return submit_validated_transaction(&node, signed.transaction, cycles.cycles.value());
+    }
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "signed": true,
+            "broadcast": false,
+            "script_cycles": cycles.cycles.value(),
+            "fee_shannons": signed.fee_shannons,
+            "transaction": signed.transaction,
+        }))
+        .map_err(|error| error.to_string())?
+    );
+    Ok(())
+}
+
+fn run_xudt_transfer(args: XudtTransferArgs, action: TransferAction) -> Result<(), String> {
+    if action != TransferAction::Plan && matches!(args.network, Network::Mainnet) {
+        return Err("xUDT transfer signing is limited to testnet until security review".into());
+    }
+    if action != TransferAction::Plan
+        && (!std::io::stdin().is_terminal() || !std::io::stdout().is_terminal())
+    {
+        return Err("An interactive terminal is required to review an xUDT transfer".into());
+    }
+    let network = args.network.into();
+    let password = Zeroizing::new(
+        rpassword::prompt_password("Vault password: ")
+            .map_err(|error| format!("Could not read vault password: {error}"))?,
+    );
+    let secret = unlock_neuron_secret(&args.path, &password)?;
+    drop(password);
+    let account = secret.account()?;
+    let sender = account
+        .address(args.sender_branch.into(), args.sender_index, network)
+        .map_err(|error| error.to_string())?;
+    let prepared = prepare_basic_xudt_transfer(&XudtTransferRequest {
+        node_url: &args.node_url,
+        network,
+        sender: &sender,
+        receiver: &args.receiver,
+        type_args: &args.type_args,
+        amount: args.amount,
+        fee_rate: args.fee_rate,
+        max_fee_shannons: args.max_fee_shannons,
+        max_cells: args.max_cells,
+    })
+    .map_err(|error| error.to_string())?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "action": "xudt_transfer_basic",
+            "network": match args.network { Network::Mainnet => "mainnet", Network::Testnet => "testnet" },
+            "sender": sender,
+            "receiver": args.receiver,
+            "amount": args.amount.to_string(),
+            "type_args": args.type_args,
+            "fee_shannons": prepared.fee_shannons,
+            "indexer_tip_before_build": prepared.indexer_tip_before_build,
+            "signed": false,
+            "broadcast": false,
+            "submit_after_confirmation": action == TransferAction::Send,
+            "transaction": prepared.transaction(),
+        }))
+        .map_err(|error| error.to_string())?
+    );
+    if action == TransferAction::Plan {
+        return Ok(());
+    }
+    confirm_dao_action(action, "xUDT transfer")?;
+    let signed = match secret {
+        NeuronSecret::Mnemonic(phrase) => sign_prepared_transfer(
+            prepared,
+            &phrase,
+            args.sender_branch.into(),
+            args.sender_index,
+            network,
+            &sender,
+            &args.node_url,
+        ),
+        NeuronSecret::Master(master) => sign_prepared_transfer_from_master(
+            prepared,
+            &master,
+            args.sender_branch.into(),
+            args.sender_index,
+            network,
+            &sender,
+            &args.node_url,
+        ),
+    }
+    .map_err(|error| error.to_string())?;
+    let node = ckb_sdk::rpc::CkbRpcClient::new_with_timeout(
+        &args.node_url,
+        std::time::Duration::from_secs(30),
+    )
+    .map_err(|error| error.to_string())?;
+    let cycles = node
+        .estimate_cycles(signed.transaction.inner.clone())
+        .map_err(|error| format!("Signed xUDT transfer failed script validation: {error}"))?;
     if action == TransferAction::Send {
         return submit_validated_transaction(&node, signed.transaction, cycles.cycles.value());
     }

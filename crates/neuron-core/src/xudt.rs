@@ -22,6 +22,18 @@ const DATA_HASH: &str = "50bd8d6680b8b9cf98b73f3c08faf8b2a21914311954118ad6609be
 const MAINNET_DEP: &str = "c07844ce21b38e4b071dd0e1ee3b0e27afd8d7532491327f39b786343f558ab7";
 const TESTNET_DEP: &str = "bf6fb538763efec2a70a6a3dcb7242787087e1030c4e7d86585bc63a9d337f5f";
 
+pub struct XudtTransferRequest<'a> {
+    pub node_url: &'a str,
+    pub network: NetworkType,
+    pub sender: &'a str,
+    pub receiver: &'a str,
+    pub type_args: &'a str,
+    pub amount: u128,
+    pub fee_rate: u64,
+    pub max_fee_shannons: u64,
+    pub max_cells: u32,
+}
+
 pub struct XudtIssueRequest<'a> {
     pub node_url: &'a str,
     pub network: NetworkType,
@@ -38,6 +50,14 @@ pub enum XudtError {
     InvalidAddress,
     #[error("Token amount and fee settings must be greater than zero")]
     InvalidAmount,
+    #[error("Basic xUDT args must be a 36-byte hex value with zero extension flags")]
+    InvalidTypeArgs,
+    #[error("No matching basic xUDT cells are available at this address")]
+    NoTokenCells,
+    #[error("Matching xUDT cells cannot cover the requested token amount")]
+    InsufficientToken,
+    #[error("The cell scan limit must be greater than zero")]
+    InvalidCellLimit,
     #[error("Official xUDT deployment is missing or has a different code hash")]
     Deployment,
     #[error("CKB genesis block is unavailable")]
@@ -62,6 +82,330 @@ pub enum XudtError {
     Chain(#[from] IndexerError),
     #[error("CKB RPC request failed: {0}")]
     Rpc(#[from] ckb_sdk::rpc::RpcError),
+}
+
+pub fn basic_xudt_type_from_args(args: &str) -> Result<Script, XudtError> {
+    let bytes =
+        hex::decode(args.trim_start_matches("0x")).map_err(|_| XudtError::InvalidTypeArgs)?;
+    if bytes.len() != 36 || bytes[32..] != [0; 4] {
+        return Err(XudtError::InvalidTypeArgs);
+    }
+    Ok(Script::new_builder()
+        .code_hash(
+            Byte32::from_slice(&hex::decode(DATA_HASH).expect("fixed hash"))
+                .expect("fixed hash length"),
+        )
+        .hash_type(ScriptHashType::Data1)
+        .args(Bytes::from(bytes))
+        .build())
+}
+
+pub fn prepare_basic_xudt_transfer(
+    request: &XudtTransferRequest<'_>,
+) -> Result<PreparedTransfer, XudtError> {
+    if request.amount == 0 || request.fee_rate == 0 || request.max_fee_shannons == 0 {
+        return Err(XudtError::InvalidAmount);
+    }
+    if request.max_cells == 0 {
+        return Err(XudtError::InvalidCellLimit);
+    }
+    let sender = Address::from_str(request.sender).map_err(|_| XudtError::InvalidAddress)?;
+    let receiver = Address::from_str(request.receiver).map_err(|_| XudtError::InvalidAddress)?;
+    if sender.network() != request.network || receiver.network() != request.network {
+        return Err(XudtError::InvalidAddress);
+    }
+    let sender_lock = Script::from(&sender);
+    let receiver_lock = Script::from(&receiver);
+    if !is_standard(&sender_lock) || !is_standard(&receiver_lock) {
+        return Err(XudtError::InvalidAddress);
+    }
+    let type_script = basic_xudt_type_from_args(request.type_args)?;
+    let source = IndexerAddressSource::connect(request.node_url, request.network, 10)?;
+    let inventory = source.address_inventory(request.sender, request.max_cells)?;
+    let json_type: ckb_jsonrpc_types::Script = type_script.clone().into();
+    let mut selected = Vec::new();
+    let mut total = 0u128;
+    let tx_deps = DefaultTransactionDependencyProvider::new(request.node_url, 10);
+    for summary in inventory.cells {
+        if summary.type_script.as_ref() != Some(&json_type) {
+            continue;
+        }
+        if summary.data_bytes != 16 {
+            return Err(XudtError::UnexpectedTransaction);
+        }
+        let out_point = OutPoint::from(summary.out_point);
+        let cell = tx_deps
+            .get_cell(&out_point)
+            .map_err(|error| XudtError::InputLookup(error.to_string()))?;
+        let data = tx_deps
+            .get_cell_data(&out_point)
+            .map_err(|error| XudtError::InputLookup(error.to_string()))?;
+        if cell.lock() != sender_lock
+            || cell.type_().to_opt().as_ref() != Some(&type_script)
+            || data.len() != 16
+        {
+            return Err(XudtError::UnexpectedTransaction);
+        }
+        let token_amount = u128::from_le_bytes(data.as_ref().try_into().expect("16 checked bytes"));
+        total = total
+            .checked_add(token_amount)
+            .ok_or(XudtError::CapacityOverflow)?;
+        selected.push((out_point, cell, token_amount));
+        if total >= request.amount {
+            break;
+        }
+    }
+    if selected.is_empty() {
+        return Err(XudtError::NoTokenCells);
+    }
+    if total < request.amount {
+        return Err(XudtError::InsufficientToken);
+    }
+    let node = CkbRpcClient::new_with_timeout(request.node_url, std::time::Duration::from_secs(15))
+        .map_err(|_| XudtError::ClientConfiguration)?;
+    let xudt_dep = verify_deployment(&node, request.network)?;
+    let genesis = node
+        .get_block_by_number(0u64.into())?
+        .ok_or(XudtError::MissingGenesis)?;
+    let deps = DefaultCellDepResolver::from_genesis(&BlockView::from(genesis))
+        .map_err(|_| XudtError::LockDependency)?;
+    let headers = DefaultHeaderDepResolver::new(request.node_url);
+    let mut collector = DefaultCellCollector::new_with_timeout(
+        request.node_url,
+        std::time::Duration::from_secs(15),
+    )
+    .map_err(|_| XudtError::ClientConfiguration)?;
+    collector.set_acceptable_indexer_leftbehind(10);
+    let (tx, fee) = build_transfer(
+        sender_lock,
+        receiver_lock,
+        type_script,
+        selected,
+        request.amount,
+        request.fee_rate,
+        xudt_dep,
+        &mut collector,
+        &deps,
+        &headers,
+        &tx_deps,
+    )?;
+    if fee > request.max_fee_shannons {
+        return Err(XudtError::FeeTooHigh {
+            actual: fee,
+            limit: request.max_fee_shannons,
+        });
+    }
+    Ok(PreparedTransfer {
+        fee_shannons: fee,
+        indexer_tip_before_build: source.initial_indexer_tip(),
+        unsigned: tx,
+    })
+}
+
+type SelectedTokenCell = (OutPoint, CellOutput, u128);
+
+#[allow(clippy::too_many_arguments)]
+fn build_transfer(
+    sender_lock: Script,
+    receiver_lock: Script,
+    type_script: Script,
+    selected: Vec<SelectedTokenCell>,
+    amount: u128,
+    fee_rate: u64,
+    xudt_dep: CellDep,
+    collector: &mut dyn ckb_sdk::traits::CellCollector,
+    deps: &dyn CellDepResolver,
+    headers: &dyn ckb_sdk::traits::HeaderDepResolver,
+    tx_deps: &dyn TransactionDependencyProvider,
+) -> Result<(TransactionView, u64), XudtError> {
+    let selected_amount = selected
+        .iter()
+        .try_fold(0u128, |sum, (_, _, value)| sum.checked_add(*value))
+        .ok_or(XudtError::CapacityOverflow)?;
+    let remainder = selected_amount
+        .checked_sub(amount)
+        .ok_or(XudtError::InsufficientToken)?;
+    let mut inputs = Vec::new();
+    let mut selected_outpoints = Vec::new();
+    for (out_point, _, _) in &selected {
+        inputs.push(ckb_types::packed::CellInput::new(out_point.clone(), 0));
+        selected_outpoints.push(out_point.clone());
+    }
+    let expected_receiver = receiver_lock.clone();
+    let mut outputs = Vec::new();
+    let mut outputs_data = Vec::new();
+    for (lock, value) in [(receiver_lock, amount), (sender_lock.clone(), remainder)] {
+        if value == 0 {
+            continue;
+        }
+        let data = Bytes::copy_from_slice(&value.to_le_bytes());
+        let output = CellOutput::new_builder()
+            .lock(lock)
+            .type_(Some(type_script.clone()).pack())
+            .build();
+        let occupied = output
+            .occupied_capacity(
+                Capacity::bytes(data.len()).map_err(|_| XudtError::OccupiedCapacity)?,
+            )
+            .map_err(|_| XudtError::OccupiedCapacity)?
+            .as_u64();
+        outputs.push(output.as_builder().capacity(occupied).build());
+        outputs_data.push(data.pack());
+    }
+    let lock_dep = deps
+        .resolve(&sender_lock)
+        .ok_or(XudtError::LockDependency)?;
+    let placeholder = WitnessArgs::new_builder()
+        .lock(Some(Bytes::from(vec![0u8; 65])).pack())
+        .build();
+    let mut witnesses = vec![Bytes::default().pack(); inputs.len()];
+    witnesses[0] = placeholder.as_bytes().pack();
+    let base = TransactionBuilder::default()
+        .cell_dep(xudt_dep.clone())
+        .cell_dep(lock_dep)
+        .set_inputs(inputs)
+        .set_outputs(outputs)
+        .set_outputs_data(outputs_data)
+        .set_witnesses(witnesses)
+        .build();
+    let mut balancer = CapacityBalancer::new_simple(sender_lock.clone(), placeholder, fee_rate);
+    let tx = balancer
+        .balance_tx_capacity(&base, collector, tx_deps, deps, headers)
+        .map_err(|error| XudtError::Balance(error.to_string()))?;
+    let fee = validate_transfer(
+        &tx,
+        &sender_lock,
+        &expected_receiver,
+        &type_script,
+        &selected_outpoints,
+        selected_amount,
+        amount,
+        &xudt_dep,
+        tx_deps,
+        fee_rate,
+    )?;
+    Ok((tx, fee))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_transfer(
+    tx: &TransactionView,
+    sender_lock: &Script,
+    receiver_lock: &Script,
+    type_script: &Script,
+    selected_outpoints: &[OutPoint],
+    selected_amount: u128,
+    amount: u128,
+    xudt_dep: &CellDep,
+    tx_deps: &dyn TransactionDependencyProvider,
+    fee_rate: u64,
+) -> Result<u64, XudtError> {
+    let remainder = selected_amount - amount;
+    let token_outputs = if remainder == 0 { 1 } else { 2 };
+    if tx.inputs().is_empty()
+        || tx.outputs().len() < token_outputs
+        || tx.outputs().len() > token_outputs + 1
+        || !tx.cell_deps().into_iter().any(|dep| dep == *xudt_dep)
+    {
+        return Err(XudtError::UnexpectedTransaction);
+    }
+    if tx.inputs().len() < selected_outpoints.len()
+        || !tx
+            .inputs()
+            .into_iter()
+            .zip(selected_outpoints)
+            .all(|(input, expected)| input.previous_output() == *expected)
+    {
+        return Err(XudtError::UnexpectedTransaction);
+    }
+    let mut input_capacity = 0u64;
+    let mut input_tokens = 0u128;
+    for (index, input) in tx.inputs().into_iter().enumerate() {
+        let since: u64 = input.since().unpack();
+        if since != 0 {
+            return Err(XudtError::UnexpectedTransaction);
+        }
+        let cell = tx_deps
+            .get_cell(&input.previous_output())
+            .map_err(|error| XudtError::InputLookup(error.to_string()))?;
+        let data = tx_deps
+            .get_cell_data(&input.previous_output())
+            .map_err(|error| XudtError::InputLookup(error.to_string()))?;
+        if cell.lock() != *sender_lock {
+            return Err(XudtError::UnexpectedTransaction);
+        }
+        if cell.type_().to_opt().as_ref() == Some(type_script) && data.len() == 16 {
+            if index >= selected_outpoints.len() {
+                return Err(XudtError::UnexpectedTransaction);
+            }
+            let value = u128::from_le_bytes(data.as_ref().try_into().expect("16 checked bytes"));
+            input_tokens = input_tokens
+                .checked_add(value)
+                .ok_or(XudtError::CapacityOverflow)?;
+        } else if cell.type_().to_opt().is_some() || !data.is_empty() {
+            return Err(XudtError::UnexpectedTransaction);
+        }
+        input_capacity = input_capacity
+            .checked_add(cell.capacity().unpack())
+            .ok_or(XudtError::CapacityOverflow)?;
+    }
+    if input_tokens != selected_amount {
+        return Err(XudtError::UnexpectedTransaction);
+    }
+    for (index, output) in tx.outputs().into_iter().enumerate() {
+        if index < token_outputs {
+            if output.type_().to_opt().as_ref() != Some(type_script) {
+                return Err(XudtError::UnexpectedTransaction);
+            }
+            let expected_lock = if index == 0 {
+                receiver_lock
+            } else {
+                sender_lock
+            };
+            if &output.lock() != expected_lock {
+                return Err(XudtError::UnexpectedTransaction);
+            }
+            let expected = if index == 0 { amount } else { remainder };
+            if tx
+                .outputs_data()
+                .get(index)
+                .is_none_or(|data| data.raw_data().as_ref() != expected.to_le_bytes())
+            {
+                return Err(XudtError::UnexpectedTransaction);
+            }
+            if output
+                .occupied_capacity(Capacity::bytes(16).map_err(|_| XudtError::OccupiedCapacity)?)
+                .map_err(|_| XudtError::OccupiedCapacity)?
+                .as_u64()
+                > output.capacity().unpack()
+            {
+                return Err(XudtError::OccupiedCapacity);
+            }
+        } else if output.lock() != *sender_lock
+            || output.type_().to_opt().is_some()
+            || tx
+                .outputs_data()
+                .get(index)
+                .is_none_or(|data| !data.raw_data().is_empty())
+        {
+            return Err(XudtError::UnexpectedTransaction);
+        }
+    }
+    let output_capacity = tx
+        .outputs()
+        .into_iter()
+        .try_fold(0u64, |sum, cell| sum.checked_add(cell.capacity().unpack()))
+        .ok_or(XudtError::CapacityOverflow)?;
+    let fee = input_capacity
+        .checked_sub(output_capacity)
+        .ok_or(XudtError::CapacityOverflow)?;
+    let required = FeeRate::from_u64(fee_rate)
+        .fee(tx.data().as_reader().serialized_size_in_block() as u64)
+        .as_u64();
+    if fee < required {
+        return Err(XudtError::UnexpectedTransaction);
+    }
+    Ok(fee)
 }
 
 pub fn basic_xudt_type(sender_lock: &Script) -> Script {
@@ -356,5 +700,88 @@ mod tests {
             .raw_data();
         assert_eq!(&args[0..32], lock.calc_script_hash().as_slice());
         assert_eq!(&args[32..], &[0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn basic_transfer_sums_multiple_cells_and_preserves_remainder() {
+        let sender = Script::new_builder()
+            .code_hash(SIGHASH_TYPE_HASH.pack())
+            .hash_type(ScriptHashType::Type)
+            .args(Bytes::from(vec![1; 20]))
+            .build();
+        let receiver = sender
+            .clone()
+            .as_builder()
+            .args(Bytes::from(vec![2; 20]))
+            .build();
+        let type_script = basic_xudt_type(&sender);
+        let mut context = Context::default();
+        let mut selected = Vec::new();
+        for value in [6u128, 7] {
+            let out_point = random_out_point();
+            let cell = CellOutput::new_builder()
+                .capacity(146 * 100_000_000u64)
+                .lock(sender.clone())
+                .type_(Some(type_script.clone()).pack())
+                .build();
+            context.add_live_cell(
+                ckb_types::packed::CellInput::new(out_point.clone(), 0),
+                cell.clone(),
+                Bytes::copy_from_slice(&value.to_le_bytes()),
+                None,
+            );
+            selected.push((out_point, cell, value));
+        }
+        context.add_simple_live_cell(random_out_point(), sender.clone(), Some(500 * 100_000_000));
+        let lock_dep = CellDep::new_builder()
+            .out_point(random_out_point())
+            .dep_type(DepType::Code)
+            .build();
+        context.add_cell_dep(
+            lock_dep.clone(),
+            CellOutput::default(),
+            Bytes::default(),
+            None,
+        );
+        context.add_cell_dep_map(ScriptId::from(&sender), lock_dep);
+        let xudt_dep = CellDep::new_builder()
+            .out_point(random_out_point())
+            .dep_type(DepType::Code)
+            .build();
+        context.add_cell_dep(
+            xudt_dep.clone(),
+            CellOutput::default(),
+            Bytes::default(),
+            None,
+        );
+        let (tx, fee) = build_transfer(
+            sender.clone(),
+            receiver.clone(),
+            type_script.clone(),
+            selected,
+            10,
+            1_000,
+            xudt_dep,
+            &mut context.to_live_cells_context(),
+            &context,
+            &context,
+            &context,
+        )
+        .unwrap();
+        assert_eq!(tx.outputs().len(), 3);
+        assert_eq!(tx.output(0).unwrap().lock(), receiver);
+        assert_eq!(tx.output(1).unwrap().lock(), sender);
+        assert_eq!(
+            tx.outputs_data().get(0).unwrap().raw_data().as_ref(),
+            10u128.to_le_bytes()
+        );
+        assert_eq!(
+            tx.outputs_data().get(1).unwrap().raw_data().as_ref(),
+            3u128.to_le_bytes()
+        );
+        assert!(fee > 0);
+        let mut invalid = type_script.args().raw_data().to_vec();
+        invalid[32] = 1;
+        assert!(basic_xudt_type_from_args(&hex::encode(invalid)).is_err());
     }
 }
