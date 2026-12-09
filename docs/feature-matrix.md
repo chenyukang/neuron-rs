@@ -10,8 +10,8 @@ gate passes. Offline CLI fixtures are marked as partial.
 | --- | --- | --- | --- |
 | Mnemonic wallet creation and import | `services/wallets.ts`, `components/ImportMnemonic` | CLI vault and matching account-0 addresses | Desktop create, import, backup drill |
 | Keystore import/export and recovery | `components/ImportKeystore`, `services/wallets.ts` | Lumos v3 import to separate signing vault with address and signature fixtures | Desktop import, backup and rollback drill, security review |
-| HD receiving and change addresses | `services/addresses.ts` | Two-branch derivation and gap discovery | Funded account-wide recovery fixture |
-| Watch-only accounts | `services/wallets.ts` | Public account descriptor and scans | Desktop account import and persistence |
+| HD receiving and change addresses | `services/addresses.ts` | Two-branch derivation and gap discovery; funded testnet CLI scan found four used addresses including a spent one | Independent backup recovery and desktop acceptance |
+| Watch-only accounts | `services/wallets.ts` | Public account descriptor and scans; desktop imports and persists one descriptor and scans HD branches | Multiple accounts, live desktop acceptance |
 | Ledger wallet | `services/hardware/ledger.ts`, `components/ImportHardware` | Absent | Device-backed address and signing tests |
 | Balance and receive | `services/cells.ts`, `components/Balance` | Account-wide read-only inventory with non-atomic tips; CLI receive | Snapshot-capable balance and desktop receive |
 | Plain CKB send and send all | `services/tx/transaction-generator.ts`, `components/SendFieldset` | Funded testnet send and single-address send all committed; official post-quantum receiver supported | Desktop flow and independent security review |

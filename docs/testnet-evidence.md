@@ -22,6 +22,14 @@ two plain cells at address 2. The observed amounts reconcile with both
 transaction plans and their fees. The standard address and post-quantum
 address were derived from different secrets.
 
+On 2026-12-09, the same wallet's public descriptor completed a full-node
+account discovery at indexer block 23,325,456. It scanned 24 receiving
+addresses and 20 change addresses with a 20-address unused gap. Receiving
+indices 0, 1, 2, and 3 were detected; index 1 had spent history but zero
+live capacity. No change addresses were used. The four discovered locks held
+949,999,996,981 shannons at that observation. This is a sequential scan,
+not an atomic chain snapshot, and it does not test the desktop interaction.
+
 The DAO claim plan calculated a maximum withdrawal of 50,000,002,733 shannons
 and a 468 shannon transaction fee. At inspection, the chain was in epoch
 14,332 and the unlock was epoch 14,512. `dao-claim-send` exited with an
