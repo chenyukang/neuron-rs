@@ -48,6 +48,22 @@ pub fn generate_testnet_post_quantum_key(
     Ok(descriptor)
 }
 
+/// Read a Neuron/Lumos keystore and create a separate encrypted master-key vault.
+pub fn import_testnet_legacy_keystore(
+    source: &Path,
+    destination: &Path,
+    source_password: &str,
+    new_password: &str,
+) -> Result<AccountDescriptor, String> {
+    let master = neuron_vault::read_legacy_master_key(source, source_password)
+        .map_err(|error| error.to_string())?;
+    let account = NeuronAccount::from_master_key(&master).map_err(|error| error.to_string())?;
+    let descriptor = AccountDescriptor::neuron(&account, DescriptorNetwork::Testnet);
+    neuron_vault::create_neuron_master_key(destination, &master, new_password)
+        .map_err(|error| error.to_string())?;
+    Ok(descriptor)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -129,5 +145,42 @@ mod tests {
         let saved = std::fs::read(&path).unwrap();
         assert!(generate_testnet_post_quantum_key(&path, "long test password").is_err());
         assert_eq!(std::fs::read(&path).unwrap(), saved);
+    }
+
+    #[test]
+    fn legacy_keystore_import_recovers_same_identity_without_touching_source() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("legacy.json");
+        let source_bytes =
+            include_bytes!("../../neuron-vault/tests/fixtures/legacy-lumos-0.23.json");
+        std::fs::write(&source, source_bytes).unwrap();
+        let destination = temp.path().join("new-vault.json");
+        let descriptor = import_testnet_legacy_keystore(
+            &source,
+            &destination,
+            "fixture-password",
+            "long test password",
+        )
+        .unwrap();
+        let master =
+            neuron_vault::unlock_neuron_master_key(&destination, "long test password").unwrap();
+        let recovered = NeuronAccount::from_master_key(&master).unwrap();
+        assert_eq!(
+            descriptor.to_json().unwrap(),
+            AccountDescriptor::neuron(&recovered, DescriptorNetwork::Testnet)
+                .to_json()
+                .unwrap()
+        );
+        assert_eq!(std::fs::read(&source).unwrap(), source_bytes);
+        assert!(
+            import_testnet_legacy_keystore(
+                &source,
+                &destination,
+                "fixture-password",
+                "long test password"
+            )
+            .is_err()
+        );
+        assert_eq!(std::fs::read(&source).unwrap(), source_bytes);
     }
 }
