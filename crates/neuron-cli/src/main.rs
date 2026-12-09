@@ -986,8 +986,16 @@ struct AcpSudtWithdrawArgs {
     node_url: String,
     #[arg(long, value_enum)]
     network: Network,
-    #[arg(long, help = "Exact sUDT type args in hex (32 bytes)")]
+    #[arg(
+        long,
+        help = "Exact token type args in hex (32 bytes for sUDT, 36 for basic xUDT)"
+    )]
     type_args: String,
+    #[arg(
+        long,
+        help = "Token units to withdraw; omitted means the full ACP balance"
+    )]
+    amount: Option<u128>,
     #[arg(long, default_value_t = 1_000)]
     fee_rate: u64,
     #[arg(long, default_value_t = 100_000_000)]
@@ -3548,6 +3556,7 @@ fn run_acp_token_withdraw(
         network,
         owner: &owner,
         type_args: &args.type_args,
+        amount: args.amount,
         fee_rate: args.fee_rate,
         max_fee_shannons: args.max_fee_shannons,
         max_cells: args.max_cells,
@@ -3567,6 +3576,7 @@ fn run_acp_token_withdraw(
             "owner": owner,
             "acp_address": acp,
             "type_args": args.type_args,
+            "amount": args.amount.map(|value| value.to_string()),
             "fee_shannons": prepared.fee_shannons,
             "indexer_tip_before_build": prepared.indexer_tip_before_build,
             "signed": false,

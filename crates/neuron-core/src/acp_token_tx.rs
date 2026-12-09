@@ -38,6 +38,8 @@ pub struct AcpSudtWithdrawRequest<'a> {
     pub network: NetworkType,
     pub owner: &'a str,
     pub type_args: &'a str,
+    /// None withdraws the entire typed cell; Some leaves the remaining units at ACP.
+    pub amount: Option<u128>,
     pub fee_rate: u64,
     pub max_fee_shannons: u64,
     pub max_cells: u32,
@@ -81,6 +83,8 @@ pub enum AcpSudtWithdrawError {
     InvalidOwner,
     #[error("Fee settings and cell limit must be greater than zero")]
     InvalidSettings,
+    #[error("Withdrawal amount must be positive and no greater than the ACP token balance")]
+    InvalidAmount,
     #[error("Exactly one existing ACP cell of this token type is required")]
     AcpCellCount,
     #[error("The ACP cell changed during planning")]
@@ -163,6 +167,12 @@ fn prepare_acp_token_withdrawal(
     {
         return Err(AcpSudtWithdrawError::StaleCell);
     }
+    let balance = u128::from_le_bytes(acp_data.as_ref().try_into().expect("16 checked bytes"));
+    let amount = request.amount.unwrap_or(balance);
+    if amount == 0 || amount > balance {
+        return Err(AcpSudtWithdrawError::InvalidAmount);
+    }
+    let remainder = balance - amount;
     let node = CkbRpcClient::new_with_timeout(request.node_url, std::time::Duration::from_secs(15))
         .map_err(|error| AcpSudtWithdrawError::Build(error.to_string()))?;
     let acp_dep =
@@ -194,15 +204,20 @@ fn prepare_acp_token_withdrawal(
         .as_builder()
         .lock(owner_lock.clone())
         .build();
-    let base = TransactionBuilder::default()
+    let mut base = TransactionBuilder::default()
         .cell_dep(acp_dep.clone())
         .cell_dep(token_dep.clone())
         .cell_dep(owner_dep.clone())
         .input(CellInput::new(acp_point.clone(), 0))
         .output(owner_output.clone())
-        .output_data(acp_data.clone().pack())
-        .witness(placeholder.as_bytes().pack())
-        .build();
+        .output_data(Bytes::copy_from_slice(&amount.to_le_bytes()).pack())
+        .witness(placeholder.as_bytes().pack());
+    if remainder > 0 {
+        base = base
+            .output(acp_cell.clone())
+            .output_data(Bytes::copy_from_slice(&remainder.to_le_bytes()).pack());
+    }
+    let base = base.build();
     let mut collector = DefaultCellCollector::new_with_timeout(
         request.node_url,
         std::time::Duration::from_secs(15),
@@ -220,10 +235,10 @@ fn prepare_acp_token_withdrawal(
     let output_data = tx.outputs_data().into_iter().collect::<Vec<_>>();
     if inputs.len() < 2
         || outputs.is_empty()
-        || outputs.len() > 2
+        || outputs.len() > if remainder > 0 { 3 } else { 2 }
         || inputs[0].previous_output() != acp_point
         || outputs[0] != owner_output
-        || output_data[0].raw_data() != acp_data
+        || output_data[0].raw_data().as_ref() != amount.to_le_bytes()
         || !tx.cell_deps().into_iter().any(|dep| dep == acp_dep)
         || !tx.cell_deps().into_iter().any(|dep| dep == token_dep)
         || !tx.cell_deps().into_iter().any(|dep| dep == owner_dep)
@@ -251,10 +266,21 @@ fn prepare_acp_token_withdrawal(
             .checked_add(cell.capacity().unpack())
             .ok_or(AcpSudtWithdrawError::Overflow)?;
     }
-    if outputs.len() == 2
-        && (outputs[1].lock() != owner_lock
-            || outputs[1].type_().to_opt().is_some()
-            || !output_data[1].raw_data().is_empty())
+    let change_index = if remainder > 0 {
+        if outputs.len() < 2
+            || outputs[1] != acp_cell
+            || output_data[1].raw_data().as_ref() != remainder.to_le_bytes()
+        {
+            return Err(AcpSudtWithdrawError::UnexpectedTransaction);
+        }
+        2
+    } else {
+        1
+    };
+    if outputs.len() > change_index
+        && (outputs[change_index].lock() != owner_lock
+            || outputs[change_index].type_().to_opt().is_some()
+            || !output_data[change_index].raw_data().is_empty())
     {
         return Err(AcpSudtWithdrawError::UnexpectedTransaction);
     }
@@ -575,6 +601,7 @@ mod tests {
             network: NetworkType::Testnet,
             owner: "invalid",
             type_args: "invalid",
+            amount: None,
             fee_rate: 0,
             max_fee_shannons: 1000,
             max_cells: 100,

@@ -137,6 +137,37 @@ unchanged 250,000 units at index 3, this preserves the issued 1,000,000
 units. The temporary public RPC failed once before the deposit review was
 shown; a fresh plan then succeeded without a duplicate submission.
 
+A second basic xUDT ACP cell was created with 100 units in transaction
+`0xdb95c4308787fd40498ce6ac6c6cf7f02ec2ae45f765804baaeceeb74d4587ab`
+(block 23,330,718; 924-shannon fee). Receiving index 4 needed another
+100 CKB of plain capacity for a partial withdrawal, supplied by transaction
+`0xad835e1213d52bac036f8ab71e8c3c734e0ad6667f817fbb6209828b76a7f8ef`
+(block 23,330,744; 464-shannon fee). With `--amount 40`, the owner signed a
+transaction that created a 40-unit standard xUDT cell and recreated the
+146 CKB ACP cell with 60 units. The node validated the scripts at 3,271,790
+cycles; transaction
+`0xafeae6b3991b0b9bc8713468a7ab77f5434982d13f8e891d080362eae1547682`
+committed in block 23,330,767 with a 1,046-shannon fee. Indexer tips
+23,330,773–23,330,774 showed 60 xUDT units at ACP and 150 at the owner
+standard lock. A duplicate first-cell creation plan and a 61-unit owner
+withdrawal plan both failed before signing or submission.
+
+The sUDT partial path used the same owner key. A 100-unit sUDT ACP cell
+was created in transaction
+`0x43a7f573c151453277271f337e3f89f7590529bacea2b1769dcda3f1cbfa839a`
+(block 23,330,834; 864-shannon fee), alongside the existing xUDT ACP cell.
+The owner received another 200 CKB of plain capacity in transaction
+`0xde1cc7aa789315c08a06d6eb44b5721b7afafcc0f06514e05ca4c3d16e9a571d`
+(block 23,330,839; 516-shannon fee). A 40-unit partial withdrawal then
+committed as transaction
+`0x93c0ecc8620aaebed17e9ca75c2e0a827e7ae79ecc933398b2b7f8be84ec85d8`
+in block 23,330,848, with a 1,038-shannon fee and 3,254,537 validated
+script cycles. At indexer tip 23,330,854, ACP held 60 sUDT and 60 xUDT
+units in separate typed cells; receiving index 4 held 55 sUDT and 150 xUDT
+units. The sUDT plan and send had identical outputs and fee, though the
+balancer ordered the two plain funding inputs differently, producing a
+different final transaction hash.
+
 | Step | Transaction hash | Block | Observed result |
 | --- | --- | ---: | --- |
 | Faucet funding | `0xfda9b52fc70b44b7bcc1e8dd1ccb4ff75e2e1cd561a47004e65d6cf6ff85ffc5` | 23317600 | Address 0 held 10,000 CKB |
