@@ -95,7 +95,14 @@ pub fn sign_prepared_cheque_claim(
     node_url: &str,
 ) -> Result<SignedTransfer, SignError> {
     let key = derive_key(phrase, branch, index)?;
-    sign_cheque_claim_with_key(prepared, key, network, receiver, node_url)
+    sign_cheque_with_key(
+        prepared,
+        key,
+        network,
+        receiver,
+        node_url,
+        AcpSigning::ChequeClaim,
+    )
 }
 
 pub fn sign_prepared_cheque_claim_from_master(
@@ -108,15 +115,63 @@ pub fn sign_prepared_cheque_claim_from_master(
     node_url: &str,
 ) -> Result<SignedTransfer, SignError> {
     let key = derive_key_from_master(master, branch, index)?;
-    sign_cheque_claim_with_key(prepared, key, network, receiver, node_url)
+    sign_cheque_with_key(
+        prepared,
+        key,
+        network,
+        receiver,
+        node_url,
+        AcpSigning::ChequeClaim,
+    )
 }
 
-fn sign_cheque_claim_with_key(
+pub fn sign_prepared_cheque_withdrawal(
+    prepared: PreparedTransfer,
+    phrase: &str,
+    branch: Branch,
+    index: u32,
+    network: NetworkType,
+    sender: &str,
+    node_url: &str,
+) -> Result<SignedTransfer, SignError> {
+    let key = derive_key(phrase, branch, index)?;
+    sign_cheque_with_key(
+        prepared,
+        key,
+        network,
+        sender,
+        node_url,
+        AcpSigning::ChequeWithdraw,
+    )
+}
+
+pub fn sign_prepared_cheque_withdrawal_from_master(
+    prepared: PreparedTransfer,
+    master: &[u8; 64],
+    branch: Branch,
+    index: u32,
+    network: NetworkType,
+    sender: &str,
+    node_url: &str,
+) -> Result<SignedTransfer, SignError> {
+    let key = derive_key_from_master(master, branch, index)?;
+    sign_cheque_with_key(
+        prepared,
+        key,
+        network,
+        sender,
+        node_url,
+        AcpSigning::ChequeWithdraw,
+    )
+}
+
+fn sign_cheque_with_key(
     prepared: PreparedTransfer,
     key: secp256k1::SecretKey,
     network: NetworkType,
-    receiver: &str,
+    signer_address: &str,
     node_url: &str,
+    mode: AcpSigning,
 ) -> Result<SignedTransfer, SignError> {
     let tx_deps = DefaultTransactionDependencyProvider::new(node_url, 10);
     let signed = sign_view_with_key_mode(
@@ -124,8 +179,8 @@ fn sign_cheque_claim_with_key(
         &tx_deps,
         key,
         network,
-        receiver,
-        AcpSigning::ChequeClaim,
+        signer_address,
+        mode,
     )?;
     Ok(SignedTransfer {
         transaction: JsonTransactionView::from(signed),
@@ -182,6 +237,7 @@ enum AcpSigning {
     Deposit,
     Owner,
     ChequeClaim,
+    ChequeWithdraw,
 }
 
 pub(crate) fn sign_acp_view(
@@ -300,18 +356,26 @@ fn sign_view_with_key_mode(
             Box::new(AcpUnlocker::from(Box::new(acp_signer) as Box<_>)),
         );
     }
-    if matches!(acp_signing, AcpSigning::ChequeClaim) {
+    if matches!(
+        acp_signing,
+        AcpSigning::ChequeClaim | AcpSigning::ChequeWithdraw
+    ) {
         let code_hash = match network {
             NetworkType::Mainnet => crate::cheque::MAINNET_CHEQUE_CODE_HASH,
             NetworkType::Testnet => crate::cheque::TESTNET_CHEQUE_CODE_HASH,
             _ => return Err(SignError::WrongSender),
         };
         let code_hash = ckb_types::H256::from_str(code_hash).expect("fixed cheque hash");
+        let action = if matches!(acp_signing, AcpSigning::ChequeClaim) {
+            ChequeAction::Claim
+        } else {
+            ChequeAction::Withdraw
+        };
         unlockers.insert(
             ScriptId::new_type(code_hash),
             Box::new(ChequeUnlocker::from((
                 Box::new(SecpCkbRawKeySigner::new_with_secret_keys(vec![key])) as Box<_>,
-                ChequeAction::Claim,
+                action,
             ))),
         );
     }

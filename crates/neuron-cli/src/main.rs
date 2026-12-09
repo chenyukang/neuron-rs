@@ -6,10 +6,10 @@ use ckb_types::packed::{Byte32, OutPoint};
 use ckb_types::prelude::*;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use neuron_core::{
-    AccountDescriptor, AddressActivitySource, Branch, ChequeClaimRequest, DaoClaimRequest,
-    DaoDepositRequest, DaoPrepareRequest, DescriptorNetwork, DiscoveryOptions, DiscoveryReport,
-    IndexerAddressSource, LightClientAddressSource, MessageSignatureFormat, MultisigPolicy,
-    MultisigSigner, MultisigTransferRequest, MultisigVersion, NeuronAccount,
+    AccountDescriptor, AddressActivitySource, Branch, ChequeClaimRequest, ChequeWithdrawRequest,
+    DaoClaimRequest, DaoDepositRequest, DaoPrepareRequest, DescriptorNetwork, DiscoveryOptions,
+    DiscoveryReport, IndexerAddressSource, LightClientAddressSource, MessageSignatureFormat,
+    MultisigPolicy, MultisigSigner, MultisigTransferRequest, MultisigVersion, NeuronAccount,
     OfflineMultisigPackage, OfflinePlainTransferPackage, OfflinePostQuantumPackage,
     OfflineSignedPlainTransfer, PostQuantumKey, RecoveryRequirement, SendAllRequest,
     TransferRequest, XudtIssueRequest, XudtTransferRequest, acp_address_for_standard,
@@ -17,14 +17,16 @@ use neuron_core::{
     create_offline_post_quantum_package, discover_account, fee_quote, merge_account_dao,
     merge_account_history, merge_account_inventories, prepare_acp_creation_selected,
     prepare_acp_deposit, prepare_acp_withdrawal, prepare_basic_sudt_cheque_claim,
-    prepare_basic_sudt_cheque_issue, prepare_basic_sudt_issue, prepare_basic_sudt_transfer,
-    prepare_basic_xudt_issue, prepare_basic_xudt_transfer, prepare_dao_claim, prepare_dao_deposit,
-    prepare_dao_withdrawal, prepare_multisig_funding, prepare_multisig_transfer,
-    prepare_post_quantum_transfer_excluding, prepare_send_all_selected, prepare_transfer_selected,
-    sign_neuron_message, sign_neuron_message_from_master, sign_prepared_acp_deposit,
+    prepare_basic_sudt_cheque_issue, prepare_basic_sudt_cheque_withdrawal,
+    prepare_basic_sudt_issue, prepare_basic_sudt_transfer, prepare_basic_xudt_issue,
+    prepare_basic_xudt_transfer, prepare_dao_claim, prepare_dao_deposit, prepare_dao_withdrawal,
+    prepare_multisig_funding, prepare_multisig_transfer, prepare_post_quantum_transfer_excluding,
+    prepare_send_all_selected, prepare_transfer_selected, sign_neuron_message,
+    sign_neuron_message_from_master, sign_prepared_acp_deposit,
     sign_prepared_acp_deposit_from_master, sign_prepared_acp_withdrawal,
     sign_prepared_acp_withdrawal_from_master, sign_prepared_cheque_claim,
-    sign_prepared_cheque_claim_from_master, sign_prepared_dao_claim,
+    sign_prepared_cheque_claim_from_master, sign_prepared_cheque_withdrawal,
+    sign_prepared_cheque_withdrawal_from_master, sign_prepared_dao_claim,
     sign_prepared_dao_claim_from_master, sign_prepared_dao_deposit,
     sign_prepared_dao_deposit_from_master, sign_prepared_dao_withdrawal,
     sign_prepared_dao_withdrawal_from_master, sign_prepared_multisig_transfer,
@@ -631,6 +633,12 @@ enum WalletCommand {
     ChequeClaimSign(ChequeClaimArgs),
     /// Claim an sUDT Cheque on testnet.
     ChequeClaimSend(ChequeClaimArgs),
+    /// Plan sender withdrawal after the Cheque's six-epoch delay.
+    ChequeWithdrawPlan(ChequeWithdrawArgs),
+    /// Review and sign a mature Cheque sender withdrawal.
+    ChequeWithdrawSign(ChequeWithdrawArgs),
+    /// Withdraw a mature sUDT Cheque on testnet.
+    ChequeWithdrawSend(ChequeWithdrawArgs),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -901,6 +909,29 @@ struct ChequeClaimArgs {
     receiver_index: u32,
     #[arg(long, value_enum, default_value_t = BranchArg::Receiving)]
     receiver_branch: BranchArg,
+}
+
+#[derive(Args)]
+struct ChequeWithdrawArgs {
+    path: PathBuf,
+    #[arg(long)]
+    node_url: String,
+    #[arg(long, value_enum)]
+    network: Network,
+    #[arg(long, help = "Standard Cheque recipient address")]
+    receiver: String,
+    #[arg(long, help = "Exact sUDT type args in hex (32 bytes)")]
+    type_args: String,
+    #[arg(long, default_value_t = 1_000)]
+    fee_rate: u64,
+    #[arg(long, default_value_t = 100_000_000)]
+    max_fee_shannons: u64,
+    #[arg(long, default_value_t = 1_000)]
+    max_cells: u32,
+    #[arg(long, default_value_t = 0)]
+    sender_index: u32,
+    #[arg(long, value_enum, default_value_t = BranchArg::Receiving)]
+    sender_branch: BranchArg,
 }
 
 #[derive(Args)]
@@ -2418,6 +2449,9 @@ fn run_wallet(command: WalletCommand) -> Result<(), String> {
         WalletCommand::ChequeClaimPlan(args) => run_cheque_claim(args, TransferAction::Plan)?,
         WalletCommand::ChequeClaimSign(args) => run_cheque_claim(args, TransferAction::Sign)?,
         WalletCommand::ChequeClaimSend(args) => run_cheque_claim(args, TransferAction::Send)?,
+        WalletCommand::ChequeWithdrawPlan(args) => run_cheque_withdraw(args, TransferAction::Plan)?,
+        WalletCommand::ChequeWithdrawSign(args) => run_cheque_withdraw(args, TransferAction::Sign)?,
+        WalletCommand::ChequeWithdrawSend(args) => run_cheque_withdraw(args, TransferAction::Send)?,
     }
     Ok(())
 }
@@ -3297,6 +3331,116 @@ fn run_token_issue(
             )
         })?;
     if action == TransferAction::Send {
+        return submit_validated_transaction(&node, signed.transaction, cycles.cycles.value());
+    }
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "signed": true,
+            "broadcast": false,
+            "script_cycles": cycles.cycles.value(),
+            "fee_shannons": signed.fee_shannons,
+            "transaction": signed.transaction,
+        }))
+        .map_err(|error| error.to_string())?
+    );
+    Ok(())
+}
+
+fn run_cheque_withdraw(args: ChequeWithdrawArgs, action: TransferAction) -> Result<(), String> {
+    if action != TransferAction::Plan && matches!(args.network, Network::Mainnet) {
+        return Err(
+            "sUDT Cheque withdrawal signing is limited to testnet until security review".into(),
+        );
+    }
+    if action != TransferAction::Plan
+        && (!std::io::stdin().is_terminal() || !std::io::stdout().is_terminal())
+    {
+        return Err(
+            "An interactive terminal is required to review an sUDT Cheque withdrawal".into(),
+        );
+    }
+    let network = args.network.into();
+    let password = Zeroizing::new(
+        rpassword::prompt_password("Vault password: ")
+            .map_err(|error| format!("Could not read vault password: {error}"))?,
+    );
+    let secret = unlock_neuron_secret(&args.path, &password)?;
+    drop(password);
+    let sender = secret
+        .account()?
+        .address(args.sender_branch.into(), args.sender_index, network)
+        .map_err(|error| error.to_string())?;
+    let cheque = cheque_address(&sender, &args.receiver).map_err(|error| error.to_string())?;
+    let prepared = prepare_basic_sudt_cheque_withdrawal(&ChequeWithdrawRequest {
+        node_url: &args.node_url,
+        network,
+        sender: &sender,
+        receiver: &args.receiver,
+        type_args: &args.type_args,
+        fee_rate: args.fee_rate,
+        max_fee_shannons: args.max_fee_shannons,
+        max_cells: args.max_cells,
+    })
+    .map_err(|error| error.to_string())?;
+    CellProtection::open_local()?
+        .ensure_unprotected(network_name(args.network), &prepared.transaction())?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "action": "cheque_withdraw_sudt",
+            "network": network_name(args.network),
+            "sender": sender,
+            "receiver": args.receiver,
+            "cheque_address": cheque,
+            "type_args": args.type_args,
+            "fee_shannons": prepared.fee_shannons,
+            "indexer_tip_before_build": prepared.indexer_tip_before_build,
+            "signed": false,
+            "broadcast": false,
+            "submit_after_confirmation": action == TransferAction::Send,
+            "transaction": prepared.transaction(),
+        }))
+        .map_err(|error| error.to_string())?
+    );
+    if action == TransferAction::Plan {
+        return Ok(());
+    }
+    confirm_dao_action(action, "sUDT Cheque withdrawal")?;
+    let signed = match secret {
+        NeuronSecret::Mnemonic(phrase) => sign_prepared_cheque_withdrawal(
+            prepared,
+            &phrase,
+            args.sender_branch.into(),
+            args.sender_index,
+            network,
+            &sender,
+            &args.node_url,
+        ),
+        NeuronSecret::Master(master) => sign_prepared_cheque_withdrawal_from_master(
+            prepared,
+            &master,
+            args.sender_branch.into(),
+            args.sender_index,
+            network,
+            &sender,
+            &args.node_url,
+        ),
+    }
+    .map_err(|error| error.to_string())?;
+    let node = ckb_sdk::rpc::CkbRpcClient::new_with_timeout(
+        &args.node_url,
+        std::time::Duration::from_secs(30),
+    )
+    .map_err(|error| error.to_string())?;
+    let cycles = node
+        .estimate_cycles(signed.transaction.inner.clone())
+        .map_err(|error| {
+            format!("Signed sUDT Cheque withdrawal failed script validation: {error}")
+        })?;
+    if action == TransferAction::Send {
+        CellProtection::open_local()?
+            .ensure_unprotected(network_name(args.network), &signed.transaction)?;
         return submit_validated_transaction(&node, signed.transaction, cycles.cycles.value());
     }
     println!(
