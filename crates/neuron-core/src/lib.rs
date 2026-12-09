@@ -16,6 +16,7 @@ mod account_dao;
 mod account_history;
 mod account_inventory;
 mod acp;
+mod acp_tx;
 mod dao;
 mod descriptor;
 mod discovery;
@@ -42,6 +43,9 @@ pub use account_inventory::{
     AccountInventoryError, AccountInventorySummary, merge_account_inventories,
 };
 pub use acp::{AcpError, acp_address_for_standard};
+pub use acp_tx::{
+    prepare_acp_deposit, sign_prepared_acp_deposit, sign_prepared_acp_deposit_from_master,
+};
 pub use dao::{
     DaoClaimError, DaoClaimRequest, DaoDepositError, DaoDepositRequest, DaoPrepareError,
     DaoPrepareRequest, PreparedDaoClaim, PreparedDaoDeposit, PreparedDaoWithdrawal,
@@ -97,10 +101,11 @@ pub use status::{
     TransactionStatusError, TransactionStatusReport, TransactionStatusSource, transaction_status,
 };
 pub use transfer::{
-    PreparedTransfer, SendAllRequest, TransferError, TransferRequest, prepare_multisig_funding,
-    prepare_post_quantum_transfer, prepare_post_quantum_transfer_excluding, prepare_send_all,
-    prepare_send_all_excluding, prepare_send_all_selected, prepare_transfer,
-    prepare_transfer_excluding, prepare_transfer_selected,
+    PreparedTransfer, SendAllRequest, TransferError, TransferRequest,
+    prepare_acp_creation_selected, prepare_multisig_funding, prepare_post_quantum_transfer,
+    prepare_post_quantum_transfer_excluding, prepare_send_all, prepare_send_all_excluding,
+    prepare_send_all_selected, prepare_transfer, prepare_transfer_excluding,
+    prepare_transfer_selected,
 };
 pub use xudt::{
     XudtError, XudtIssueRequest, XudtTransferRequest, basic_sudt_type, basic_sudt_type_from_args,

@@ -8,8 +8,20 @@ wallet's node-status query, which rechecks the canonical block reference.
 On 2026-12-09, the public descriptor derived the default ACP address for receiving
 index 0 using the pinned testnet ACP type hash. An exact-lock full-node indexer
 query at tip 23,328,417 returned zero live ACP cells and zero capacity. This
-checks network-bound address derivation and read-only querying only; no ACP
-transaction was created or tested.
+checked network-bound address derivation and read-only querying before the
+transactions below.
+
+A 100 CKB plain ACP creation transaction
+`0x5ead8b25c7dcb440df6f3cf3af07edecc311bb1214a5abce376d213d873132ad`
+committed in block 23,328,523. It used two mature standard inputs, paid a
+516-shannon fee, and passed live script validation at 1,618,130 cycles. The
+indexer at tip 23,328,532 found exactly one 100 CKB plain cell at the derived
+ACP lock. A 1 CKB deposit then consumed and recreated that cell in transaction
+`0x66b3fec89877f402187cb5c8e73b6448ee2f87be481bbd1863fcaaecf22b7d79`,
+committed in block 23,328,621. The deposit paid a 553-shannon fee from a
+standard sender cell and passed live ACP script validation at 1,680,715 cycles.
+At indexer tip 23,328,621, exactly one plain ACP cell remained with
+10,100,000,000 shannons. Owner withdrawal and token deposits were not tested.
 
 | Step | Transaction hash | Block | Observed result |
 | --- | --- | ---: | --- |

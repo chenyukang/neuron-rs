@@ -116,6 +116,14 @@ pub enum TransferError {
     PostQuantumDeployment,
     #[error("The multisig receiver does not match the supplied public policy")]
     MultisigReceiverMismatch,
+    #[error("The ACP receiver must be the sender's network-bound default ACP address")]
+    AcpReceiverMismatch,
+    #[error("An ACP cell already exists at this address; use an ACP deposit transaction")]
+    AcpCellExists,
+    #[error("An ACP deposit requires exactly one existing plain ACP cell")]
+    AcpPlainCellCount,
+    #[error("The pinned ACP dependency is unavailable on this network")]
+    AcpDeployment,
     #[error("Multisig policy is invalid: {0}")]
     MultisigPolicy(String),
     #[error("The post-quantum witness placeholder is missing or malformed")]
@@ -317,14 +325,14 @@ pub fn prepare_post_quantum_transfer_excluding(
 /// The SDK collector excludes typed and data-bearing cells. This function
 /// neither signs nor broadcasts. It must not be treated as a spend approval.
 pub fn prepare_transfer(request: &TransferRequest<'_>) -> Result<PreparedTransfer, TransferError> {
-    prepare_transfer_inner(request, None, &[], &[])
+    prepare_transfer_inner(request, None, false, &[], &[])
 }
 
 pub fn prepare_transfer_excluding(
     request: &TransferRequest<'_>,
     excluded: &[OutPoint],
 ) -> Result<PreparedTransfer, TransferError> {
-    prepare_transfer_inner(request, None, excluded, &[])
+    prepare_transfer_inner(request, None, false, excluded, &[])
 }
 
 pub fn prepare_transfer_selected(
@@ -332,7 +340,17 @@ pub fn prepare_transfer_selected(
     excluded: &[OutPoint],
     selected: &[OutPoint],
 ) -> Result<PreparedTransfer, TransferError> {
-    prepare_transfer_inner(request, None, excluded, selected)
+    prepare_transfer_inner(request, None, false, excluded, selected)
+}
+
+/// Create the owner's first plain ACP cell. An existing ACP cell needs a
+/// different transaction that consumes and replaces it.
+pub fn prepare_acp_creation_selected(
+    request: &TransferRequest<'_>,
+    excluded: &[OutPoint],
+    selected: &[OutPoint],
+) -> Result<PreparedTransfer, TransferError> {
+    prepare_transfer_inner(request, None, true, excluded, selected)
 }
 
 /// Fund a multisig address only when the complete public policy is supplied.
@@ -340,12 +358,13 @@ pub fn prepare_multisig_funding(
     request: &TransferRequest<'_>,
     policy: &MultisigPolicy,
 ) -> Result<PreparedTransfer, TransferError> {
-    prepare_transfer_inner(request, Some(policy), &[], &[])
+    prepare_transfer_inner(request, Some(policy), false, &[], &[])
 }
 
 fn prepare_transfer_inner(
     request: &TransferRequest<'_>,
     multisig_policy: Option<&MultisigPolicy>,
+    acp_creation: bool,
     excluded: &[OutPoint],
     selected: &[OutPoint],
 ) -> Result<PreparedTransfer, TransferError> {
@@ -357,6 +376,13 @@ fn prepare_transfer_inner(
     let sender_lock = Script::from(&sender);
     let receiver_lock = Script::from(&receiver);
     let post_quantum_receiver = is_official_post_quantum_lock(&receiver_lock, request.network);
+    if acp_creation {
+        let expected = crate::acp_address_for_standard(request.sender)
+            .map_err(|_| TransferError::AcpReceiverMismatch)?;
+        if expected != request.receiver {
+            return Err(TransferError::AcpReceiverMismatch);
+        }
+    }
     let multisig_receiver = if let Some(policy) = multisig_policy {
         let expected = policy
             .address(request.network)
@@ -369,7 +395,10 @@ fn prepare_transfer_inner(
         false
     };
     if !is_standard_sighash_lock(&sender_lock)
-        || !(is_standard_sighash_lock(&receiver_lock) || post_quantum_receiver || multisig_receiver)
+        || !(is_standard_sighash_lock(&receiver_lock)
+            || post_quantum_receiver
+            || multisig_receiver
+            || acp_creation)
     {
         return Err(TransferError::UnsupportedLock);
     }
@@ -386,6 +415,15 @@ fn prepare_transfer_inner(
     }
 
     let source = IndexerAddressSource::connect(request.node_url, request.network, 10)?;
+    if acp_creation
+        && source
+            .address_inventory(request.receiver, 1)?
+            .balance
+            .live_cells
+            != 0
+    {
+        return Err(TransferError::AcpCellExists);
+    }
     let node = CkbRpcClient::new_with_timeout(request.node_url, std::time::Duration::from_secs(15))
         .map_err(|_| TransferError::ClientConfiguration)?;
     if post_quantum_receiver {
@@ -809,6 +847,24 @@ mod tests {
         assert!(matches!(
             prepare_multisig_funding(&request, &policy),
             Err(TransferError::MultisigReceiverMismatch)
+        ));
+    }
+
+    #[test]
+    fn acp_creation_requires_the_owners_exact_default_lock() {
+        let request = request();
+        assert!(matches!(
+            prepare_acp_creation_selected(&request, &[], &[]),
+            Err(TransferError::AcpReceiverMismatch)
+        ));
+        let acp = crate::acp_address_for_standard(SENDER).unwrap();
+        let request = TransferRequest {
+            receiver: &acp,
+            ..request
+        };
+        assert!(matches!(
+            prepare_transfer(&request),
+            Err(TransferError::UnsupportedLock)
         ));
     }
 
