@@ -1,5 +1,5 @@
 use ckb_jsonrpc_types::TransactionView as JsonTransactionView;
-use ckb_sdk::types::NetworkType;
+use ckb_sdk::types::{Address, NetworkType};
 use ckb_types::H256;
 use ckb_types::core::EpochNumberWithFraction;
 use ckb_types::packed::{Byte32, OutPoint};
@@ -3489,6 +3489,15 @@ fn run_cheque_claim(args: ChequeClaimArgs, action: TransferAction) -> Result<(),
         max_cells: args.max_cells,
     })
     .map_err(|error| error.to_string())?;
+    let standard_lock: ckb_jsonrpc_types::Script = ckb_types::packed::Script::from(
+        &Address::from_str(&receiver).expect("derived receiver address is valid"),
+    )
+    .into();
+    let token_receiver = if prepared.transaction().inner.outputs[0].lock == standard_lock {
+        receiver.clone()
+    } else {
+        acp_address_for_standard(&receiver).map_err(|error| error.to_string())?
+    };
     CellProtection::open_local()?
         .ensure_unprotected(network_name(args.network), &prepared.transaction())?;
     println!(
@@ -3499,6 +3508,7 @@ fn run_cheque_claim(args: ChequeClaimArgs, action: TransferAction) -> Result<(),
             "sender": args.sender,
             "receiver": receiver,
             "cheque_address": cheque,
+            "token_receiver": token_receiver,
             "type_args": args.type_args,
             "fee_shannons": prepared.fee_shannons,
             "indexer_tip_before_build": prepared.indexer_tip_before_build,

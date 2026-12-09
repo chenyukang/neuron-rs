@@ -342,7 +342,10 @@ fn sign_view_with_key_mode(
     let unlocker = SecpSighashUnlocker::from(Box::new(signer) as Box<_>);
     let mut unlockers: HashMap<ScriptId, Box<dyn ScriptUnlocker>> = HashMap::new();
     unlockers.insert(ScriptId::new_type(SIGHASH_TYPE_HASH), Box::new(unlocker));
-    if matches!(acp_signing, AcpSigning::Deposit | AcpSigning::Owner) {
+    if matches!(
+        acp_signing,
+        AcpSigning::Deposit | AcpSigning::Owner | AcpSigning::ChequeClaim
+    ) {
         let acp_hash = match network {
             NetworkType::Mainnet => ACP_TYPE_HASH_LINA,
             NetworkType::Testnet => ACP_TYPE_HASH_AGGRON,

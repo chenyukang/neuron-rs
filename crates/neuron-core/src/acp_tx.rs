@@ -32,7 +32,7 @@ use std::time::Duration;
 const MAINNET_ACP_DEP_TX: &str = "4153a2014952d7cac45f285ce9a7c5c0c0e1b21f2d378b82ac1433cb11c25c4d";
 const TESTNET_ACP_DEP_TX: &str = "ec26b0f85ed839ece5f11c4c4e837ec359f5adc4420410f6453b1f6b60fb96a6";
 
-fn acp_dep(network: NetworkType) -> Result<CellDep, TransferError> {
+pub(crate) fn acp_dep(network: NetworkType) -> Result<CellDep, TransferError> {
     let hash = match network {
         NetworkType::Mainnet => MAINNET_ACP_DEP_TX,
         NetworkType::Testnet => TESTNET_ACP_DEP_TX,
