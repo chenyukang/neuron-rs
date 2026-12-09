@@ -13,9 +13,10 @@ use neuron_core::{
     AddressBalance, AddressHistory, AddressInventory, Branch, DaoPhase, DaoPositions,
     DiscoveryOptions, DiscoveryReport, FeeQuote, IndexerAddressSource, OfflinePlainReview,
     OfflinePlainTransferPackage, OfflinePostQuantumPackage, OfflinePostQuantumReview,
-    OfflineSignedPlainTransfer, RecoveryRequirement, TransactionStatusSource,
-    acp_address_for_standard, fee_quote, merge_account_dao, merge_account_history,
-    merge_account_inventories, transaction_status,
+    OfflineSignedPlainTransfer, OfflineSignedTokenTransfer, OfflineTokenReview,
+    OfflineTokenStandard, OfflineTokenTransferPackage, RecoveryRequirement,
+    TransactionStatusSource, acp_address_for_standard, fee_quote, merge_account_dao,
+    merge_account_history, merge_account_inventories, parse_token_amount, transaction_status,
 };
 use neuron_journal::{CellProtection, Journal, JournalRecord, ProtectedCell};
 use zeroize::Zeroizing;
@@ -25,6 +26,7 @@ mod offline_plan;
 mod offline_pq;
 mod offline_sign;
 mod offline_submit;
+mod offline_token;
 mod recovery;
 mod wallet_import;
 mod watch_store;
@@ -36,6 +38,10 @@ use offline_pq::{
 };
 use offline_sign::{read_plain_package, sign_plain_package};
 use offline_submit::{read_signed_package, submit_signed_package};
+use offline_token::{
+    TokenPlanRequest, create_token_plan, read_signed_token_package, read_token_package,
+    sign_token_package, submit_signed_token_package,
+};
 use recovery::verify_recovery;
 use wallet_import::{
     generate_testnet_mnemonic, generate_testnet_post_quantum_key, import_testnet_legacy_keystore,
@@ -108,6 +114,25 @@ struct AppView {
     plan_busy: bool,
     plan_review: Option<(OfflinePlainReview, String)>,
     pq_plan_review: Option<(OfflinePostQuantumReview, String)>,
+    token_sudt: bool,
+    token_type_args: Entity<InputState>,
+    token_receiver: Entity<InputState>,
+    token_amount: Entity<InputState>,
+    token_index: Entity<InputState>,
+    token_fee_rate: Entity<InputState>,
+    token_package_path: Entity<InputState>,
+    token_load_path: Entity<InputState>,
+    token_vault_path: Entity<InputState>,
+    token_password: Entity<InputState>,
+    token_confirm: Entity<InputState>,
+    token_signed_path: Entity<InputState>,
+    token_submit_confirm: Entity<InputState>,
+    token_busy: bool,
+    token_review: Option<(OfflineTokenReview, String)>,
+    token_loaded: Option<(OfflineTokenTransferPackage, OfflineTokenReview)>,
+    token_signed_result: Option<(String, String)>,
+    token_loaded_signed: Option<(OfflineSignedTokenTransfer, OfflineTokenReview)>,
+    token_submitted_hash: Option<String>,
     offline_unsigned_path: Entity<InputState>,
     offline_vault_path: Entity<InputState>,
     offline_signed_path: Entity<InputState>,
@@ -593,6 +618,354 @@ impl AppView {
                         }
                     }
                     Err(error) => view.status = format!("Could not plan transfer: {error}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn plan_token_send(&mut self, cx: &mut Context<Self>) {
+        if self.token_busy {
+            return;
+        }
+        let Some(descriptor) = self.descriptor.clone() else {
+            self.status = "Select a saved testnet account before planning a token transfer.".into();
+            cx.notify();
+            return;
+        };
+        if !matches!(
+            descriptor.recovery_requirement(),
+            RecoveryRequirement::NeuronMnemonicOrMasterKey
+        ) {
+            self.status = "This token planner supports a standard Neuron account only.".into();
+            cx.notify();
+            return;
+        }
+        let type_args = self
+            .token_type_args
+            .read(cx)
+            .value()
+            .trim()
+            .trim_start_matches("0x")
+            .to_ascii_lowercase();
+        let receiver = self.token_receiver.read(cx).value().to_string();
+        let amount = match parse_token_amount(self.token_amount.read(cx).value().as_ref()) {
+            Ok(amount) => amount,
+            Err(_) => {
+                self.status =
+                    "Enter token units as an unsigned decimal integer without leading zeros."
+                        .into();
+                cx.notify();
+                return;
+            }
+        };
+        let index = self.token_index.read(cx).value().parse::<u32>();
+        let fee_rate = self.token_fee_rate.read(cx).value().parse::<u64>();
+        let output = self.token_package_path.read(cx).value().to_string();
+        let (Ok(index), Ok(fee_rate)) = (index, fee_rate) else {
+            self.status = "Enter a whole-number sender index and fee rate.".into();
+            cx.notify();
+            return;
+        };
+        if amount == 0
+            || fee_rate == 0
+            || type_args.is_empty()
+            || !std::path::Path::new(&output).is_absolute()
+        {
+            self.status = "Token amount, fee rate, and type args must be non-empty; choose an absolute package path.".into();
+            cx.notify();
+            return;
+        }
+        let standard = if self.token_sudt {
+            OfflineTokenStandard::Sudt
+        } else {
+            OfflineTokenStandard::Xudt
+        };
+        let branch = self.send_branch;
+        let node_url = self.node_url.read(cx).value().to_string();
+        let requested_url = node_url.clone();
+        let requested_descriptor = descriptor.to_json().unwrap_or_default();
+        self.token_busy = true;
+        self.token_review = None;
+        self.status = format!(
+            "Building a verifiable unsigned {} token package...",
+            standard.label()
+        );
+        cx.notify();
+        let work = cx.background_executor().spawn(async move {
+            create_token_plan(TokenPlanRequest {
+                descriptor: &descriptor,
+                node_url: &node_url,
+                standard,
+                type_args: &type_args,
+                receiver: &receiver,
+                branch,
+                index,
+                amount,
+                fee_rate,
+                output: std::path::Path::new(&output),
+            })
+            .map(|review| (review, output))
+        });
+        cx.spawn(async move |view, cx| {
+            let result = work.await;
+            let _ = view.update(cx, |view, cx| {
+                view.token_busy = false;
+                match result {
+                    Ok((review, path)) => {
+                        if view.node_url.read(cx).value().as_ref() != requested_url
+                            || view
+                                .descriptor
+                                .as_ref()
+                                .and_then(|account| account.to_json().ok())
+                                .as_deref()
+                                != Some(requested_descriptor.as_str())
+                        {
+                            view.status = format!("Inputs changed while planning. Inspect the saved package at {path} before using it.");
+                        } else {
+                            view.token_review = Some((review, path));
+                            view.status = "Unsigned token package saved. Verify it, then sign after review; no transaction was broadcast.".into();
+                        }
+                    }
+                    Err(error) => view.status = format!("Could not plan token transfer: {error}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn load_token_package(&mut self, cx: &mut Context<Self>) {
+        if self.token_busy {
+            return;
+        }
+        let path = self.token_load_path.read(cx).value().to_string();
+        if !std::path::Path::new(&path).is_absolute() {
+            self.status = "Choose an absolute unsigned token package path.".into();
+            cx.notify();
+            return;
+        }
+        self.token_loaded = None;
+        self.token_signed_result = None;
+        self.token_busy = true;
+        self.status = "Verifying the unsigned token package and its parent transactions...".into();
+        cx.notify();
+        let work = cx
+            .background_executor()
+            .spawn(async move { read_token_package(std::path::Path::new(&path)) });
+        cx.spawn(async move |view, cx| {
+            let result = work.await;
+            let _ = view.update(cx, |view, cx| {
+                view.token_busy = false;
+                match result {
+                    Ok((package, review)) => {
+                        let account_matches = view
+                            .descriptor
+                            .as_ref()
+                            .and_then(|descriptor| {
+                                descriptor
+                                    .address(review.sender_branch, review.sender_index)
+                                    .ok()
+                            })
+                            .is_some_and(|address| address == review.sender);
+                        if account_matches {
+                            view.token_loaded = Some((package, review));
+                            view.status = "Unsigned token package verified for the selected account. Review the full package before signing.".into();
+                        } else {
+                            view.status = "The token package sender does not match the selected account.".into();
+                        }
+                    }
+                    Err(error) => view.status = format!("Could not load token package: {error}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn sign_loaded_token(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.token_busy {
+            return;
+        }
+        let password = Zeroizing::new(self.token_password.read(cx).value().to_string());
+        let confirmation = self.token_confirm.read(cx).value().to_string();
+        self.token_password
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.token_confirm
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        let Some((package, review)) = self.token_loaded.clone() else {
+            self.status = "Verify an unsigned token package first.".into();
+            cx.notify();
+            return;
+        };
+        let account_matches = self
+            .descriptor
+            .as_ref()
+            .and_then(|descriptor| {
+                descriptor
+                    .address(review.sender_branch, review.sender_index)
+                    .ok()
+            })
+            .is_some_and(|address| address == review.sender);
+        if !account_matches {
+            self.token_loaded = None;
+            self.status = "The selected account changed. Verify the token package again.".into();
+            cx.notify();
+            return;
+        }
+        if confirmation != "SIGN" || password.is_empty() {
+            self.status =
+                "Review the token package, enter the vault password, and type SIGN to confirm."
+                    .into();
+            cx.notify();
+            return;
+        }
+        let vault = self.token_vault_path.read(cx).value().to_string();
+        let output = self.token_signed_path.read(cx).value().to_string();
+        if !std::path::Path::new(&vault).is_absolute()
+            || !std::path::Path::new(&output).is_absolute()
+        {
+            self.status = "Choose absolute token vault and signed package paths.".into();
+            cx.notify();
+            return;
+        }
+        self.token_busy = true;
+        self.token_signed_result = None;
+        self.status = "Unlocking the vault and signing the reviewed token package...".into();
+        cx.notify();
+        let work = cx.background_executor().spawn(async move {
+            sign_token_package(
+                &package,
+                std::path::Path::new(&vault),
+                &password,
+                std::path::Path::new(&output),
+            )
+            .map(|hash| (hash, output))
+        });
+        cx.spawn(async move |view, cx| {
+            let result = work.await;
+            let _ = view.update(cx, |view, cx| {
+                view.token_busy = false;
+                match result {
+                    Ok((hash, path)) => {
+                        view.token_signed_result = Some((hash, path));
+                        view.status = "Signed token package saved. Review and submit it separately; no transaction was broadcast.".into();
+                    }
+                    Err(error) => view.status = format!("Could not sign token package: {error}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn load_signed_token(&mut self, cx: &mut Context<Self>) {
+        if self.token_busy {
+            return;
+        }
+        let path = self.token_signed_path.read(cx).value().to_string();
+        if !std::path::Path::new(&path).is_absolute() {
+            self.status = "Choose an absolute signed token package path.".into();
+            cx.notify();
+            return;
+        }
+        self.token_loaded_signed = None;
+        self.token_busy = true;
+        self.status = "Verifying the signed token package...".into();
+        cx.notify();
+        let work = cx
+            .background_executor()
+            .spawn(async move { read_signed_token_package(std::path::Path::new(&path)) });
+        cx.spawn(async move |view, cx| {
+            let result = work.await;
+            let _ = view.update(cx, |view, cx| {
+                view.token_busy = false;
+                match result {
+                    Ok((signed, review)) => {
+                        let account_matches = view
+                            .descriptor
+                            .as_ref()
+                            .and_then(|descriptor| {
+                                descriptor
+                                    .address(review.sender_branch, review.sender_index)
+                                    .ok()
+                            })
+                            .is_some_and(|address| address == review.sender);
+                        if account_matches {
+                            view.token_loaded_signed = Some((signed, review));
+                            view.status = "Signed token package verified for the selected account. Type SEND to submit it.".into();
+                        } else {
+                            view.status = "The signed token package sender does not match the selected account.".into();
+                        }
+                    }
+                    Err(error) => view.status = format!("Could not load signed token package: {error}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn submit_loaded_token(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.token_busy {
+            return;
+        }
+        if self.token_submitted_hash.is_some() {
+            self.status = "This token package was already submitted in this session. Refresh the transaction journal before taking further action.".into();
+            cx.notify();
+            return;
+        }
+        let confirmation = self.token_submit_confirm.read(cx).value().to_string();
+        self.token_submit_confirm
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        let Some((signed, review)) = self.token_loaded_signed.clone() else {
+            self.status = "Verify a signed token package first.".into();
+            cx.notify();
+            return;
+        };
+        let account_matches = self
+            .descriptor
+            .as_ref()
+            .and_then(|descriptor| {
+                descriptor
+                    .address(review.sender_branch, review.sender_index)
+                    .ok()
+            })
+            .is_some_and(|address| address == review.sender);
+        if !account_matches {
+            self.token_loaded_signed = None;
+            self.status =
+                "The selected account changed. Verify the signed token package again.".into();
+            cx.notify();
+            return;
+        }
+        if confirmation != "SEND" {
+            self.status = "Review the signed token transaction and type SEND to confirm.".into();
+            cx.notify();
+            return;
+        }
+        let node_url = self.node_url.read(cx).value().to_string();
+        self.token_busy = true;
+        self.token_submitted_hash = None;
+        self.status = format!(
+            "Validating and submitting {:#x} to the selected testnet node...",
+            review.transaction_hash
+        );
+        cx.notify();
+        let work = cx
+            .background_executor()
+            .spawn(async move { submit_signed_token_package(&signed, &node_url) });
+        cx.spawn(async move |view, cx| {
+            let result = work.await;
+            let _ = view.update(cx, |view, cx| {
+                view.token_busy = false;
+                match result {
+                    Ok(hash) => {
+                        view.token_submitted_hash = Some(hash);
+                        view.status = "Token transaction submitted and recorded in the local journal. Refresh its status after a block is mined.".into();
+                    }
+                    Err(error) => view.status = format!("Could not confirm token submission: {error}"),
                 }
                 cx.notify();
             });
@@ -1319,6 +1692,11 @@ impl AppView {
         self.request_id = self.request_id.wrapping_add(1);
         self.plan_review = None;
         self.pq_plan_review = None;
+        self.token_review = None;
+        self.token_loaded = None;
+        self.token_signed_result = None;
+        self.token_loaded_signed = None;
+        self.token_submitted_hash = None;
         self.loaded_package = None;
         self.loaded_pq_unsigned = None;
         self.signed_result = None;
@@ -2206,6 +2584,60 @@ impl Render for AppView {
                 review.transaction_hash
             ));
         }
+        if let Some((review, path)) = &self.token_review {
+            lines.push(format!(
+                "Unsigned {} token package: {path}",
+                review.standard.label()
+            ));
+            lines.push(format!(
+                "Token sender: {} · {:?} #{} · receiver: {}",
+                review.sender, review.sender_branch, review.sender_index, review.receiver
+            ));
+            lines.push(format!(
+                "Token amount: {} · type args: 0x{} · fee: {} shannons",
+                review.amount, review.type_args, review.fee_shannons
+            ));
+            lines.push(format!(
+                "Inputs: {} ({} token) · outputs: {} · unsigned hash: {:#x}",
+                review.input_count,
+                review.token_input_count,
+                review.output_count,
+                review.transaction_hash
+            ));
+        }
+        if let Some((_, review)) = &self.token_loaded {
+            lines.push(format!(
+                "Loaded {} token package: {} → {}",
+                review.standard.label(),
+                review.sender,
+                review.receiver
+            ));
+            lines.push(format!(
+                "Token amount {} · fee {} shannons · {} token inputs · hash {:#x}",
+                review.amount,
+                review.fee_shannons,
+                review.token_input_count,
+                review.transaction_hash
+            ));
+        }
+        if let Some((hash, path)) = &self.token_signed_result {
+            lines.push(format!(
+                "Signed token package: {path} · transaction hash {hash}"
+            ));
+        }
+        if let Some((_, review)) = &self.token_loaded_signed {
+            lines.push(format!(
+                "Ready to submit token package: {} → {}",
+                review.sender, review.receiver
+            ));
+            lines.push(format!(
+                "Token amount {} · fee {} shannons · hash {:#x}",
+                review.amount, review.fee_shannons, review.transaction_hash
+            ));
+        }
+        if let Some(hash) = &self.token_submitted_hash {
+            lines.push(format!("Submitted token transaction: {hash}"));
+        }
         if let Some((_, review)) = &self.loaded_package {
             lines.push(format!(
                 "Loaded package: {} → {}",
@@ -2835,6 +3267,97 @@ impl Render for AppView {
                     .label("Submit reviewed post-quantum transaction")
                     .on_click(cx.listener(|view, _, window, cx| view.submit_loaded_post_quantum(window, cx))),
             )
+            .child(Label::new("Plan a basic sUDT or xUDT transfer (testnet; unsigned package only)"))
+            .child(Label::new(format!("Token standard: {} · sender branch (shared with plain send): {:?}", if self.token_sudt { "sUDT" } else { "basic xUDT" }, self.send_branch)))
+            .child(
+                Button::new("token-standard")
+                    .label("Switch token standard")
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.token_sudt = !view.token_sudt;
+                        view.token_review = None;
+                        cx.notify();
+                    })),
+            )
+            .child(Label::new("Token type args in hex"))
+            .child(Input::new(&self.token_type_args).id("token-type-args"))
+            .child(Label::new("Next receiving address"))
+            .child(
+                Button::new("token-receiver-from-scan")
+                    .label("Copy next scanned receiving address into the receiver field")
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        let next = view
+                            .discovery
+                            .as_ref()
+                            .and_then(|report| report.next_receiving_index())
+                            .and_then(|index| {
+                                view.descriptor
+                                    .as_ref()
+                                    .and_then(|descriptor| descriptor.address(Branch::Receiving, index).ok())
+                            });
+                        match next {
+                            Some(address) => {
+                                view.token_receiver
+                                    .update(cx, |input, cx| input.set_value(address, window, cx));
+                                view.status = "Copied the scan-derived receiving address. Confirm it is unused for this token.".into();
+                            }
+                            None => {
+                                view.status = "Run a complete account scan before using a scan-derived receiving address.".into();
+                            }
+                        }
+                        cx.notify();
+                    })),
+            )
+            .child(Label::new("Receiver address"))
+            .child(Input::new(&self.token_receiver).id("token-receiver"))
+            .child(Label::new("Token units (unsigned decimal, no leading zeros)"))
+            .child(Input::new(&self.token_amount).id("token-amount"))
+            .child(Label::new("Sender address index"))
+            .child(Input::new(&self.token_index).id("token-index"))
+            .child(Label::new("Fee rate in shannons per 1,000 bytes"))
+            .child(Input::new(&self.token_fee_rate).id("token-fee-rate"))
+            .child(Label::new("New unsigned token package file (absolute path)"))
+            .child(Input::new(&self.token_package_path).id("token-package-path"))
+            .child(
+                Button::new("plan-token-send")
+                    .label("Save unsigned token package")
+                    .on_click(cx.listener(|view, _, _, cx| view.plan_token_send(cx))),
+            )
+            .child(Label::new("Review and sign a token package"))
+            .child(Label::new("Inspect the full package with CLI offline-token-inspect before signing."))
+            .child(Label::new("Unsigned token package file"))
+            .child(Input::new(&self.token_load_path).id("token-load-path"))
+            .child(
+                Button::new("load-token-package")
+                    .label("Verify unsigned token package")
+                    .on_click(cx.listener(|view, _, _, cx| view.load_token_package(cx))),
+            )
+            .child(Label::new("Token signer vault file"))
+            .child(Input::new(&self.token_vault_path).id("token-vault-path"))
+            .child(Label::new("New signed token package file"))
+            .child(Input::new(&self.token_signed_path).id("token-signed-path"))
+            .child(Label::new("Token vault password"))
+            .child(Input::new(&self.token_password).id("token-password"))
+            .child(Label::new("Type SIGN after reviewing the token package"))
+            .child(Input::new(&self.token_confirm).id("token-confirm"))
+            .child(
+                Button::new("sign-loaded-token")
+                    .label("Sign reviewed token package")
+                    .on_click(cx.listener(|view, _, window, cx| view.sign_loaded_token(window, cx))),
+            )
+            .child(Label::new("Submit a signed token package"))
+            .child(Label::new("Inspect the full signed transaction with CLI offline-token-inspect --signed before submission."))
+            .child(
+                Button::new("load-signed-token")
+                    .label("Verify signed token package")
+                    .on_click(cx.listener(|view, _, _, cx| view.load_signed_token(cx))),
+            )
+            .child(Label::new("Type SEND to submit the token transaction"))
+            .child(Input::new(&self.token_submit_confirm).id("token-submit-confirm"))
+            .child(
+                Button::new("submit-loaded-token")
+                    .label("Submit reviewed token transaction")
+                    .on_click(cx.listener(|view, _, window, cx| view.submit_loaded_token(window, cx))),
+            )
             .child(Label::new("Neuron personal messages"))
             .child(Label::new("Message text"))
             .child(Textarea::new(&self.message_text).h(px(110.0)).aria_label("Message text"))
@@ -3075,6 +3598,40 @@ fn main() {
                     });
                     let submit_confirm =
                         cx.new(|cx| InputState::new(window, cx).placeholder("SEND"));
+                    let token_type_args = cx.new(|cx| {
+                        InputState::new(window, cx)
+                            .placeholder("32-byte sUDT args or 36-byte basic xUDT args")
+                    });
+                    let token_receiver =
+                        cx.new(|cx| InputState::new(window, cx).placeholder("ckt1..."));
+                    let token_amount = cx.new(|cx| InputState::new(window, cx).placeholder("15"));
+                    let token_index = cx.new(|cx| InputState::new(window, cx).default_value("0"));
+                    let token_fee_rate =
+                        cx.new(|cx| InputState::new(window, cx).default_value("1000"));
+                    let token_package_path = cx.new(|cx| {
+                        InputState::new(window, cx)
+                            .placeholder("/path/to/unsigned-token-package.json")
+                    });
+                    let token_load_path = cx.new(|cx| {
+                        InputState::new(window, cx)
+                            .placeholder("/path/to/unsigned-token-package.json")
+                    });
+                    let token_vault_path = cx.new(|cx| {
+                        InputState::new(window, cx).placeholder("/path/to/encrypted-vault.json")
+                    });
+                    let token_password = cx.new(|cx| {
+                        InputState::new(window, cx)
+                            .placeholder("Vault password")
+                            .masked(true)
+                    });
+                    let token_confirm =
+                        cx.new(|cx| InputState::new(window, cx).placeholder("SIGN"));
+                    let token_signed_path = cx.new(|cx| {
+                        InputState::new(window, cx)
+                            .placeholder("/path/to/signed-token-package.json")
+                    });
+                    let token_submit_confirm =
+                        cx.new(|cx| InputState::new(window, cx).placeholder("SEND"));
                     let message_address =
                         cx.new(|cx| InputState::new(window, cx).placeholder("ckt1... or ckb1..."));
                     let message_text = cx.new(|cx| {
@@ -3175,6 +3732,25 @@ fn main() {
                         plan_busy: false,
                         plan_review: None,
                         pq_plan_review: None,
+                        token_sudt: true,
+                        token_type_args,
+                        token_receiver,
+                        token_amount,
+                        token_index,
+                        token_fee_rate,
+                        token_package_path,
+                        token_load_path,
+                        token_vault_path,
+                        token_password,
+                        token_confirm,
+                        token_signed_path,
+                        token_submit_confirm,
+                        token_busy: false,
+                        token_review: None,
+                        token_loaded: None,
+                        token_signed_result: None,
+                        token_loaded_signed: None,
+                        token_submitted_hash: None,
                         offline_unsigned_path,
                         offline_vault_path,
                         offline_signed_path,

@@ -161,7 +161,10 @@ pub fn create_offline_token_package(
     Ok(package)
 }
 
-fn parse_amount(amount: &str) -> Result<u128, OfflineError> {
+/// Parse a token amount from a package or prompt. Only unsigned decimal
+/// digits without leading zeros are accepted so a manifest cannot carry a
+/// value that a JSON consumer would round or reinterpret.
+pub fn parse_token_amount(amount: &str) -> Result<u128, OfflineError> {
     if amount.is_empty()
         || amount.len() > MAX_AMOUNT_DIGITS
         || !amount.bytes().all(|byte| byte.is_ascii_digit())
@@ -188,7 +191,7 @@ impl OfflineTokenTransferPackage {
         if self.network != DescriptorNetwork::Testnet {
             return Err(OfflineError::MainnetDisabled);
         }
-        let amount = parse_amount(&self.amount)?;
+        let amount = parse_token_amount(&self.amount)?;
         let sender = parse_address(&self.sender)?;
         let receiver = parse_address(&self.receiver)?;
         let sender_lock = Script::from(&sender);
