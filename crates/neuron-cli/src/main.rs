@@ -13,7 +13,7 @@ use neuron_core::{
     OfflineMultisigPackage, OfflinePlainTransferPackage, OfflinePostQuantumPackage,
     OfflineSignedPlainTransfer, PostQuantumKey, RecoveryRequirement, SendAllRequest, TokenBalance,
     TransferRequest, XudtIssueRequest, XudtTransferRequest, create_offline_multisig_package,
-    create_offline_plain_package, create_offline_post_quantum_package, discover_account,
+    create_offline_plain_package, create_offline_post_quantum_package, discover_account, fee_quote,
     merge_account_history, prepare_basic_sudt_issue, prepare_basic_sudt_transfer,
     prepare_basic_xudt_issue, prepare_basic_xudt_transfer, prepare_dao_claim, prepare_dao_deposit,
     prepare_dao_withdrawal, prepare_multisig_funding, prepare_multisig_transfer,
@@ -98,6 +98,13 @@ enum Command {
     },
     /// List locally submitted hashes and their last checked chain status.
     TransactionJournal,
+    /// Read the selected node's minimum and recent median fee rates.
+    FeeQuote {
+        #[arg(long)]
+        node_url: String,
+        #[arg(long, value_enum)]
+        network: Network,
+    },
     /// Build a portable unsigned plain-CKB package using a public descriptor.
     OfflinePlan(OfflinePlanArgs),
     /// Validate and summarize a portable unsigned or signed package offline.
@@ -887,6 +894,13 @@ fn run() -> Result<(), String> {
                     "transactions": journal.list()?,
                 }))
                 .map_err(|error| error.to_string())?
+            );
+        }
+        Command::FeeQuote { node_url, network } => {
+            let quote = fee_quote(&node_url, network.into()).map_err(|error| error.to_string())?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&quote).map_err(|error| error.to_string())?
             );
         }
         Command::OfflinePlan(args) => run_offline_plan(args)?,
