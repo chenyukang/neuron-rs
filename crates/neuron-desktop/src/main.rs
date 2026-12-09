@@ -7,9 +7,10 @@ use gpui_kit::component::{
 };
 use gpui_kit::*;
 use neuron_core::{
-    AccountDescriptor, AccountHistory, AddressBalance, AddressHistory, AddressInventory, Branch,
-    DaoPhase, DaoPositions, DiscoveryOptions, DiscoveryReport, FeeQuote, IndexerAddressSource,
-    RecoveryRequirement, fee_quote, merge_account_history, transaction_status,
+    AccountDaoPositions, AccountDescriptor, AccountHistory, AddressBalance, AddressHistory,
+    AddressInventory, Branch, DaoPhase, DaoPositions, DiscoveryOptions, DiscoveryReport, FeeQuote,
+    IndexerAddressSource, RecoveryRequirement, fee_quote, merge_account_dao, merge_account_history,
+    transaction_status,
 };
 use neuron_journal::{Journal, JournalRecord};
 
@@ -59,6 +60,7 @@ struct AppView {
     account_history: Option<AccountHistory>,
     fee_quote: Option<FeeQuote>,
     dao: Option<DaoPositions>,
+    account_dao: Option<AccountDaoPositions>,
     discovery: Option<DiscoveryReport>,
     journal: Vec<JournalRecord>,
     journal_request_id: u64,
@@ -160,6 +162,7 @@ impl AppView {
         self.account_history = None;
         self.fee_quote = None;
         self.dao = None;
+        self.account_dao = None;
         self.discovery = None;
         self.journal.clear();
         self.journal_request_id = self.journal_request_id.wrapping_add(1);
@@ -608,6 +611,75 @@ impl AppView {
         })
         .detach();
     }
+
+    fn check_account_dao(&mut self, cx: &mut Context<Self>) {
+        let Some(report) = &self.discovery else {
+            self.status = "Scan the saved account before checking account DAO positions.".into();
+            cx.notify();
+            return;
+        };
+        if !report.complete() {
+            self.status = "Complete the account scan before checking DAO positions.".into();
+            cx.notify();
+            return;
+        }
+        let addresses = report
+            .receiving
+            .used
+            .iter()
+            .chain(&report.change.used)
+            .map(|used| used.address.clone())
+            .collect::<Vec<_>>();
+        if addresses.len() > 100 {
+            self.status = "Account DAO preview supports up to 100 discovered addresses.".into();
+            cx.notify();
+            return;
+        }
+        let node_url = self.node_url.read(cx).value().to_string();
+        let network = self.network;
+        self.request_id = self.request_id.wrapping_add(1);
+        let request_id = self.request_id;
+        self.status = "Checking DAO positions across discovered account addresses...".into();
+        cx.notify();
+        let requested_url = node_url.clone();
+        let work = cx.background_executor().spawn(async move {
+            let source = IndexerAddressSource::connect(&node_url, network, 10)
+                .map_err(|error| error.to_string())?;
+            let positions = addresses
+                .iter()
+                .map(|address| {
+                    source
+                        .dao_positions(address, 100)
+                        .map(|result| (address.clone(), result))
+                        .map_err(|error| error.to_string())
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            merge_account_dao(&positions, 100).map_err(|error| error.to_string())
+        });
+        cx.spawn(async move |view, cx| {
+            let result = work.await;
+            let _ = view.update(cx, |view, cx| {
+                if view.request_id != request_id
+                    || view.network != network
+                    || view.node_url.read(cx).value().as_ref() != requested_url.as_str()
+                {
+                    return;
+                }
+                match result {
+                    Ok(dao) => {
+                        view.account_dao = Some(dao);
+                        view.status =
+                            "Account DAO positions loaded; indexer tips are non-atomic.".into();
+                    }
+                    Err(error) => {
+                        view.status = format!("Could not load account DAO positions: {error}")
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
 }
 
 impl Render for AppView {
@@ -721,6 +793,22 @@ impl Render for AppView {
                 lines.push(format!(
                     "{} · {} shannons · block {}",
                     phase, position.capacity_shannons, position.block_number
+                ));
+            }
+        }
+        if let Some(dao) = &self.account_dao {
+            lines.push(format!(
+                "Account DAO: {} positions · {} nominal shannons across {} used addresses (tips {:?}–{:?}; non-atomic)",
+                dao.positions.len(), dao.nominal_capacity_shannons,
+                dao.queried_addresses, dao.oldest_indexer_tip, dao.newest_indexer_tip,
+            ));
+            for entry in &dao.positions {
+                lines.push(format!(
+                    "{:?} · {} shannons · {} · block {}",
+                    entry.position.phase,
+                    entry.position.capacity_shannons,
+                    entry.address,
+                    entry.position.block_number,
                 ));
             }
         }
@@ -894,6 +982,11 @@ impl Render for AppView {
                     .label("Check DAO positions")
                     .on_click(cx.listener(|view, _, _, cx| view.check(ReadMode::Dao, cx))),
             )
+            .child(
+                Button::new("check-account-dao")
+                    .label("Check saved account DAO positions")
+                    .on_click(cx.listener(|view, _, _, cx| view.check_account_dao(cx))),
+            )
             .child(Label::new("Local transactions · Unknown does not prove a send failed"))
             .child(
                 Button::new("load-journal")
@@ -962,6 +1055,7 @@ fn main() {
                                 view.account_history = None;
                                 view.fee_quote = None;
                                 view.dao = None;
+                                view.account_dao = None;
                                 view.discovery = None;
                                 view.status = "Inputs changed. Run a new check.".into();
                                 cx.notify();
@@ -1001,6 +1095,7 @@ fn main() {
                         account_history: None,
                         fee_quote: None,
                         dao: None,
+                        account_dao: None,
                         discovery: None,
                         journal: Vec::new(),
                         journal_request_id: 0,

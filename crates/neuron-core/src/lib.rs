@@ -12,6 +12,7 @@ use std::str::FromStr;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
+mod account_dao;
 mod account_history;
 mod dao;
 mod descriptor;
@@ -31,6 +32,9 @@ mod status;
 mod transfer;
 mod xudt;
 
+pub use account_dao::{
+    AccountDaoError, AccountDaoPosition, AccountDaoPositions, merge_account_dao,
+};
 pub use account_history::{AccountHistory, AccountHistoryError, merge_account_history};
 pub use dao::{
     DaoClaimError, DaoClaimRequest, DaoDepositError, DaoDepositRequest, DaoPrepareError,

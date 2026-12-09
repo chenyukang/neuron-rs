@@ -135,6 +135,11 @@ including the distinct-vault 2-of-2 spend, through indexer tips 23,326,386
 to 23,326,387. It completed under the 100-transaction preview cap. The
 per-address queries were sequential, so this is not an atomic snapshot.
 
+An account-wide DAO position query over the same four used addresses found
+one 50,000,000,000-shannon cell in `preparing_withdrawal` phase. Its exact-lock
+queries used indexer tips 23,326,459 to 23,326,460. This view records nominal
+capacity, not the final DAO compensation, and is not atomic across addresses.
+
 Offline package inspection rejected changes to the reviewed amount, a parent
 output's capacity, the unsigned output, the dependency set, and the signed
 output. These checks detect changes to the package; they do not prove that
