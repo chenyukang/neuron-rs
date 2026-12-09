@@ -22,7 +22,7 @@ gate passes. Offline CLI fixtures are marked as partial.
 | Multisig configuration and spending | `services/multisig.ts`, `components/MultisigAddressCreateDialog` | Absent | Legacy config import and multi-party signing fixture |
 | Offline transaction signing | `services/offline-sign.ts`, `components/OfflineSign` | Versioned plain-CKB package with authenticated parent transactions; offline sign and separate testnet submit committed | DAO, token, multisig, post-quantum packages and desktop flow |
 | Personal message signing | `services/sign-message.ts`, `components/SignAndVerify` | CLI sign and old/new verify; Lumos signature vector | Desktop flow and Neuron UI comparison |
-| sUDT and xUDT | `services/asset-account-service.ts`, `components/SUDTAccountPile` | Read-only exact-type balances | Token issue, receive, send, and capacity fixtures |
+| sUDT and xUDT | `services/asset-account-service.ts`, `components/SUDTAccountPile` | Exact-type balances; basic xUDT issuance committed on testnet and inventory reconciled | Token transfer, sUDT issue, desktop flow, security review |
 | Anyone Can Pay and Cheque | `services/anyone-can-pay.ts`, `services/asset-account-service.ts` | Absent | Script-specific live transaction fixtures |
 | NFT and Spore | `components/NFTSend`, `components/SpecialAssetList` | Unknown typed cells only | Standard-specific inventory and transfer fixtures |
 | Cell management | `services/live-cell-service.ts`, `components/CellManagement` | Read-only per-cell list; no manual selection | Cell selection and protection rules |

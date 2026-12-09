@@ -24,6 +24,7 @@ mod post_quantum_tx;
 mod signing;
 mod status;
 mod transfer;
+mod xudt;
 
 pub use dao::{
     DaoClaimError, DaoClaimRequest, DaoDepositError, DaoDepositRequest, DaoPrepareError,
@@ -68,6 +69,7 @@ pub use transfer::{
     PreparedTransfer, SendAllRequest, TransferError, TransferRequest,
     prepare_post_quantum_transfer, prepare_send_all, prepare_transfer,
 };
+pub use xudt::{XudtError, XudtIssueRequest, basic_xudt_type, prepare_basic_xudt_issue};
 
 pub const NEURON_ACCOUNT_PATH: &str = "m/44'/309'/0'";
 
