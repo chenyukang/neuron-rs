@@ -14,12 +14,12 @@ use neuron_core::{
     OfflineSignedPlainTransfer, PostQuantumKey, RecoveryRequirement, SendAllRequest, TokenBalance,
     TransferRequest, XudtIssueRequest, XudtTransferRequest, create_offline_multisig_package,
     create_offline_plain_package, create_offline_post_quantum_package, discover_account,
-    prepare_basic_sudt_issue, prepare_basic_sudt_transfer, prepare_basic_xudt_issue,
-    prepare_basic_xudt_transfer, prepare_dao_claim, prepare_dao_deposit, prepare_dao_withdrawal,
-    prepare_multisig_funding, prepare_multisig_transfer, prepare_post_quantum_transfer,
-    prepare_send_all, prepare_transfer, sign_neuron_message, sign_neuron_message_from_master,
-    sign_prepared_dao_claim, sign_prepared_dao_claim_from_master, sign_prepared_dao_deposit,
-    sign_prepared_dao_deposit_from_master, sign_prepared_dao_withdrawal,
+    merge_account_history, prepare_basic_sudt_issue, prepare_basic_sudt_transfer,
+    prepare_basic_xudt_issue, prepare_basic_xudt_transfer, prepare_dao_claim, prepare_dao_deposit,
+    prepare_dao_withdrawal, prepare_multisig_funding, prepare_multisig_transfer,
+    prepare_post_quantum_transfer, prepare_send_all, prepare_transfer, sign_neuron_message,
+    sign_neuron_message_from_master, sign_prepared_dao_claim, sign_prepared_dao_claim_from_master,
+    sign_prepared_dao_deposit, sign_prepared_dao_deposit_from_master, sign_prepared_dao_withdrawal,
     sign_prepared_dao_withdrawal_from_master, sign_prepared_multisig_transfer,
     sign_prepared_post_quantum_transfer, sign_prepared_transfer,
     sign_prepared_transfer_from_master, transaction_status, verify_neuron_message,
@@ -190,6 +190,18 @@ enum Command {
             help = "Resolve nominal CKB capacity deltas, capped at 100 entries"
         )]
         details: bool,
+    },
+    /// Merge committed history across all used addresses in a complete account scan.
+    DescriptorAccountHistory {
+        path: PathBuf,
+        #[arg(long)]
+        node_url: String,
+        #[arg(long, default_value_t = 20)]
+        gap_limit: u32,
+        #[arg(long, default_value_t = 1_000)]
+        max_addresses_per_branch: u32,
+        #[arg(long, default_value_t = 100)]
+        max_entries: u32,
     },
     /// List live DAO cells for one public descriptor address.
     DescriptorDao {
@@ -1022,6 +1034,64 @@ fn run() -> Result<(), String> {
                     "history": history,
                 }))
                 .map_err(|error| error.to_string())?
+            );
+        }
+        Command::DescriptorAccountHistory {
+            path,
+            node_url,
+            gap_limit,
+            max_addresses_per_branch,
+            max_entries,
+        } => {
+            if max_entries == 0 || max_entries > 100 {
+                return Err("Account history preview limit must be 1 to 100 transactions".into());
+            }
+            let descriptor = load_descriptor(&path)?;
+            let source = IndexerAddressSource::connect(&node_url, descriptor.network().into(), 10)
+                .map_err(|error| error.to_string())?;
+            let addresses = if let Some(account) = descriptor
+                .neuron_account()
+                .map_err(|error| error.to_string())?
+            {
+                let report = discover_account(
+                    &account,
+                    &source,
+                    descriptor.network().into(),
+                    DiscoveryOptions {
+                        gap_limit,
+                        max_addresses_per_branch,
+                    },
+                )
+                .map_err(|error| error.to_string())?;
+                if !report.complete() {
+                    return Err("Account scan is incomplete; increase the address cap".into());
+                }
+                report
+                    .receiving
+                    .used
+                    .iter()
+                    .chain(&report.change.used)
+                    .map(|used| used.address.clone())
+                    .collect::<Vec<_>>()
+            } else {
+                vec![descriptor_address(&descriptor, BranchArg::Receiving, 0)?]
+            };
+            if addresses.len() > 100 {
+                return Err("Account history preview supports up to 100 used addresses".into());
+            }
+            let histories = addresses
+                .iter()
+                .map(|address| {
+                    source
+                        .address_history(address, max_entries)
+                        .map_err(|error| error.to_string())
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let history = merge_account_history(&histories, max_entries as usize)
+                .map_err(|error| error.to_string())?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&history).map_err(|error| error.to_string())?
             );
         }
         Command::DescriptorDao {

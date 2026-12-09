@@ -7,9 +7,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::*;
 use neuron_core::{
-    AccountDescriptor, AddressBalance, AddressHistory, AddressInventory, Branch, DaoPhase,
-    DaoPositions, DiscoveryOptions, DiscoveryReport, IndexerAddressSource, RecoveryRequirement,
-    transaction_status,
+    AccountDescriptor, AccountHistory, AddressBalance, AddressHistory, AddressInventory, Branch,
+    DaoPhase, DaoPositions, DiscoveryOptions, DiscoveryReport, IndexerAddressSource,
+    RecoveryRequirement, merge_account_history, transaction_status,
 };
 use neuron_journal::{Journal, JournalRecord};
 
@@ -56,6 +56,7 @@ struct AppView {
     balance: Option<AddressBalance>,
     assets: Option<AddressInventory>,
     history: Option<AddressHistory>,
+    account_history: Option<AccountHistory>,
     dao: Option<DaoPositions>,
     discovery: Option<DiscoveryReport>,
     journal: Vec<JournalRecord>,
@@ -155,6 +156,7 @@ impl AppView {
         self.balance = None;
         self.assets = None;
         self.history = None;
+        self.account_history = None;
         self.dao = None;
         self.discovery = None;
         self.journal.clear();
@@ -501,6 +503,74 @@ impl AppView {
         })
         .detach();
     }
+
+    fn check_account_history(&mut self, cx: &mut Context<Self>) {
+        let Some(report) = &self.discovery else {
+            self.status = "Scan the saved account before checking account history.".into();
+            cx.notify();
+            return;
+        };
+        if !report.complete() {
+            self.status = "Complete the account scan before checking account history.".into();
+            cx.notify();
+            return;
+        }
+        let addresses = report
+            .receiving
+            .used
+            .iter()
+            .chain(&report.change.used)
+            .map(|used| used.address.clone())
+            .collect::<Vec<_>>();
+        if addresses.len() > 100 {
+            self.status = "Account history preview supports up to 100 discovered addresses.".into();
+            cx.notify();
+            return;
+        }
+        let node_url = self.node_url.read(cx).value().to_string();
+        let network = self.network;
+        self.request_id = self.request_id.wrapping_add(1);
+        let request_id = self.request_id;
+        self.status = "Checking history across discovered account addresses...".into();
+        cx.notify();
+        let requested_url = node_url.clone();
+        let work = cx.background_executor().spawn(async move {
+            let source = IndexerAddressSource::connect(&node_url, network, 10)
+                .map_err(|error| error.to_string())?;
+            let histories = addresses
+                .iter()
+                .map(|address| {
+                    source
+                        .address_history(address, 100)
+                        .map_err(|error| error.to_string())
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            merge_account_history(&histories, 100).map_err(|error| error.to_string())
+        });
+        cx.spawn(async move |view, cx| {
+            let result = work.await;
+            let _ = view.update(cx, |view, cx| {
+                if view.request_id != request_id
+                    || view.network != network
+                    || view.node_url.read(cx).value().as_ref() != requested_url.as_str()
+                {
+                    return;
+                }
+                match result {
+                    Ok(history) => {
+                        view.status = if history.complete {
+                            "Account history loaded across discovered addresses; tips are non-atomic.".into()
+                        } else {
+                            "Account history reached its preview limit; results are incomplete.".into()
+                        };
+                        view.account_history = Some(history);
+                    }
+                    Err(error) => view.status = format!("Could not load account history: {error}"),
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
 }
 
 impl Render for AppView {
@@ -573,6 +643,25 @@ impl Render for AppView {
                     entry.block_number,
                     entry.input_indices.len(),
                     entry.output_indices.len()
+                ));
+            }
+        }
+        if let Some(history) = &self.account_history {
+            lines.push(format!(
+                "Account transactions: {}{} across {} used addresses (indexer tips {:?}–{:?}; non-atomic)",
+                history.entries.len(),
+                if history.complete { "" } else { "+" },
+                history.queried_addresses,
+                history.oldest_indexer_tip,
+                history.newest_indexer_tip,
+            ));
+            for entry in &history.entries {
+                lines.push(format!(
+                    "{:#x} · block {} · {} account inputs · {} account outputs",
+                    entry.tx_hash,
+                    entry.block_number,
+                    entry.input_indices.len(),
+                    entry.output_indices.len(),
                 ));
             }
         }
@@ -740,6 +829,11 @@ impl Render for AppView {
                     .on_click(cx.listener(|view, _, _, cx| view.check(ReadMode::History, cx))),
             )
             .child(
+                Button::new("check-account-history")
+                    .label("Check saved account history")
+                    .on_click(cx.listener(|view, _, _, cx| view.check_account_history(cx))),
+            )
+            .child(
                 Button::new("check-assets")
                     .label("Check assets and cells")
                     .on_click(cx.listener(|view, _, _, cx| view.check(ReadMode::Assets, cx))),
@@ -814,6 +908,7 @@ fn main() {
                                 view.balance = None;
                                 view.assets = None;
                                 view.history = None;
+                                view.account_history = None;
                                 view.dao = None;
                                 view.discovery = None;
                                 view.status = "Inputs changed. Run a new check.".into();
@@ -851,6 +946,7 @@ fn main() {
                         balance: None,
                         assets: None,
                         history: None,
+                        account_history: None,
                         dao: None,
                         discovery: None,
                         journal: Vec::new(),

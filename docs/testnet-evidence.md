@@ -128,6 +128,13 @@ The detailed history query reconciled address 1's 100 CKB inflow and outflow,
 the post-quantum address's 1,000 CKB inflow and 50,000,008,304 shannon
 outflow, and the DAO preparation's 646 shannon net capacity decrease.
 
+A later account-wide grouped-history query scanned both HD branches with a
+five-address unused gap after the earlier complete 20-gap scan. It found four
+used receiving addresses and merged 19 distinct committed transactions,
+including the distinct-vault 2-of-2 spend, through indexer tips 23,326,386
+to 23,326,387. It completed under the 100-transaction preview cap. The
+per-address queries were sequential, so this is not an atomic snapshot.
+
 Offline package inspection rejected changes to the reviewed amount, a parent
 output's capacity, the unsigned output, the dependency set, and the signed
 output. These checks detect changes to the package; they do not prove that
