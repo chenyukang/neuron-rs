@@ -36,10 +36,11 @@ and [testnet evidence](testnet-evidence.md) for the full scope and results.
   `offline-token-plan`, `offline-token-inspect`, `offline-token-sign`, and
   `offline-token-submit`. Offline verification pins the token code hash,
   xUDT zero-extension args, token totals, outputs, the exact two
-  dependencies, witness placeholders, and the fee. Live unsigned sUDT and
-  xUDT packages were reviewed but not signed or broadcast; a tampered
-  amount was rejected, and that check fixed an unchecked subtraction in the
-  shared token transfer validator.
+  dependencies, witness placeholders, and the fee. Funded 15-unit sUDT
+  and 110-unit xUDT packages were signed offline and committed on testnet; a
+  tampered amount was rejected, and that check fixed an unchecked subtraction
+  in the shared token transfer validator. The desktop preview plans, verifies,
+  signs, and submits the same package, but its token panel is unverified.
 - On public testnet, a duplicate first xUDT ACP cell creation plan and a
   withdrawal larger than the ACP token balance failed before signing.
 - Latest observed indexer tip `23,330,854`: receiving index 4's ACP lock held
