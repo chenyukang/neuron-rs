@@ -5430,6 +5430,7 @@ name = "neuron-desktop"
 version = "0.1.0"
 dependencies = [
  "ckb-sdk",
+ "ckb-types",
  "dirs 6.0.0",
  "gpui-kit",
  "hex",

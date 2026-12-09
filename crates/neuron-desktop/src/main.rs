@@ -1,3 +1,4 @@
+use ckb_types::H256;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::*;
 use gpui_kit::component::{
@@ -14,7 +15,7 @@ use neuron_core::{
     OfflineSignedPlainTransfer, RecoveryRequirement, TransactionStatusSource, fee_quote,
     merge_account_dao, merge_account_history, merge_account_inventories, transaction_status,
 };
-use neuron_journal::{Journal, JournalRecord};
+use neuron_journal::{CellProtection, Journal, JournalRecord, ProtectedCell};
 use zeroize::Zeroizing;
 
 mod message_actions;
@@ -67,7 +68,7 @@ enum ReadMode {
 
 enum ReadResult {
     Balance(AddressBalance),
-    Assets(AddressInventory),
+    Assets(AddressInventory, Vec<ProtectedCell>),
     History(AddressHistory),
     Dao(DaoPositions),
 }
@@ -134,6 +135,9 @@ struct AppView {
     status: String,
     balance: Option<AddressBalance>,
     assets: Option<AddressInventory>,
+    protected_cells: Vec<ProtectedCell>,
+    cell_note: Entity<InputState>,
+    cell_busy: bool,
     account_inventory: Option<AccountInventorySummary>,
     history: Option<AddressHistory>,
     account_history: Option<AccountHistory>,
@@ -1292,6 +1296,7 @@ impl AppView {
         self.submitted_hash = None;
         self.balance = None;
         self.assets = None;
+        self.protected_cells.clear();
         self.account_inventory = None;
         self.history = None;
         self.account_history = None;
@@ -1301,6 +1306,105 @@ impl AppView {
         self.discovery = None;
         self.journal.clear();
         self.journal_request_id = self.journal_request_id.wrapping_add(1);
+    }
+
+    fn update_cell_protection(
+        &mut self,
+        hash: H256,
+        index: u32,
+        protect: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.cell_busy {
+            return;
+        }
+        let address = self.address.read(cx).value().to_string();
+        let owns_address = self
+            .descriptor
+            .as_ref()
+            .and_then(|descriptor| watch_address(descriptor).ok())
+            .is_some_and(|selected| selected == address);
+        if !owns_address {
+            self.status = "Select the account's first address to manage its cells.".into();
+            cx.notify();
+            return;
+        }
+        if self.assets.as_ref().is_none_or(|assets| {
+            !assets
+                .cells
+                .iter()
+                .any(|cell| cell.out_point.tx_hash == hash && cell.out_point.index.value() == index)
+        }) {
+            self.status = "Check live cells again before changing protection.".into();
+            cx.notify();
+            return;
+        }
+        let node_url = self.node_url.read(cx).value().to_string();
+        let network = self.network;
+        let network_name = if network == ckb_sdk::types::NetworkType::Mainnet {
+            "mainnet"
+        } else {
+            "testnet"
+        };
+        let note = self.cell_note.read(cx).value().to_string();
+        self.cell_busy = true;
+        self.status = if protect {
+            "Checking the live cell before protecting it..."
+        } else {
+            "Removing the local cell protection flag..."
+        }
+        .into();
+        cx.notify();
+        let requested_address = address.clone();
+        let requested_url = node_url.clone();
+        let work = cx.background_executor().spawn(async move {
+            let store = CellProtection::open_local()?;
+            if protect {
+                let source = IndexerAddressSource::connect(&node_url, network, 10)
+                    .map_err(|error| error.to_string())?;
+                let inventory = source
+                    .address_inventory(&address, 100)
+                    .map_err(|error| error.to_string())?;
+                if !inventory.cells.iter().any(|cell| {
+                    cell.out_point.tx_hash == hash && cell.out_point.index.value() == index
+                }) {
+                    return Err("Cell is no longer live at the selected address".into());
+                }
+                store.protect(network_name, hash, index, &note)?;
+            } else {
+                store.unprotect(network_name, &hash, index)?;
+            }
+            store.list(network_name)
+        });
+        cx.spawn(async move |view, cx| {
+            let result = work.await;
+            let _ = view.update(cx, |view, cx| {
+                view.cell_busy = false;
+                match result {
+                    Ok(protected) => {
+                        if view.network == network
+                            && view.address.read(cx).value().as_ref() == requested_address
+                            && view.node_url.read(cx).value().as_ref() == requested_url
+                        {
+                            view.protected_cells = protected;
+                            view.status = if protect {
+                                "Cell protected locally. Wallet planners will skip it."
+                            } else {
+                                "Local cell protection removed."
+                            }
+                            .into();
+                        } else {
+                            view.status = "Cell protection changed. Check live cells again.".into();
+                        }
+                    }
+                    Err(error) => {
+                        view.status = format!("Could not change cell protection: {error}")
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn load_journal(&mut self, cx: &mut Context<Self>) {
@@ -1584,16 +1688,29 @@ impl AppView {
             match mode {
                 ReadMode::Balance => source
                     .address_balance(&address, 10_000)
-                    .map(ReadResult::Balance),
-                ReadMode::Assets => source
-                    .address_inventory(&address, 100)
-                    .map(ReadResult::Assets),
+                    .map(ReadResult::Balance)
+                    .map_err(|error| error.to_string()),
+                ReadMode::Assets => {
+                    let inventory = source
+                        .address_inventory(&address, 100)
+                        .map_err(|error| error.to_string())?;
+                    let network_name = if network == ckb_sdk::types::NetworkType::Mainnet {
+                        "mainnet"
+                    } else {
+                        "testnet"
+                    };
+                    let protected = CellProtection::open_local()?.list(network_name)?;
+                    Ok(ReadResult::Assets(inventory, protected))
+                }
                 ReadMode::History => source
                     .address_history(&address, 10)
-                    .map(ReadResult::History),
-                ReadMode::Dao => source.dao_positions(&address, 100).map(ReadResult::Dao),
+                    .map(ReadResult::History)
+                    .map_err(|error| error.to_string()),
+                ReadMode::Dao => source
+                    .dao_positions(&address, 100)
+                    .map(ReadResult::Dao)
+                    .map_err(|error| error.to_string()),
             }
-            .map_err(|error| error.to_string())
         });
         cx.spawn(async move |view, cx| {
             let result = work.await;
@@ -1608,6 +1725,7 @@ impl AppView {
                     view.status = "Inputs changed. Run a new check.".into();
                     view.balance = None;
                     view.assets = None;
+                    view.protected_cells.clear();
                     view.history = None;
                     view.dao = None;
                     view.discovery = None;
@@ -1620,8 +1738,9 @@ impl AppView {
                         view.status =
                             "Balance loaded. DAO and asset cells are shown separately.".into();
                     }
-                    Ok(ReadResult::Assets(assets)) => {
+                    Ok(ReadResult::Assets(assets, protected)) => {
                         view.assets = Some(assets);
+                        view.protected_cells = protected;
                         view.status =
                             "Assets and cells loaded from one checked indexer tip.".into();
                     }
@@ -2088,13 +2207,23 @@ impl Render for AppView {
                 ));
             }
             for cell in &assets.cells {
+                let protection = self.protected_cells.iter().find(|entry| {
+                    entry.tx_hash == cell.out_point.tx_hash
+                        && entry.index == cell.out_point.index.value()
+                });
                 lines.push(format!(
-                    "{:?}: {} shannons · {:#x}:{} · token units {}",
+                    "{:?}: {} shannons · {:#x}:{} · token units {} · {}{}",
                     cell.category,
                     cell.capacity_shannons,
                     cell.out_point.tx_hash,
                     cell.out_point.index.value(),
-                    cell.token_amount.as_deref().unwrap_or("—")
+                    cell.token_amount.as_deref().unwrap_or("—"),
+                    if protection.is_some() {
+                        "Protected"
+                    } else {
+                        "Available"
+                    },
+                    protection.map_or(String::new(), |entry| format!(" · {}", entry.note))
                 ));
             }
             lines.push(format!(
@@ -2229,6 +2358,44 @@ impl Render for AppView {
                     }))
             })
             .collect::<Vec<_>>();
+        let current_address = self.address.read(cx).value().to_string();
+        let owns_current_address = self
+            .descriptor
+            .as_ref()
+            .and_then(|descriptor| watch_address(descriptor).ok())
+            .is_some_and(|address| address == current_address);
+        let cell_buttons = if owns_current_address {
+            self.assets
+                .as_ref()
+                .map(|assets| {
+                    assets
+                        .cells
+                        .iter()
+                        .enumerate()
+                        .map(|(position, cell)| {
+                            let hash = cell.out_point.tx_hash.clone();
+                            let index = cell.out_point.index.value();
+                            let protected = self
+                                .protected_cells
+                                .iter()
+                                .any(|entry| entry.tx_hash == hash && entry.index == index);
+                            Button::new(format!("cell-protection-{position}"))
+                                .label(format!(
+                                    "{} {:#x}:{}",
+                                    if protected { "Unprotect" } else { "Protect" },
+                                    hash,
+                                    index
+                                ))
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.update_cell_protection(hash.clone(), index, !protected, cx)
+                                }))
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let post_quantum_receiver_buttons = self
             .portfolio
             .accounts()
@@ -2602,6 +2769,9 @@ impl Render for AppView {
                     .label("Check assets and cells")
                     .on_click(cx.listener(|view, _, _, cx| view.check(ReadMode::Assets, cx))),
             )
+            .child(Label::new("Cell note for local protection (first saved address only)"))
+            .child(Input::new(&self.cell_note).id("cell-note"))
+            .children(cell_buttons)
             .child(
                 Button::new("check-account-assets")
                     .label("Check saved account assets")
@@ -2796,6 +2966,8 @@ fn main() {
                     let message_confirm =
                         cx.new(|cx| InputState::new(window, cx).placeholder("SIGN"));
                     let message_index = cx.new(|cx| InputState::new(window, cx).default_value("0"));
+                    let cell_note = cx
+                        .new(|cx| InputState::new(window, cx).placeholder("Cell note (optional)"));
                     let on_node_change =
                         |view: &mut AppView,
                          _: Entity<InputState>,
@@ -2805,6 +2977,7 @@ fn main() {
                                 view.request_id = view.request_id.wrapping_add(1);
                                 view.balance = None;
                                 view.assets = None;
+                                view.protected_cells.clear();
                                 view.account_inventory = None;
                                 view.history = None;
                                 view.account_history = None;
@@ -2828,6 +3001,7 @@ fn main() {
                                     view.request_id = view.request_id.wrapping_add(1);
                                     view.balance = None;
                                     view.assets = None;
+                                    view.protected_cells.clear();
                                     view.history = None;
                                     view.dao = None;
                                     view.status = "Address changed. Run a new check.".into();
@@ -2898,6 +3072,9 @@ fn main() {
                         status,
                         balance: None,
                         assets: None,
+                        protected_cells: Vec::new(),
+                        cell_note,
+                        cell_busy: false,
                         account_inventory: None,
                         history: None,
                         account_history: None,
