@@ -70,8 +70,9 @@ pub use transfer::{
     prepare_post_quantum_transfer, prepare_send_all, prepare_transfer,
 };
 pub use xudt::{
-    XudtError, XudtIssueRequest, XudtTransferRequest, basic_xudt_type, basic_xudt_type_from_args,
-    prepare_basic_xudt_issue, prepare_basic_xudt_transfer,
+    XudtError, XudtIssueRequest, XudtTransferRequest, basic_sudt_type, basic_sudt_type_from_args,
+    basic_xudt_type, basic_xudt_type_from_args, prepare_basic_sudt_issue,
+    prepare_basic_sudt_transfer, prepare_basic_xudt_issue, prepare_basic_xudt_transfer,
 };
 
 pub const NEURON_ACCOUNT_PATH: &str = "m/44'/309'/0'";
