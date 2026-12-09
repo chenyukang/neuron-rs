@@ -10,8 +10,9 @@ use neuron_core::{
     AccountDaoPositions, AccountDescriptor, AccountHistory, AccountInventorySummary,
     AddressBalance, AddressHistory, AddressInventory, Branch, DaoPhase, DaoPositions,
     DiscoveryOptions, DiscoveryReport, FeeQuote, IndexerAddressSource, OfflinePlainReview,
-    OfflinePlainTransferPackage, OfflineSignedPlainTransfer, RecoveryRequirement, fee_quote,
-    merge_account_dao, merge_account_history, merge_account_inventories, transaction_status,
+    OfflinePlainTransferPackage, OfflineSignedPlainTransfer, RecoveryRequirement,
+    TransactionStatusSource, fee_quote, merge_account_dao, merge_account_history,
+    merge_account_inventories, transaction_status,
 };
 use neuron_journal::{Journal, JournalRecord};
 use zeroize::Zeroizing;
@@ -873,6 +874,68 @@ impl AppView {
                         view.journal = records;
                     }
                     Err(error) => view.status = format!("Could not refresh transaction: {error}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn refresh_all_transactions(&mut self, cx: &mut Context<Self>) {
+        let network = self.network;
+        let network_name = if network == ckb_sdk::types::NetworkType::Mainnet {
+            "mainnet"
+        } else {
+            "testnet"
+        };
+        let node_url = self.node_url.read(cx).value().to_string();
+        let requested_url = node_url.clone();
+        self.journal_request_id = self.journal_request_id.wrapping_add(1);
+        let request_id = self.journal_request_id;
+        self.status = "Refreshing local transaction statuses against the selected node...".into();
+        cx.notify();
+        let work = cx.background_executor().spawn(async move {
+            let journal = Journal::open_local()?;
+            let pending = journal.list()?.into_iter()
+                .filter(|record| record.network == network_name)
+                .collect::<Vec<_>>();
+            if pending.len() > 100 {
+                return Err("Batch status refresh supports at most 100 local transactions; refresh individual hashes first".into());
+            }
+            let source = TransactionStatusSource::connect(&node_url, network)
+                .map_err(|error| error.to_string())?;
+            let mut refreshed = 0usize;
+            let mut failed = 0usize;
+            for record in pending {
+                match source.status(record.tx_hash.clone()) {
+                    Ok(report) => {
+                        if journal.update_status(&record.tx_hash, report.status, report.rejection_reason).is_ok() {
+                            refreshed += 1;
+                        } else {
+                            failed += 1;
+                        }
+                    }
+                    Err(_) => failed += 1,
+                }
+            }
+            let records = journal.list()?.into_iter()
+                .filter(|record| record.network == network_name)
+                .collect::<Vec<_>>();
+            Ok::<_, String>((records, refreshed, failed))
+        });
+        cx.spawn(async move |view, cx| {
+            let result = work.await;
+            let _ = view.update(cx, |view, cx| {
+                if view.journal_request_id != request_id || view.network != network
+                    || view.node_url.read(cx).value().as_ref() != requested_url.as_str() {
+                    return;
+                }
+                match result {
+                    Ok((records, refreshed, failed)) => {
+                        view.journal = records;
+                        view.status = format!("Refreshed {refreshed} local transactions; {failed} could not be refreshed. Unknown does not prove a send failed.");
+                    }
+                    Err(error) => view.status = format!("Could not refresh local transactions: {error}"),
                 }
                 cx.notify();
             });
@@ -1915,6 +1978,11 @@ impl Render for AppView {
                 Button::new("load-journal")
                     .label("Load local transactions")
                     .on_click(cx.listener(|view, _, _, cx| view.load_journal(cx))),
+            )
+            .child(
+                Button::new("refresh-all-journal")
+                    .label("Refresh all local transaction statuses")
+                    .on_click(cx.listener(|view, _, _, cx| view.refresh_all_transactions(cx))),
             )
             .children(journal_buttons)
             .children(lines.into_iter().map(Label::new))
