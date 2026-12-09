@@ -27,6 +27,12 @@ pub struct AcpSudtDepositRequest<'a> {
     pub max_cells: u32,
 }
 
+#[derive(Clone, Copy)]
+enum TokenFlavor {
+    Sudt,
+    Xudt,
+}
+
 pub struct AcpSudtWithdrawRequest<'a> {
     pub node_url: &'a str,
     pub network: NetworkType,
@@ -43,11 +49,11 @@ pub enum AcpSudtDepositError {
     InvalidParticipants,
     #[error("Token amount, fee settings, and cell limit must be greater than zero")]
     InvalidSettings,
-    #[error("Exactly one existing ACP cell of this sUDT type is required")]
+    #[error("Exactly one existing ACP cell of this token type is required")]
     AcpCellCount,
-    #[error("No matching standard sender sUDT cells are available")]
+    #[error("No matching standard sender token cells are available")]
     NoSenderTokenCells,
-    #[error("Sender sUDT cells cannot cover the requested amount")]
+    #[error("Sender token cells cannot cover the requested amount")]
     InsufficientToken,
     #[error("An input changed during planning")]
     StaleCell,
@@ -75,7 +81,7 @@ pub enum AcpSudtWithdrawError {
     InvalidOwner,
     #[error("Fee settings and cell limit must be greater than zero")]
     InvalidSettings,
-    #[error("Exactly one existing ACP cell of this sUDT type is required")]
+    #[error("Exactly one existing ACP cell of this token type is required")]
     AcpCellCount,
     #[error("The ACP cell changed during planning")]
     StaleCell,
@@ -100,6 +106,19 @@ pub enum AcpSudtWithdrawError {
 pub fn prepare_acp_sudt_withdrawal(
     request: &AcpSudtWithdrawRequest<'_>,
 ) -> Result<PreparedTransfer, AcpSudtWithdrawError> {
+    prepare_acp_token_withdrawal(request, TokenFlavor::Sudt)
+}
+
+pub fn prepare_acp_xudt_withdrawal(
+    request: &AcpSudtWithdrawRequest<'_>,
+) -> Result<PreparedTransfer, AcpSudtWithdrawError> {
+    prepare_acp_token_withdrawal(request, TokenFlavor::Xudt)
+}
+
+fn prepare_acp_token_withdrawal(
+    request: &AcpSudtWithdrawRequest<'_>,
+    flavor: TokenFlavor,
+) -> Result<PreparedTransfer, AcpSudtWithdrawError> {
     if request.fee_rate == 0 || request.max_fee_shannons == 0 || request.max_cells == 0 {
         return Err(AcpSudtWithdrawError::InvalidSettings);
     }
@@ -111,7 +130,12 @@ pub fn prepare_acp_sudt_withdrawal(
     let acp_address = crate::acp_address_for_standard(request.owner)
         .map_err(|_| AcpSudtWithdrawError::InvalidOwner)?;
     let acp_lock = Script::from(&Address::from_str(&acp_address).expect("derived ACP address"));
-    let type_script = crate::xudt::basic_sudt_type_from_args(request.type_args, request.network)?;
+    let type_script = match flavor {
+        TokenFlavor::Sudt => {
+            crate::xudt::basic_sudt_type_from_args(request.type_args, request.network)?
+        }
+        TokenFlavor::Xudt => crate::xudt::basic_xudt_type_from_args(request.type_args)?,
+    };
     let json_type: ckb_jsonrpc_types::Script = type_script.clone().into();
     let source = IndexerAddressSource::connect(request.node_url, request.network, 10)?;
     let cells = source
@@ -150,7 +174,10 @@ pub fn prepare_acp_sudt_withdrawal(
     {
         return Err(AcpSudtWithdrawError::AcpDeployment);
     }
-    let sudt_dep = crate::xudt::verify_sudt_deployment(&node, request.network)?;
+    let token_dep = match flavor {
+        TokenFlavor::Sudt => crate::xudt::verify_sudt_deployment(&node, request.network)?,
+        TokenFlavor::Xudt => crate::xudt::verify_deployment(&node, request.network)?,
+    };
     let genesis = node
         .get_block_by_number(0u64.into())?
         .ok_or(AcpSudtWithdrawError::AcpDeployment)?;
@@ -169,7 +196,7 @@ pub fn prepare_acp_sudt_withdrawal(
         .build();
     let base = TransactionBuilder::default()
         .cell_dep(acp_dep.clone())
-        .cell_dep(sudt_dep.clone())
+        .cell_dep(token_dep.clone())
         .cell_dep(owner_dep.clone())
         .input(CellInput::new(acp_point.clone(), 0))
         .output(owner_output.clone())
@@ -198,7 +225,7 @@ pub fn prepare_acp_sudt_withdrawal(
         || outputs[0] != owner_output
         || output_data[0].raw_data() != acp_data
         || !tx.cell_deps().into_iter().any(|dep| dep == acp_dep)
-        || !tx.cell_deps().into_iter().any(|dep| dep == sudt_dep)
+        || !tx.cell_deps().into_iter().any(|dep| dep == token_dep)
         || !tx.cell_deps().into_iter().any(|dep| dep == owner_dep)
     {
         return Err(AcpSudtWithdrawError::UnexpectedTransaction);
@@ -260,6 +287,19 @@ pub fn prepare_acp_sudt_withdrawal(
 pub fn prepare_acp_sudt_deposit(
     request: &AcpSudtDepositRequest<'_>,
 ) -> Result<PreparedTransfer, AcpSudtDepositError> {
+    prepare_acp_token_deposit(request, TokenFlavor::Sudt)
+}
+
+pub fn prepare_acp_xudt_deposit(
+    request: &AcpSudtDepositRequest<'_>,
+) -> Result<PreparedTransfer, AcpSudtDepositError> {
+    prepare_acp_token_deposit(request, TokenFlavor::Xudt)
+}
+
+fn prepare_acp_token_deposit(
+    request: &AcpSudtDepositRequest<'_>,
+    flavor: TokenFlavor,
+) -> Result<PreparedTransfer, AcpSudtDepositError> {
     if request.amount == 0
         || request.fee_rate == 0
         || request.max_fee_shannons == 0
@@ -278,7 +318,12 @@ pub fn prepare_acp_sudt_deposit(
     let acp_address = crate::acp_address_for_standard(request.recipient)
         .map_err(|_| AcpSudtDepositError::InvalidParticipants)?;
     let acp_lock = Script::from(&Address::from_str(&acp_address).expect("derived ACP address"));
-    let type_script = crate::xudt::basic_sudt_type_from_args(request.type_args, request.network)?;
+    let type_script = match flavor {
+        TokenFlavor::Sudt => {
+            crate::xudt::basic_sudt_type_from_args(request.type_args, request.network)?
+        }
+        TokenFlavor::Xudt => crate::xudt::basic_xudt_type_from_args(request.type_args)?,
+    };
     let json_type: ckb_jsonrpc_types::Script = type_script.clone().into();
     let source = IndexerAddressSource::connect(request.node_url, request.network, 10)?;
     let acp_points = source
@@ -361,7 +406,10 @@ pub fn prepare_acp_sudt_deposit(
     {
         return Err(AcpSudtDepositError::AcpDeployment);
     }
-    let sudt_dep = crate::xudt::verify_sudt_deployment(&node, request.network)?;
+    let token_dep = match flavor {
+        TokenFlavor::Sudt => crate::xudt::verify_sudt_deployment(&node, request.network)?,
+        TokenFlavor::Xudt => crate::xudt::verify_deployment(&node, request.network)?,
+    };
     let genesis = node
         .get_block_by_number(0u64.into())?
         .ok_or(AcpSudtDepositError::AcpDeployment)?;
@@ -375,7 +423,7 @@ pub fn prepare_acp_sudt_deposit(
         .build();
     let mut base = TransactionBuilder::default()
         .cell_dep(acp_dep.clone())
-        .cell_dep(sudt_dep.clone())
+        .cell_dep(token_dep.clone())
         .cell_dep(sender_dep.clone())
         .input(CellInput::new(acp_point.clone(), 0))
         .witness(Bytes::new().pack())
@@ -426,7 +474,7 @@ pub fn prepare_acp_sudt_deposit(
         || outputs[0] != acp_cell
         || output_data[0].raw_data().as_ref() != new_acp_amount.to_le_bytes()
         || !tx.cell_deps().into_iter().any(|dep| dep == acp_dep)
-        || !tx.cell_deps().into_iter().any(|dep| dep == sudt_dep)
+        || !tx.cell_deps().into_iter().any(|dep| dep == token_dep)
         || !tx.cell_deps().into_iter().any(|dep| dep == sender_dep)
     {
         return Err(AcpSudtDepositError::UnexpectedTransaction);

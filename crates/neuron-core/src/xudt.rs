@@ -56,6 +56,10 @@ pub enum XudtError {
     InvalidAddress,
     #[error("Cheque lock does not match the supplied standard sender and recipient")]
     ChequeReceiverMismatch,
+    #[error("ACP lock does not match the supplied standard recipient")]
+    AcpReceiverMismatch,
+    #[error("An ACP cell of this token type already exists")]
+    AcpCellExists,
     #[error("Token amount and fee settings must be greater than zero")]
     InvalidAmount,
     #[error("Token type args are invalid for the selected standard")]
@@ -138,11 +142,57 @@ pub fn prepare_basic_sudt_cheque_issue(
     prepare_token_transfer(request, type_script, verify_sudt_deployment, true)
 }
 
+pub fn prepare_basic_xudt_acp_create(
+    request: &XudtTransferRequest<'_>,
+    recipient: &str,
+) -> Result<PreparedTransfer, XudtError> {
+    let type_script = basic_xudt_type_from_args(request.type_args)?;
+    prepare_token_acp_create(request, recipient, type_script, verify_deployment)
+}
+
+pub fn prepare_basic_sudt_acp_create(
+    request: &XudtTransferRequest<'_>,
+    recipient: &str,
+) -> Result<PreparedTransfer, XudtError> {
+    let type_script = basic_sudt_type_from_args(request.type_args, request.network)?;
+    prepare_token_acp_create(request, recipient, type_script, verify_sudt_deployment)
+}
+
+fn prepare_token_acp_create(
+    request: &XudtTransferRequest<'_>,
+    recipient: &str,
+    type_script: Script,
+    verify: fn(&CkbRpcClient, NetworkType) -> Result<CellDep, XudtError>,
+) -> Result<PreparedTransfer, XudtError> {
+    if request.amount == 0 || request.fee_rate == 0 || request.max_fee_shannons == 0 {
+        return Err(XudtError::InvalidAmount);
+    }
+    if request.max_cells == 0 {
+        return Err(XudtError::InvalidCellLimit);
+    }
+    let expected =
+        crate::acp_address_for_standard(recipient).map_err(|_| XudtError::AcpReceiverMismatch)?;
+    if request.receiver != expected {
+        return Err(XudtError::AcpReceiverMismatch);
+    }
+    let source = IndexerAddressSource::connect(request.node_url, request.network, 10)?;
+    let json_type: ckb_jsonrpc_types::Script = type_script.clone().into();
+    if source
+        .address_inventory(&expected, request.max_cells)?
+        .cells
+        .iter()
+        .any(|cell| cell.type_script.as_ref() == Some(&json_type))
+    {
+        return Err(XudtError::AcpCellExists);
+    }
+    prepare_token_transfer(request, type_script, verify, true)
+}
+
 fn prepare_token_transfer(
     request: &XudtTransferRequest<'_>,
     type_script: Script,
     verify: fn(&CkbRpcClient, NetworkType) -> Result<CellDep, XudtError>,
-    cheque_receiver: bool,
+    special_receiver: bool,
 ) -> Result<PreparedTransfer, XudtError> {
     if request.amount == 0 || request.fee_rate == 0 || request.max_fee_shannons == 0 {
         return Err(XudtError::InvalidAmount);
@@ -157,7 +207,7 @@ fn prepare_token_transfer(
     }
     let sender_lock = Script::from(&sender);
     let receiver_lock = Script::from(&receiver);
-    if !is_standard(&sender_lock) || (!cheque_receiver && !is_standard(&receiver_lock)) {
+    if !is_standard(&sender_lock) || (!special_receiver && !is_standard(&receiver_lock)) {
         return Err(XudtError::InvalidAddress);
     }
     let source = IndexerAddressSource::connect(request.node_url, request.network, 10)?;
@@ -579,7 +629,10 @@ fn is_standard(lock: &Script) -> bool {
         && lock.args().raw_data().len() == 20
 }
 
-fn verify_deployment(node: &CkbRpcClient, network: NetworkType) -> Result<CellDep, XudtError> {
+pub(crate) fn verify_deployment(
+    node: &CkbRpcClient,
+    network: NetworkType,
+) -> Result<CellDep, XudtError> {
     let tx_hash = match network {
         NetworkType::Mainnet => MAINNET_DEP,
         NetworkType::Testnet => TESTNET_DEP,
@@ -761,6 +814,35 @@ mod tests {
     use super::*;
     use ckb_sdk::test_util::{Context, random_out_point};
     use ckb_sdk::types::ScriptId;
+
+    #[test]
+    fn acp_creation_requires_the_exact_owner_lock_before_network_access() {
+        let sender = "ckt1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqguq99mtzgjgklp53mq9alxrf0wcx6202ggvt55c";
+        let recipient = "ckt1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqdm58z2npe0zwumtm94k3kphvmkklf942sgvf6ry";
+        let request = XudtTransferRequest {
+            node_url: "http://127.0.0.1:1",
+            network: NetworkType::Testnet,
+            sender,
+            receiver: recipient,
+            type_args: "ac50c334ff2ee57f236deb094699f0df81a27718993f31def1e90ff8413f0c1e00000000",
+            amount: 1,
+            fee_rate: 1_000,
+            max_fee_shannons: 100_000_000,
+            max_cells: 100,
+        };
+        assert!(matches!(
+            prepare_basic_xudt_acp_create(&request, recipient),
+            Err(XudtError::AcpReceiverMismatch)
+        ));
+        let sudt_request = XudtTransferRequest {
+            type_args: "0000000000000000000000000000000000000000000000000000000000000000",
+            ..request
+        };
+        assert!(matches!(
+            prepare_basic_sudt_acp_create(&sudt_request, recipient),
+            Err(XudtError::AcpReceiverMismatch)
+        ));
+    }
 
     #[test]
     fn cheque_issuance_requires_the_exact_ordered_participants() {
