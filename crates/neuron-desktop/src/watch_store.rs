@@ -105,6 +105,14 @@ impl WatchPortfolio {
         Ok(())
     }
 
+    pub fn reset_node_url(&mut self, network: NetworkType) {
+        if network == NetworkType::Mainnet {
+            self.mainnet_url = MAINNET_URL.into();
+        } else {
+            self.testnet_url = TESTNET_URL.into();
+        }
+    }
+
     fn validate(&self) -> Result<(), String> {
         if self.version != VERSION || self.accounts.len() > MAX_ACCOUNTS {
             return Err("Unsupported or oversized watch-only account store".into());
@@ -267,6 +275,33 @@ mod tests {
                 0o600
             );
         }
+    }
+
+    #[test]
+    fn resetting_one_network_url_preserves_the_other_and_saved_accounts() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = WatchStore::at(temp.path().join("watch-only.json"));
+        let mut portfolio = WatchPortfolio::default();
+        portfolio
+            .add(descriptor(DescriptorNetwork::Testnet))
+            .unwrap();
+        portfolio
+            .set_node_url(NetworkType::Mainnet, "http://127.0.0.1:8116".into())
+            .unwrap();
+        portfolio
+            .set_node_url(NetworkType::Testnet, "http://127.0.0.1:8115".into())
+            .unwrap();
+        store.save(&portfolio).unwrap();
+        let mut loaded = store.load().unwrap();
+        loaded.reset_node_url(NetworkType::Testnet);
+        store.save(&loaded).unwrap();
+        let restored = store.load().unwrap();
+        assert_eq!(restored.node_url(NetworkType::Testnet), TESTNET_URL);
+        assert_eq!(
+            restored.node_url(NetworkType::Mainnet),
+            "http://127.0.0.1:8116"
+        );
+        assert_eq!(restored.accounts().len(), 1);
     }
 
     #[test]

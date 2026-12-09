@@ -1261,6 +1261,25 @@ impl AppView {
         cx.notify();
     }
 
+    fn reset_node_url(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let result = (|| {
+            let mut portfolio = self.portfolio.clone();
+            portfolio.reset_node_url(self.network);
+            WatchStore::default()?.save(&portfolio)?;
+            Ok::<_, String>(portfolio)
+        })();
+        match result {
+            Ok(portfolio) => {
+                self.portfolio = portfolio;
+                self.show_saved_node_url(window, cx);
+                self.clear_results();
+                self.status = "Default node URL restored for this network.".into();
+            }
+            Err(error) => self.status = format!("Could not reset node URL: {error}"),
+        }
+        cx.notify();
+    }
+
     fn clear_results(&mut self) {
         self.request_id = self.request_id.wrapping_add(1);
         self.plan_review = None;
@@ -2288,6 +2307,11 @@ impl Render for AppView {
                 Button::new("save-node-url")
                     .label("Save node URL for this network")
                     .on_click(cx.listener(|view, _, _, cx| view.save_node_url(cx))),
+            )
+            .child(
+                Button::new("reset-node-url")
+                    .label("Restore default node URL")
+                    .on_click(cx.listener(|view, _, window, cx| view.reset_node_url(window, cx))),
             )
             .child(
                 Button::new("check-fees")
