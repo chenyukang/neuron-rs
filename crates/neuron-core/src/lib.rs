@@ -18,6 +18,7 @@ mod account_inventory;
 mod acp;
 mod acp_tx;
 mod cheque;
+mod cheque_tx;
 mod dao;
 mod descriptor;
 mod discovery;
@@ -50,6 +51,7 @@ pub use acp_tx::{
     sign_prepared_acp_withdrawal_from_master,
 };
 pub use cheque::{ChequeError, cheque_address};
+pub use cheque_tx::{ChequeClaimError, ChequeClaimRequest, prepare_basic_sudt_cheque_claim};
 pub use dao::{
     DaoClaimError, DaoClaimRequest, DaoDepositError, DaoDepositRequest, DaoPrepareError,
     DaoPrepareRequest, PreparedDaoClaim, PreparedDaoDeposit, PreparedDaoWithdrawal,
@@ -99,7 +101,8 @@ pub use post_quantum_tx::{
     sign_prepared_post_quantum_transfer, sign_transaction as sign_post_quantum_transaction,
 };
 pub use signing::{
-    SignError, SignedTransfer, sign_prepared_transfer, sign_prepared_transfer_from_master,
+    SignError, SignedTransfer, sign_prepared_cheque_claim, sign_prepared_cheque_claim_from_master,
+    sign_prepared_transfer, sign_prepared_transfer_from_master,
 };
 pub use status::{
     TransactionStatusError, TransactionStatusReport, TransactionStatusSource, transaction_status,
@@ -113,8 +116,9 @@ pub use transfer::{
 };
 pub use xudt::{
     XudtError, XudtIssueRequest, XudtTransferRequest, basic_sudt_type, basic_sudt_type_from_args,
-    basic_xudt_type, basic_xudt_type_from_args, prepare_basic_sudt_issue,
-    prepare_basic_sudt_transfer, prepare_basic_xudt_issue, prepare_basic_xudt_transfer,
+    basic_xudt_type, basic_xudt_type_from_args, prepare_basic_sudt_cheque_issue,
+    prepare_basic_sudt_issue, prepare_basic_sudt_transfer, prepare_basic_xudt_issue,
+    prepare_basic_xudt_transfer,
 };
 
 pub const NEURON_ACCOUNT_PATH: &str = "m/44'/309'/0'";

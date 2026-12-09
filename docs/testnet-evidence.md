@@ -31,8 +31,24 @@ Token deposits and withdrawals were not tested.
 
 On 2026-12-09, a public sender/receiver pair from receiving indexes 0 and 3
 derived the pinned testnet Cheque lock. An exact-lock indexer query at tip
-23,328,840 found no live cells. This verifies address derivation and read-only
-querying only; no Cheque transaction was created or claimed.
+23,328,840 initially found no live cells. The sender first transferred one
+sUDT unit into a 142 CKB standard token cell for the recipient. Transaction
+`0xa1138e42fa50e3607a0ac5c89cbbc809ace7902344e2a4785a67eb1f1ea786c2`
+committed in block 23,329,052 with an 864-shannon fee and 1,655,621 script
+cycles. The sender then issued a 1,000-unit sUDT Cheque in a 165 CKB typed
+cell. Transaction
+`0x2c3655818db485bd3c7ca3d82ef299f5871a70d09c6d7800729ac29edc0bceea`
+committed in block 23,329,073 with a 936-shannon fee and 1,643,071 script
+cycles. The recipient claim plan consumed that Cheque and the recipient's
+one-unit token cell, returned the Cheque's 165 CKB to the sender, and produced
+a 1,001-unit recipient token cell. The 852-shannon fee came from a separate
+recipient plain CKB input. The signed claim passed node script validation at
+1,916,966 cycles. Transaction
+`0xe9e0e45ac37b4f768dde18aa6233423e8a85fed67ca2fc640f32a7261cdd31cf`
+committed in block 23,329,108. At indexer tip 23,329,114, the Cheque lock
+held no live cells and the recipient held one 1,001-unit sUDT cell of the
+exact type. Sender withdrawal and claims without an existing standard
+recipient token cell have not been tested or implemented.
 
 | Step | Transaction hash | Block | Observed result |
 | --- | --- | ---: | --- |
