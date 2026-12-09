@@ -1,0 +1,33 @@
+# Ledger integration status
+
+The Rust `neuron-ledger` crate implements the public-key and personal-message
+APDUs used by Neuron's CKB Ledger integration. It has a mockable transport and
+an optional USB HID adapter. The optional CLI commands can count devices, read
+the app version and wallet ID, and derive the public address at
+`m/44'/309'/0'`.
+
+The hardware account address at that path is distinct from a mnemonic wallet's
+account-0 receiving address at `m/44'/309'/0'/0/0`. It needs its own public
+descriptor and signing path; mapping it to the mnemonic descriptor would show
+the wrong address.
+
+The APDU format follows the [Magickbase CKB Ledger bindings](https://github.com/Magickbase/hw-app-ckb/tree/develop/src)
+at commit `78fd71b48b4f33881e4f3c3170eb1ef780c69713`. Mock tests check path
+serialization, public-key compression, status handling, and the final message
+chunk marker. `ledger-transport-hid` supplies USB framing when the `hid`
+feature is enabled.
+
+## Acceptance still required
+
+- Read the address on an actual Ledger with the CKB app open and compare it
+  with the trusted device screen and Neuron.
+- Define a versioned hardware public descriptor without storing private
+  material or confusing the hardware path with mnemonic HD branches.
+- Implement and independently review the annotated transaction format, device
+  confirmation, signature verification, and multisig/DAO interactions.
+- Run transaction and message signing fixtures on a physical device. No Ledger
+  device is available in this development environment, so those tests have
+  not been performed.
+
+The Ledger path is a development preview. It does not support transaction
+signing or a persisted hardware account yet.
