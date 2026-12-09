@@ -1,4 +1,4 @@
-//! Basic xUDT issuance with zero extension flags.
+//! Basic sUDT and xUDT issuance and transfers.
 
 use crate::{IndexerAddressSource, IndexerError, PreparedTransfer};
 use ckb_sdk::constants::SIGHASH_TYPE_HASH;
@@ -21,6 +21,12 @@ use thiserror::Error;
 const DATA_HASH: &str = "50bd8d6680b8b9cf98b73f3c08faf8b2a21914311954118ad6609be6e78a1b95";
 const MAINNET_DEP: &str = "c07844ce21b38e4b071dd0e1ee3b0e27afd8d7532491327f39b786343f558ab7";
 const TESTNET_DEP: &str = "bf6fb538763efec2a70a6a3dcb7242787087e1030c4e7d86585bc63a9d337f5f";
+const SUDT_MAINNET_CODE_HASH: &str =
+    "5e7a36a77e68eecc013dfa2fe6a23f3b6c344b04005808694ae6dd45eea4cfd5";
+const SUDT_TESTNET_CODE_HASH: &str =
+    "c5e5dcf215925f7ef4dfaf5f4b4f105bc321c02776d6e7d52a1db3fcd9d011a4";
+const SUDT_MAINNET_DEP: &str = "c7813f6a415144643970c2e88e0bb6ca6a8edc5dd7c1022746f628284a9936d5";
+const SUDT_TESTNET_DEP: &str = "e12877ebd2c3c364dc46c5c992bcfaf4fee33fa13eebdf82c591fc9825aab769";
 
 pub struct XudtTransferRequest<'a> {
     pub node_url: &'a str,
@@ -50,15 +56,15 @@ pub enum XudtError {
     InvalidAddress,
     #[error("Token amount and fee settings must be greater than zero")]
     InvalidAmount,
-    #[error("Basic xUDT args must be a 36-byte hex value with zero extension flags")]
+    #[error("Token type args are invalid for the selected standard")]
     InvalidTypeArgs,
-    #[error("No matching basic xUDT cells are available at this address")]
+    #[error("No matching token cells are available at this address")]
     NoTokenCells,
-    #[error("Matching xUDT cells cannot cover the requested token amount")]
+    #[error("Matching token cells cannot cover the requested amount")]
     InsufficientToken,
     #[error("The cell scan limit must be greater than zero")]
     InvalidCellLimit,
-    #[error("Official xUDT deployment is missing or has a different code hash")]
+    #[error("Official token deployment is missing or has a different code hash")]
     Deployment,
     #[error("CKB genesis block is unavailable")]
     MissingGenesis,
@@ -66,15 +72,15 @@ pub enum XudtError {
     ClientConfiguration,
     #[error("Could not resolve the standard lock dependency")]
     LockDependency,
-    #[error("Could not balance xUDT issuance: {0}")]
+    #[error("Could not balance token transaction: {0}")]
     Balance(String),
-    #[error("Could not inspect issuance inputs: {0}")]
+    #[error("Could not inspect token transaction inputs: {0}")]
     InputLookup(String),
-    #[error("Issuance transaction contains an unexpected input or output")]
+    #[error("Token transaction contains an unexpected input or output")]
     UnexpectedTransaction,
-    #[error("Issuance capacity arithmetic overflowed or outputs exceed inputs")]
+    #[error("Token transaction capacity arithmetic overflowed or outputs exceed inputs")]
     CapacityOverflow,
-    #[error("The xUDT output does not have enough capacity")]
+    #[error("A token output does not have enough capacity")]
     OccupiedCapacity,
     #[error("Prepared fee {actual} exceeds configured limit {limit} shannons")]
     FeeTooHigh { actual: u64, limit: u64 },
@@ -103,6 +109,22 @@ pub fn basic_xudt_type_from_args(args: &str) -> Result<Script, XudtError> {
 pub fn prepare_basic_xudt_transfer(
     request: &XudtTransferRequest<'_>,
 ) -> Result<PreparedTransfer, XudtError> {
+    let type_script = basic_xudt_type_from_args(request.type_args)?;
+    prepare_token_transfer(request, type_script, verify_deployment)
+}
+
+pub fn prepare_basic_sudt_transfer(
+    request: &XudtTransferRequest<'_>,
+) -> Result<PreparedTransfer, XudtError> {
+    let type_script = basic_sudt_type_from_args(request.type_args, request.network)?;
+    prepare_token_transfer(request, type_script, verify_sudt_deployment)
+}
+
+fn prepare_token_transfer(
+    request: &XudtTransferRequest<'_>,
+    type_script: Script,
+    verify: fn(&CkbRpcClient, NetworkType) -> Result<CellDep, XudtError>,
+) -> Result<PreparedTransfer, XudtError> {
     if request.amount == 0 || request.fee_rate == 0 || request.max_fee_shannons == 0 {
         return Err(XudtError::InvalidAmount);
     }
@@ -119,7 +141,6 @@ pub fn prepare_basic_xudt_transfer(
     if !is_standard(&sender_lock) || !is_standard(&receiver_lock) {
         return Err(XudtError::InvalidAddress);
     }
-    let type_script = basic_xudt_type_from_args(request.type_args)?;
     let source = IndexerAddressSource::connect(request.node_url, request.network, 10)?;
     let inventory = source.address_inventory(request.sender, request.max_cells)?;
     let json_type: ckb_jsonrpc_types::Script = type_script.clone().into();
@@ -163,7 +184,7 @@ pub fn prepare_basic_xudt_transfer(
     }
     let node = CkbRpcClient::new_with_timeout(request.node_url, std::time::Duration::from_secs(15))
         .map_err(|_| XudtError::ClientConfiguration)?;
-    let xudt_dep = verify_deployment(&node, request.network)?;
+    let xudt_dep = verify(&node, request.network)?;
     let genesis = node
         .get_block_by_number(0u64.into())?
         .ok_or(XudtError::MissingGenesis)?;
@@ -422,8 +443,57 @@ pub fn basic_xudt_type(sender_lock: &Script) -> Script {
         .build()
 }
 
+pub fn basic_sudt_type(sender_lock: &Script, network: NetworkType) -> Result<Script, XudtError> {
+    let code_hash = sudt_code_hash(network)?;
+    Ok(Script::new_builder()
+        .code_hash(code_hash)
+        .hash_type(ScriptHashType::Type)
+        .args(sender_lock.calc_script_hash().as_slice().to_vec())
+        .build())
+}
+
+pub fn basic_sudt_type_from_args(args: &str, network: NetworkType) -> Result<Script, XudtError> {
+    let bytes =
+        hex::decode(args.trim_start_matches("0x")).map_err(|_| XudtError::InvalidTypeArgs)?;
+    if bytes.len() != 32 {
+        return Err(XudtError::InvalidTypeArgs);
+    }
+    Ok(Script::new_builder()
+        .code_hash(sudt_code_hash(network)?)
+        .hash_type(ScriptHashType::Type)
+        .args(Bytes::from(bytes))
+        .build())
+}
+
+fn sudt_code_hash(network: NetworkType) -> Result<Byte32, XudtError> {
+    let value = match network {
+        NetworkType::Mainnet => SUDT_MAINNET_CODE_HASH,
+        NetworkType::Testnet => SUDT_TESTNET_CODE_HASH,
+        _ => return Err(XudtError::Deployment),
+    };
+    Ok(Byte32::from_slice(&hex::decode(value).expect("fixed hash")).expect("fixed hash length"))
+}
+
 pub fn prepare_basic_xudt_issue(
     request: &XudtIssueRequest<'_>,
+) -> Result<(PreparedTransfer, Script), XudtError> {
+    prepare_token_issue(
+        request,
+        |lock, _| Ok(basic_xudt_type(lock)),
+        verify_deployment,
+    )
+}
+
+pub fn prepare_basic_sudt_issue(
+    request: &XudtIssueRequest<'_>,
+) -> Result<(PreparedTransfer, Script), XudtError> {
+    prepare_token_issue(request, basic_sudt_type, verify_sudt_deployment)
+}
+
+fn prepare_token_issue(
+    request: &XudtIssueRequest<'_>,
+    type_for_owner: fn(&Script, NetworkType) -> Result<Script, XudtError>,
+    verify: fn(&CkbRpcClient, NetworkType) -> Result<CellDep, XudtError>,
 ) -> Result<(PreparedTransfer, Script), XudtError> {
     if request.amount == 0 || request.fee_rate == 0 || request.max_fee_shannons == 0 {
         return Err(XudtError::InvalidAmount);
@@ -441,7 +511,7 @@ pub fn prepare_basic_xudt_issue(
     let source = IndexerAddressSource::connect(request.node_url, request.network, 10)?;
     let node = CkbRpcClient::new_with_timeout(request.node_url, std::time::Duration::from_secs(15))
         .map_err(|_| XudtError::ClientConfiguration)?;
-    let xudt_dep = verify_deployment(&node, request.network)?;
+    let xudt_dep = verify(&node, request.network)?;
     let genesis = node
         .get_block_by_number(0u64.into())?
         .ok_or(XudtError::MissingGenesis)?;
@@ -455,7 +525,7 @@ pub fn prepare_basic_xudt_issue(
     )
     .map_err(|_| XudtError::ClientConfiguration)?;
     collector.set_acceptable_indexer_leftbehind(10);
-    let type_script = basic_xudt_type(&sender_lock);
+    let type_script = type_for_owner(&sender_lock, request.network)?;
     let (tx, fee) = build_issue(
         sender_lock,
         receiver_lock,
@@ -511,6 +581,35 @@ fn verify_deployment(node: &CkbRpcClient, network: NetworkType) -> Result<CellDe
             .cell
             .and_then(|cell| cell.data)
             .is_none_or(|data| data.hash.pack() != expected)
+    {
+        return Err(XudtError::Deployment);
+    }
+    Ok(CellDep::new_builder()
+        .out_point(out_point)
+        .dep_type(DepType::Code)
+        .build())
+}
+
+fn verify_sudt_deployment(node: &CkbRpcClient, network: NetworkType) -> Result<CellDep, XudtError> {
+    let tx_hash = match network {
+        NetworkType::Mainnet => SUDT_MAINNET_DEP,
+        NetworkType::Testnet => SUDT_TESTNET_DEP,
+        _ => return Err(XudtError::Deployment),
+    };
+    let out_point = OutPoint::new_builder()
+        .tx_hash(
+            Byte32::from_slice(&hex::decode(tx_hash).expect("fixed hash"))
+                .expect("fixed hash length"),
+        )
+        .index(0u32)
+        .build();
+    let result = node.get_live_cell(out_point.clone().into(), true)?;
+    let expected = sudt_code_hash(network)?;
+    if result.status != "live"
+        || result
+            .cell
+            .and_then(|cell| CellOutput::from(cell.output).type_().to_opt())
+            .is_none_or(|script| script.calc_script_hash() != expected)
     {
         return Err(XudtError::Deployment);
     }
@@ -783,5 +882,29 @@ mod tests {
         let mut invalid = type_script.args().raw_data().to_vec();
         invalid[32] = 1;
         assert!(basic_xudt_type_from_args(&hex::encode(invalid)).is_err());
+    }
+
+    #[test]
+    fn sudt_type_is_network_pinned_and_uses_the_owner_lock_hash() {
+        let owner = Script::new_builder()
+            .code_hash(SIGHASH_TYPE_HASH.pack())
+            .hash_type(ScriptHashType::Type)
+            .args(Bytes::from(vec![3; 20]))
+            .build();
+        let mainnet = basic_sudt_type(&owner, NetworkType::Mainnet).unwrap();
+        let testnet = basic_sudt_type(&owner, NetworkType::Testnet).unwrap();
+        assert_ne!(mainnet.code_hash(), testnet.code_hash());
+        assert_eq!(
+            testnet.args().raw_data().as_ref(),
+            owner.calc_script_hash().as_slice()
+        );
+        assert_eq!(testnet.hash_type(), ScriptHashType::Type.into());
+        let parsed = basic_sudt_type_from_args(
+            &format!("0x{}", hex::encode(testnet.args().raw_data())),
+            NetworkType::Testnet,
+        )
+        .unwrap();
+        assert_eq!(parsed, testnet);
+        assert!(basic_sudt_type_from_args("0x1234", NetworkType::Testnet).is_err());
     }
 }
