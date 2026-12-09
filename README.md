@@ -57,6 +57,13 @@ Confirm the recovery backup independently before funding the address.
 
 ## Build and run
 
+The optional Ledger read-only CLI is built with
+`cargo build -p neuron-cli --features ledger-hid`. Its `ledger devices`,
+`ledger info`, and `ledger address --network testnet` commands use the CKB
+app's hardware account path.
+See [Ledger integration status](docs/ledger.md) for the remaining signing and
+physical-device acceptance work.
+
 ```sh
 cargo test --workspace
 cargo run -p neuron-cli -- wallet new /path/to/new-wallet.json

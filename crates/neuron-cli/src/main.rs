@@ -36,6 +36,8 @@ use std::str::FromStr;
 use zeroize::Zeroizing;
 
 use neuron_journal::{Journal, Submission};
+#[cfg(feature = "ledger-hid")]
+use neuron_ledger::{ACCOUNT_PATH, LedgerClient, hid::HidTransport};
 
 #[derive(Parser)]
 #[command(about = "Neuron Rust development tools")]
@@ -46,6 +48,12 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    #[cfg(feature = "ledger-hid")]
+    /// Query the Nervos app on a connected Ledger device.
+    Ledger {
+        #[command(subcommand)]
+        command: LedgerCommand,
+    },
     /// Read public metadata from a legacy Neuron profile.
     Inspect { path: PathBuf },
     /// Derive a watch-only account from a Neuron/Lumos keystore.
@@ -274,6 +282,20 @@ enum Command {
         gap_limit: u32,
         #[arg(long, default_value_t = 1_000)]
         max_addresses_per_branch: u32,
+    },
+}
+
+#[cfg(feature = "ledger-hid")]
+#[derive(Subcommand)]
+enum LedgerCommand {
+    /// Count connected Ledger USB HID devices.
+    Devices,
+    /// Read the CKB app version and wallet identifier.
+    Info,
+    /// Derive the public CKB address at Neuron's Ledger account path.
+    Address {
+        #[arg(long, value_enum)]
+        network: Network,
     },
 }
 
@@ -765,6 +787,33 @@ fn main() {
 
 fn run() -> Result<(), String> {
     match Cli::parse().command {
+        #[cfg(feature = "ledger-hid")]
+        Command::Ledger { command } => match command {
+            LedgerCommand::Devices => {
+                let count = HidTransport::available_devices()?;
+                println!("Connected Ledger HID devices: {count}");
+            }
+            LedgerCommand::Info => {
+                let mut client = LedgerClient::new(HidTransport::open_first()?);
+                let (major, minor, patch) =
+                    client.app_version().map_err(|error| error.to_string())?;
+                let wallet_id = client.wallet_id().map_err(|error| error.to_string())?;
+                println!("CKB app version: {major}.{minor}.{patch}");
+                println!("Ledger wallet ID: 0x{}", hex::encode(wallet_id));
+            }
+            LedgerCommand::Address { network } => {
+                let mut client = LedgerClient::new(HidTransport::open_first()?);
+                let identity = client
+                    .public_identity(&ACCOUNT_PATH, network.into())
+                    .map_err(|error| error.to_string())?;
+                println!("Ledger account path: m/44'/309'/0'");
+                println!(
+                    "Public key: 0x{}",
+                    hex::encode(identity.compressed_public_key)
+                );
+                println!("Address: {}", identity.address);
+            }
+        },
         Command::Inspect { path } => {
             let report = neuron_legacy::inspect_profile(path).map_err(|error| error.to_string())?;
             println!(
