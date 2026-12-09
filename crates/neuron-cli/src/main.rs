@@ -12,7 +12,7 @@ use neuron_core::{
     MultisigTransferRequest, MultisigVersion, NeuronAccount, OfflineMultisigPackage,
     OfflinePlainTransferPackage, OfflinePostQuantumPackage, OfflineSignedPlainTransfer,
     PostQuantumKey, RecoveryRequirement, SendAllRequest, TransferRequest, XudtIssueRequest,
-    XudtTransferRequest, acp_address_for_standard, create_offline_multisig_package,
+    XudtTransferRequest, acp_address_for_standard, cheque_address, create_offline_multisig_package,
     create_offline_plain_package, create_offline_post_quantum_package, discover_account, fee_quote,
     merge_account_dao, merge_account_history, merge_account_inventories,
     prepare_acp_creation_selected, prepare_acp_deposit, prepare_acp_withdrawal,
@@ -209,6 +209,24 @@ enum Command {
         branch: BranchArg,
         #[arg(long, default_value_t = 0)]
         index: u32,
+        #[arg(long, default_value_t = 10_000)]
+        max_cells: u32,
+    },
+    /// Derive an ordered Cheque address from two standard public addresses.
+    ChequeAddress {
+        #[arg(long)]
+        sender: String,
+        #[arg(long)]
+        receiver: String,
+    },
+    /// Read live cells at an ordered Cheque lock from a synced full-node indexer.
+    ChequeInventory {
+        #[arg(long)]
+        sender: String,
+        #[arg(long)]
+        receiver: String,
+        #[arg(long)]
+        node_url: String,
         #[arg(long, default_value_t = 10_000)]
         max_cells: u32,
     },
@@ -1383,6 +1401,38 @@ fn run() -> Result<(), String> {
                 "{}",
                 serde_json::to_string_pretty(&serde_json::json!({
                     "owner": owner,
+                    "address": address,
+                    "inventory": inventory,
+                }))
+                .map_err(|error| error.to_string())?
+            );
+        }
+        Command::ChequeAddress { sender, receiver } => {
+            println!(
+                "{}",
+                cheque_address(&sender, &receiver).map_err(|error| error.to_string())?
+            );
+        }
+        Command::ChequeInventory {
+            sender,
+            receiver,
+            node_url,
+            max_cells,
+        } => {
+            let address = cheque_address(&sender, &receiver).map_err(|error| error.to_string())?;
+            let network = ckb_sdk::types::Address::from_str(&sender)
+                .map_err(|error| error.to_string())?
+                .network();
+            let source = IndexerAddressSource::connect(&node_url, network, 10)
+                .map_err(|error| error.to_string())?;
+            let inventory = source
+                .address_inventory(&address, max_cells)
+                .map_err(|error| error.to_string())?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "sender": sender,
+                    "receiver": receiver,
                     "address": address,
                     "inventory": inventory,
                 }))
