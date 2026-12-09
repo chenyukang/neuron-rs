@@ -96,6 +96,18 @@ committed in block 23,330,170. At indexer tips 23,330,173–23,330,174,
 the Cheque lock had no live cells and the recipient ACP lock held exactly one
 five-unit sUDT cell.
 
+A direct basic sUDT deposit into that existing ACP cell then passed node
+validation at 1,689,780 cycles. Transaction
+`0x288ae4a55742ca0249a62bc9fd5fa98420325b3982f87e6ddac129daa3e1932a`
+committed in block 23,330,246 with a 953-shannon fee. It consumed the
+five-unit ACP cell, recreated it at the same 142 CKB capacity with fifteen
+units, consumed one standard sender token cell, and returned the sender's
+748,983-unit token remainder. At indexer tips 23,330,255–23,330,256, the
+ACP lock held exactly one fifteen-unit sUDT cell and the sender's standard
+lock held one 748,983-unit sUDT cell. Together with the unchanged 250,000
+units at receiving index 2 and 1,002 units at index 3, these balances sum
+to the issued 1,000,000 units.
+
 | Step | Transaction hash | Block | Observed result |
 | --- | --- | ---: | --- |
 | Faucet funding | `0xfda9b52fc70b44b7bcc1e8dd1ccb4ff75e2e1cd561a47004e65d6cf6ff85ffc5` | 23317600 | Address 0 held 10,000 CKB |
