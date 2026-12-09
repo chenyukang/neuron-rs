@@ -5465,7 +5465,9 @@ dependencies = [
  "hex",
  "ledger-transport",
  "ledger-transport-hid",
+ "neuron-core",
  "secp256k1 0.30.0",
+ "serde",
  "serde_json",
  "thiserror 2.0.21",
 ]

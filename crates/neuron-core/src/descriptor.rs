@@ -291,6 +291,17 @@ impl AccountDescriptor {
             .map_err(|_| DescriptorError::InvalidLedgerIdentity)
     }
 
+    pub fn ledger_public_key(&self) -> Result<[u8; 33], DescriptorError> {
+        self.validate()?;
+        let AccountIdentity::LedgerSecp256k1Single { public_key, .. } = &self.account else {
+            return Err(DescriptorError::NotLedger);
+        };
+        hex::decode(public_key)
+            .map_err(|_| DescriptorError::InvalidLedgerIdentity)?
+            .try_into()
+            .map_err(|_| DescriptorError::InvalidLedgerIdentity)
+    }
+
     fn validate(&self) -> Result<(), DescriptorError> {
         if self.version != VERSION {
             return Err(DescriptorError::UnsupportedVersion);
@@ -419,6 +430,7 @@ mod tests {
         let restored = AccountDescriptor::from_json(&descriptor.to_json().unwrap()).unwrap();
         assert_eq!(restored.ledger_address().unwrap(), expected);
         assert_eq!(restored.ledger_wallet_id().unwrap(), wallet_id);
+        assert_eq!(restored.ledger_public_key().unwrap(), public);
         assert_eq!(
             restored.recovery_requirement(),
             RecoveryRequirement::LedgerDeviceOrRecoveryPhrase
