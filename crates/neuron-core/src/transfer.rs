@@ -15,7 +15,7 @@ use ckb_types::core::{
 };
 use ckb_types::packed::{CellDep, CellInput, CellOutput, OutPoint, Script, WitnessArgs};
 use ckb_types::prelude::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 use thiserror::Error;
 
@@ -102,6 +102,10 @@ pub enum TransferError {
     NoPlainCells,
     #[error("Too many plain CKB cells for one send-all transaction")]
     TooManyCells,
+    #[error("Selected cell is unavailable, immature, not plain, or protected")]
+    SelectedCellUnavailable,
+    #[error("The same cell was selected more than once")]
+    DuplicateSelectedCell,
     #[error("Could not collect plain CKB cells: {0}")]
     Collect(#[from] ckb_sdk::traits::CellCollectorError),
     #[error("Selected plain CKB capacity cannot cover the output and fee")]
@@ -425,6 +429,16 @@ pub fn prepare_send_all_excluding(
     request: &SendAllRequest<'_>,
     excluded: &[OutPoint],
 ) -> Result<PreparedTransfer, TransferError> {
+    prepare_send_all_selected(request, excluded, &[])
+}
+
+/// Sweep only the explicitly selected mature plain cells. An empty selection
+/// keeps the default behavior of sweeping every eligible cell.
+pub fn prepare_send_all_selected(
+    request: &SendAllRequest<'_>,
+    excluded: &[OutPoint],
+    selected: &[OutPoint],
+) -> Result<PreparedTransfer, TransferError> {
     let sender = parse_address(request.sender, request.network)?;
     let receiver = parse_address(request.receiver, request.network)?;
     let sender_lock = Script::from(&sender);
@@ -466,6 +480,7 @@ pub fn prepare_send_all_excluding(
     if cells.len() > request.max_cells as usize {
         return Err(TransferError::TooManyCells);
     }
+    let cells = select_cells(cells, selected)?;
     let (tx, fee_shannons) = build_send_all_transaction(
         cells,
         sender_lock.clone(),
@@ -485,6 +500,27 @@ pub fn prepare_send_all_excluding(
         indexer_tip_before_build: source.initial_indexer_tip(),
         unsigned: tx,
     })
+}
+
+fn select_cells(
+    cells: Vec<LiveCell>,
+    selected: &[OutPoint],
+) -> Result<Vec<LiveCell>, TransferError> {
+    if selected.is_empty() {
+        return Ok(cells);
+    }
+    let wanted: HashSet<_> = selected.iter().cloned().collect();
+    if wanted.len() != selected.len() {
+        return Err(TransferError::DuplicateSelectedCell);
+    }
+    let matching: Vec<_> = cells
+        .into_iter()
+        .filter(|cell| wanted.contains(&cell.out_point))
+        .collect();
+    if matching.len() != wanted.len() {
+        return Err(TransferError::SelectedCellUnavailable);
+    }
+    Ok(matching)
 }
 
 fn exclude_cells(
@@ -954,6 +990,30 @@ mod tests {
             .build();
         context.add_cell_dep(dep.clone(), CellOutput::default(), Bytes::default(), None);
         context.add_cell_dep_map(ScriptId::new_type(SIGHASH_TYPE_HASH), dep);
+        let chosen = cells[1].out_point.clone();
+        let only_chosen = select_cells(cells.clone(), std::slice::from_ref(&chosen)).unwrap();
+        let (selected_tx, _) = build_send_all_transaction(
+            only_chosen,
+            sender_lock.clone(),
+            receiver_lock.clone(),
+            1_000,
+            &context,
+            &context,
+        )
+        .unwrap();
+        assert_eq!(selected_tx.inputs().len(), 1);
+        assert_eq!(
+            selected_tx.inputs().get(0).unwrap().previous_output(),
+            chosen
+        );
+        assert!(matches!(
+            select_cells(cells.clone(), &[chosen.clone(), chosen]),
+            Err(TransferError::DuplicateSelectedCell)
+        ));
+        assert!(matches!(
+            select_cells(cells.clone(), &[random_out_point()]),
+            Err(TransferError::SelectedCellUnavailable)
+        ));
         let (unsigned, fee) = build_send_all_transaction(
             cells,
             sender_lock,

@@ -17,7 +17,7 @@ use neuron_core::{
     merge_account_history, merge_account_inventories, prepare_basic_sudt_issue,
     prepare_basic_sudt_transfer, prepare_basic_xudt_issue, prepare_basic_xudt_transfer,
     prepare_dao_claim, prepare_dao_deposit, prepare_dao_withdrawal, prepare_multisig_funding,
-    prepare_multisig_transfer, prepare_post_quantum_transfer_excluding, prepare_send_all_excluding,
+    prepare_multisig_transfer, prepare_post_quantum_transfer_excluding, prepare_send_all_selected,
     prepare_transfer_excluding, sign_neuron_message, sign_neuron_message_from_master,
     sign_prepared_dao_claim, sign_prepared_dao_claim_from_master, sign_prepared_dao_deposit,
     sign_prepared_dao_deposit_from_master, sign_prepared_dao_withdrawal,
@@ -683,6 +683,8 @@ struct TransferArgs {
     amount_shannons: Option<u64>,
     #[arg(long, help = "Send every mature plain CKB cell under this one address")]
     all: bool,
+    #[arg(long = "cell", value_name = "TX_HASH:INDEX", requires = "all")]
+    selected_cells: Vec<String>,
     #[arg(
         long,
         default_value_t = 1_000,
@@ -707,8 +709,17 @@ struct OfflinePlanArgs {
     node_url: String,
     #[arg(long)]
     receiver: String,
-    #[arg(long)]
-    amount_shannons: u64,
+    #[arg(long, required_unless_present = "all", conflicts_with = "all")]
+    amount_shannons: Option<u64>,
+    #[arg(
+        long,
+        help = "Send the selected mature plain cells, or all when no --cell is given"
+    )]
+    all: bool,
+    #[arg(long = "cell", value_name = "TX_HASH:INDEX", requires = "all")]
+    selected_cells: Vec<String>,
+    #[arg(long, default_value_t = 1_000)]
+    max_cells: u32,
     #[arg(long, default_value_t = 1_000)]
     fee_rate: u64,
     #[arg(long, default_value_t = 100_000_000)]
@@ -1626,6 +1637,25 @@ fn parse_tx_hash(value: &str) -> Result<H256, String> {
         .map_err(|_| "Transaction hash must be 32 bytes of hexadecimal".into())
 }
 
+fn parse_selected_cells(values: &[String]) -> Result<Vec<OutPoint>, String> {
+    values
+        .iter()
+        .map(|value| {
+            let (hash, index) = value
+                .split_once(':')
+                .ok_or("Selected cell must be TX_HASH:INDEX")?;
+            let hash = parse_tx_hash(hash)?;
+            let index = if let Some(hex) = index.strip_prefix("0x") {
+                u32::from_str_radix(hex, 16)
+            } else {
+                index.parse::<u32>()
+            }
+            .map_err(|_| "Selected cell index must be a u32 in decimal or 0x hexadecimal")?;
+            Ok(OutPoint::new(hash.pack(), index))
+        })
+        .collect()
+}
+
 fn cell_inventory(
     args: &CellListArgs,
 ) -> Result<(&'static str, String, neuron_core::AddressInventory), String> {
@@ -2320,19 +2350,44 @@ fn run_offline_plan(args: OfflinePlanArgs) -> Result<(), String> {
     }
     let sender = descriptor_address(&descriptor, args.sender_branch, args.sender_index)?;
     let excluded = CellProtection::open_local()?.excluded_outpoints("testnet")?;
-    let prepared = prepare_transfer_excluding(
-        &TransferRequest {
-            node_url: &args.node_url,
-            network: NetworkType::Testnet,
-            sender: &sender,
-            receiver: &args.receiver,
-            amount_shannons: args.amount_shannons,
-            fee_rate: args.fee_rate,
-            max_fee_shannons: args.max_fee_shannons,
-        },
-        &excluded,
-    )
+    let selected = parse_selected_cells(&args.selected_cells)?;
+    let prepared = if args.all {
+        prepare_send_all_selected(
+            &SendAllRequest {
+                node_url: &args.node_url,
+                network: NetworkType::Testnet,
+                sender: &sender,
+                receiver: &args.receiver,
+                fee_rate: args.fee_rate,
+                max_fee_shannons: args.max_fee_shannons,
+                max_cells: args.max_cells,
+            },
+            &excluded,
+            &selected,
+        )
+    } else {
+        prepare_transfer_excluding(
+            &TransferRequest {
+                node_url: &args.node_url,
+                network: NetworkType::Testnet,
+                sender: &sender,
+                receiver: &args.receiver,
+                amount_shannons: args.amount_shannons.expect("amount or --all required"),
+                fee_rate: args.fee_rate,
+                max_fee_shannons: args.max_fee_shannons,
+            },
+            &excluded,
+        )
+    }
     .map_err(|error| error.to_string())?;
+    let amount_shannons = prepared
+        .transaction()
+        .inner
+        .outputs
+        .first()
+        .ok_or("Prepared transfer has no output")?
+        .capacity
+        .value();
     let package = create_offline_plain_package(
         &prepared,
         descriptor.network(),
@@ -2340,7 +2395,7 @@ fn run_offline_plan(args: OfflinePlanArgs) -> Result<(), String> {
         &args.receiver,
         args.sender_branch.into(),
         args.sender_index,
-        args.amount_shannons,
+        amount_shannons,
         &args.node_url,
     )
     .map_err(|error| error.to_string())?;
@@ -3529,8 +3584,9 @@ fn run_transfer(args: TransferArgs, action: TransferAction) -> Result<(), String
         .address(args.sender_branch.into(), args.sender_index, network)
         .map_err(|error| error.to_string())?;
     let excluded = CellProtection::open_local()?.excluded_outpoints(network_name(args.network))?;
+    let selected = parse_selected_cells(&args.selected_cells)?;
     let prepared = if args.all {
-        prepare_send_all_excluding(
+        prepare_send_all_selected(
             &SendAllRequest {
                 node_url: &args.node_url,
                 network,
@@ -3541,6 +3597,7 @@ fn run_transfer(args: TransferArgs, action: TransferAction) -> Result<(), String
                 max_cells: args.max_cells,
             },
             &excluded,
+            &selected,
         )
     } else {
         let request = TransferRequest {
