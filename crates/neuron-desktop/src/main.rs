@@ -7,8 +7,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::*;
 use neuron_core::{
-    AccountDescriptor, AddressBalance, AddressHistory, Branch, DaoPhase, DaoPositions,
-    DiscoveryOptions, DiscoveryReport, IndexerAddressSource, RecoveryRequirement,
+    AccountDescriptor, AddressBalance, AddressHistory, AddressInventory, Branch, DaoPhase,
+    DaoPositions, DiscoveryOptions, DiscoveryReport, IndexerAddressSource, RecoveryRequirement,
 };
 
 mod watch_store;
@@ -28,12 +28,14 @@ fn watch_address(descriptor: &AccountDescriptor) -> Result<String, String> {
 #[derive(Clone, Copy)]
 enum ReadMode {
     Balance,
+    Assets,
     History,
     Dao,
 }
 
 enum ReadResult {
     Balance(AddressBalance),
+    Assets(AddressInventory),
     History(AddressHistory),
     Dao(DaoPositions),
 }
@@ -46,6 +48,7 @@ struct AppView {
     network: ckb_sdk::types::NetworkType,
     status: String,
     balance: Option<AddressBalance>,
+    assets: Option<AddressInventory>,
     history: Option<AddressHistory>,
     dao: Option<DaoPositions>,
     discovery: Option<DiscoveryReport>,
@@ -80,6 +83,7 @@ impl AppView {
     fn clear_results(&mut self) {
         self.request_id = self.request_id.wrapping_add(1);
         self.balance = None;
+        self.assets = None;
         self.history = None;
         self.dao = None;
         self.discovery = None;
@@ -126,6 +130,7 @@ impl AppView {
         let requested_address = address.clone();
         self.status = match mode {
             ReadMode::Balance => "Checking balance...",
+            ReadMode::Assets => "Checking assets and live cells...",
             ReadMode::History => "Checking committed history...",
             ReadMode::Dao => "Checking DAO positions...",
         }
@@ -138,6 +143,9 @@ impl AppView {
                 ReadMode::Balance => source
                     .address_balance(&address, 10_000)
                     .map(ReadResult::Balance),
+                ReadMode::Assets => source
+                    .address_inventory(&address, 100)
+                    .map(ReadResult::Assets),
                 ReadMode::History => source
                     .address_history(&address, 10)
                     .map(ReadResult::History),
@@ -157,6 +165,7 @@ impl AppView {
                 {
                     view.status = "Inputs changed. Run a new check.".into();
                     view.balance = None;
+                    view.assets = None;
                     view.history = None;
                     view.dao = None;
                     view.discovery = None;
@@ -168,6 +177,11 @@ impl AppView {
                         view.balance = Some(balance);
                         view.status =
                             "Balance loaded. DAO and asset cells are shown separately.".into();
+                    }
+                    Ok(ReadResult::Assets(assets)) => {
+                        view.assets = Some(assets);
+                        view.status =
+                            "Assets and cells loaded from one checked indexer tip.".into();
                     }
                     Ok(ReadResult::History(history)) => {
                         view.history = Some(history);
@@ -278,6 +292,34 @@ impl Render for AppView {
                 ),
                 format!("Indexer block: {}", balance.indexer_tip),
             ]);
+        }
+        if let Some(assets) = &self.assets {
+            lines.push(format!(
+                "Recognized token types: {} · unknown typed cells: {} · live cells: {}",
+                assets.tokens.len(),
+                assets.unrecognized_typed_cells,
+                assets.balance.live_cells
+            ));
+            for token in &assets.tokens {
+                lines.push(format!(
+                    "{:?}: {} units in {} cells · type args {:?}",
+                    token.kind, token.amount, token.live_cells, token.type_script.args
+                ));
+            }
+            for cell in &assets.cells {
+                lines.push(format!(
+                    "{:?}: {} shannons · {:#x}:{} · token units {}",
+                    cell.category,
+                    cell.capacity_shannons,
+                    cell.out_point.tx_hash,
+                    cell.out_point.index.value(),
+                    cell.token_amount.as_deref().unwrap_or("—")
+                ));
+            }
+            lines.push(format!(
+                "Asset indexer block: {}",
+                assets.balance.indexer_tip
+            ));
         }
         if let Some(history) = &self.history {
             lines.push(format!(
@@ -397,6 +439,11 @@ impl Render for AppView {
                     .on_click(cx.listener(|view, _, _, cx| view.check(ReadMode::History, cx))),
             )
             .child(
+                Button::new("check-assets")
+                    .label("Check assets and cells")
+                    .on_click(cx.listener(|view, _, _, cx| view.check(ReadMode::Assets, cx))),
+            )
+            .child(
                 Button::new("check-dao")
                     .label("Check DAO positions")
                     .on_click(cx.listener(|view, _, _, cx| view.check(ReadMode::Dao, cx))),
@@ -470,6 +517,7 @@ fn main() {
                             if matches!(event, InputEvent::Change) {
                                 view.request_id = view.request_id.wrapping_add(1);
                                 view.balance = None;
+                                view.assets = None;
                                 view.history = None;
                                 view.dao = None;
                                 view.discovery = None;
@@ -489,6 +537,7 @@ fn main() {
                         network,
                         status,
                         balance: None,
+                        assets: None,
                         history: None,
                         dao: None,
                         discovery: None,
