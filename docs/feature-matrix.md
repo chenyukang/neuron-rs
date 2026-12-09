@@ -8,7 +8,7 @@ gate passes. Offline CLI fixtures are marked as partial.
 
 | Area | Original Neuron owner | Rust state | Next acceptance gate |
 | --- | --- | --- | --- |
-| Mnemonic wallet creation and import | `services/wallets.ts`, `components/ImportMnemonic` | CLI vault and matching account-0 addresses | Desktop create, import, backup drill |
+| Mnemonic wallet creation and import | `services/wallets.ts`, `components/ImportMnemonic` | CLI create/import; desktop testnet import into an exclusive encrypted vault with masked fields and matching account-0 address | Desktop creation, independent backup drill, input memory review and UI acceptance |
 | Keystore import/export and recovery | `components/ImportKeystore`, `services/wallets.ts` | Lumos v3 import to separate signing vault with address and signature fixtures | Desktop import, backup and rollback drill, security review |
 | HD receiving and change addresses | `services/addresses.ts` | Two-branch derivation and gap discovery; funded testnet CLI scan found four used addresses including a spent one; desktop derives the next receiving address only from a complete scan | Independent backup recovery and desktop acceptance |
 | Watch-only accounts | `services/wallets.ts` | Public account descriptors and scans; desktop persists up to 32 descriptors, switches accounts, migrates the earlier single-account store, and scans HD branches | Live desktop acceptance and recovery drill |

@@ -9,6 +9,13 @@ The current milestone validates Neuron-compatible address derivation, scans addr
 Public account descriptors are versioned and can represent a Neuron account xpub, a Neuron secp256k1 multisig policy, or a single-signer SLH-DSA public key. The SLH-DSA option derives a watch-only address using the [official quantum-resistant lock](https://github.com/nervosnetwork/quantum-resistant-lock-script). A Neuron mnemonic does not recover a post-quantum account.
 The core now generates SLH-DSA-SHA2-128s key pairs with the pinned FIPS 205 implementation and supports a separate, encrypted version 2 key vault. A backup-and-restore test confirms the same testnet lock address after dropping the original key. CKB_TX_MESSAGE_ALL construction, transaction building, and an offline witness-signing fixture are implemented. A disposable testnet wallet funded the official post-quantum lock and spent from it after live CKB VM validation; [transaction evidence](docs/testnet-evidence.md) records the hashes and balances. The guided desktop migration and independent wallet security review remain pending. **Use only disposable testnet funds with this preview.**
 
+The desktop preview can import a disposable English BIP-39 phrase into a new
+testnet vault file. The phrase and password fields are masked and cleared after
+submission. Back up the encrypted vault and its password separately before
+funding the address. The desktop input widget's internal text storage has not
+been independently reviewed for secret erasure; do not use this import flow
+for a wallet holding real funds. Desktop signing remains pending.
+
 ## Build and run
 
 ```sh

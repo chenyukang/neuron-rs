@@ -11,6 +11,8 @@ ckb-sdk = "5"
 dirs = "6"
 neuron-core = { path = "../neuron-core" }
 neuron-journal = { path = "../neuron-journal" }
+neuron-vault = { path = "../neuron-vault" }
 serde.workspace = true
 serde_json.workspace = true
 tempfile = "3.27"
+zeroize = "1"
