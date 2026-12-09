@@ -116,7 +116,21 @@ fn sign_view_with_key(
     network: NetworkType,
     expected_sender: &str,
 ) -> Result<TransactionView, SignError> {
-    sign_view_with_key_mode(unsigned, tx_deps, key, network, expected_sender, false)
+    sign_view_with_key_mode(
+        unsigned,
+        tx_deps,
+        key,
+        network,
+        expected_sender,
+        AcpSigning::None,
+    )
+}
+
+#[derive(Clone, Copy)]
+enum AcpSigning {
+    None,
+    Deposit,
+    Owner,
 }
 
 pub(crate) fn sign_acp_view(
@@ -129,7 +143,14 @@ pub(crate) fn sign_acp_view(
     expected_sender: &str,
 ) -> Result<TransactionView, SignError> {
     let key = derive_key(phrase, branch, index)?;
-    sign_view_with_key_mode(unsigned, tx_deps, key, network, expected_sender, true)
+    sign_view_with_key_mode(
+        unsigned,
+        tx_deps,
+        key,
+        network,
+        expected_sender,
+        AcpSigning::Deposit,
+    )
 }
 
 pub(crate) fn sign_acp_view_from_master(
@@ -142,7 +163,54 @@ pub(crate) fn sign_acp_view_from_master(
     expected_sender: &str,
 ) -> Result<TransactionView, SignError> {
     let key = derive_key_from_master(master, branch, index)?;
-    sign_view_with_key_mode(unsigned, tx_deps, key, network, expected_sender, true)
+    sign_view_with_key_mode(
+        unsigned,
+        tx_deps,
+        key,
+        network,
+        expected_sender,
+        AcpSigning::Deposit,
+    )
+}
+
+pub(crate) fn sign_acp_owner_view(
+    unsigned: TransactionView,
+    tx_deps: &dyn TransactionDependencyProvider,
+    phrase: &str,
+    branch: Branch,
+    index: u32,
+    network: NetworkType,
+    expected_sender: &str,
+) -> Result<TransactionView, SignError> {
+    let key = derive_key(phrase, branch, index)?;
+    sign_view_with_key_mode(
+        unsigned,
+        tx_deps,
+        key,
+        network,
+        expected_sender,
+        AcpSigning::Owner,
+    )
+}
+
+pub(crate) fn sign_acp_owner_view_from_master(
+    unsigned: TransactionView,
+    tx_deps: &dyn TransactionDependencyProvider,
+    master: &[u8; 64],
+    branch: Branch,
+    index: u32,
+    network: NetworkType,
+    expected_sender: &str,
+) -> Result<TransactionView, SignError> {
+    let key = derive_key_from_master(master, branch, index)?;
+    sign_view_with_key_mode(
+        unsigned,
+        tx_deps,
+        key,
+        network,
+        expected_sender,
+        AcpSigning::Owner,
+    )
 }
 
 fn sign_view_with_key_mode(
@@ -151,28 +219,34 @@ fn sign_view_with_key_mode(
     key: secp256k1::SecretKey,
     network: NetworkType,
     expected_sender: &str,
-    allow_acp: bool,
+    acp_signing: AcpSigning,
 ) -> Result<TransactionView, SignError> {
     let public = secp256k1::PublicKey::from_secret_key(&secp256k1::Secp256k1::new(), &key);
     let address = Address::new(network, AddressPayload::from_pubkey(&public), true).to_string();
     if address != expected_sender {
         return Err(SignError::WrongSender);
     }
+    let acp_key = if matches!(acp_signing, AcpSigning::Owner) {
+        Some(key)
+    } else {
+        None
+    };
     let signer = SecpCkbRawKeySigner::new_with_secret_keys(vec![key]);
     let unlocker = SecpSighashUnlocker::from(Box::new(signer) as Box<_>);
     let mut unlockers: HashMap<ScriptId, Box<dyn ScriptUnlocker>> = HashMap::new();
     unlockers.insert(ScriptId::new_type(SIGHASH_TYPE_HASH), Box::new(unlocker));
-    if allow_acp {
+    if !matches!(acp_signing, AcpSigning::None) {
         let acp_hash = match network {
             NetworkType::Mainnet => ACP_TYPE_HASH_LINA,
             NetworkType::Testnet => ACP_TYPE_HASH_AGGRON,
             _ => return Err(SignError::WrongSender),
         };
+        let acp_signer = acp_key.map_or_else(SecpCkbRawKeySigner::default, |key| {
+            SecpCkbRawKeySigner::new_with_secret_keys(vec![key])
+        });
         unlockers.insert(
             ScriptId::new_type(acp_hash),
-            Box::new(AcpUnlocker::from(
-                Box::<SecpCkbRawKeySigner>::default() as Box<_>
-            )),
+            Box::new(AcpUnlocker::from(Box::new(acp_signer) as Box<_>)),
         );
     }
     let expected_hash = unsigned.hash();

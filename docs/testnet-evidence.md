@@ -21,7 +21,13 @@ ACP lock. A 1 CKB deposit then consumed and recreated that cell in transaction
 committed in block 23,328,621. The deposit paid a 553-shannon fee from a
 standard sender cell and passed live ACP script validation at 1,680,715 cycles.
 At indexer tip 23,328,621, exactly one plain ACP cell remained with
-10,100,000,000 shannons. Owner withdrawal and token deposits were not tested.
+10,100,000,000 shannons. An owner-signed full withdrawal then committed in
+transaction `0x47cc76b56129d8da0a7d9aad6e816b48962e26ad0198083c5b08b4eabace26e0`
+at block 23,328,728. It passed live ACP script validation at 1,610,587
+cycles, sent 10,099,999,645 shannons back to the owner's standard lock, and
+paid a 355-shannon fee. At indexer tips 23,328,781 and 23,328,782, the ACP
+lock held no live cells and the standard lock held the recovered output.
+Token deposits and withdrawals were not tested.
 
 | Step | Transaction hash | Block | Observed result |
 | --- | --- | ---: | --- |

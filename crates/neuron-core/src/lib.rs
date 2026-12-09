@@ -44,7 +44,9 @@ pub use account_inventory::{
 };
 pub use acp::{AcpError, acp_address_for_standard};
 pub use acp_tx::{
-    prepare_acp_deposit, sign_prepared_acp_deposit, sign_prepared_acp_deposit_from_master,
+    prepare_acp_deposit, prepare_acp_withdrawal, sign_prepared_acp_deposit,
+    sign_prepared_acp_deposit_from_master, sign_prepared_acp_withdrawal,
+    sign_prepared_acp_withdrawal_from_master,
 };
 pub use dao::{
     DaoClaimError, DaoClaimRequest, DaoDepositError, DaoDepositRequest, DaoPrepareError,
