@@ -167,3 +167,8 @@ larger 742,399,993,516-shannon cell and attempted the same 100 CKB plan; plannin
 without writing a package because the remaining 70 CKB plain cell was too
 small. That flag was also removed. Local-store tests verify that a protected
 input is rejected and a corrupt protection record fails closed.
+
+A public-descriptor `offline-plan --all --cell` check selected only the
+70 CKB plain cell at the outpoint above and produced a one-input unsigned
+package. The reviewed output was below 70 CKB by the calculated fee. The
+package was not signed or broadcast.
