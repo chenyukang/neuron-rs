@@ -16,6 +16,7 @@ mod account_history;
 mod dao;
 mod descriptor;
 mod discovery;
+mod fee;
 mod indexer;
 mod light;
 mod message;
@@ -44,6 +45,7 @@ pub use discovery::{
     AddressActivity, AddressActivitySource, BranchScan, DiscoveryError, DiscoveryOptions,
     DiscoveryReport, UsedAddress, discover_account,
 };
+pub use fee::{FeeQuote, FeeQuoteError, fee_quote};
 pub use indexer::{
     AddressBalance, AddressHistory, AddressHistoryDetail, AddressHistoryDetails,
     AddressHistoryEntry, AddressInventory, CapacityDirection, CellKind, CellSummary, DaoPhase,

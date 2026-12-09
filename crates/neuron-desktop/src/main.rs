@@ -8,8 +8,8 @@ use gpui_kit::component::{
 use gpui_kit::*;
 use neuron_core::{
     AccountDescriptor, AccountHistory, AddressBalance, AddressHistory, AddressInventory, Branch,
-    DaoPhase, DaoPositions, DiscoveryOptions, DiscoveryReport, IndexerAddressSource,
-    RecoveryRequirement, merge_account_history, transaction_status,
+    DaoPhase, DaoPositions, DiscoveryOptions, DiscoveryReport, FeeQuote, IndexerAddressSource,
+    RecoveryRequirement, fee_quote, merge_account_history, transaction_status,
 };
 use neuron_journal::{Journal, JournalRecord};
 
@@ -57,6 +57,7 @@ struct AppView {
     assets: Option<AddressInventory>,
     history: Option<AddressHistory>,
     account_history: Option<AccountHistory>,
+    fee_quote: Option<FeeQuote>,
     dao: Option<DaoPositions>,
     discovery: Option<DiscoveryReport>,
     journal: Vec<JournalRecord>,
@@ -157,6 +158,7 @@ impl AppView {
         self.assets = None;
         self.history = None;
         self.account_history = None;
+        self.fee_quote = None;
         self.dao = None;
         self.discovery = None;
         self.journal.clear();
@@ -571,6 +573,41 @@ impl AppView {
             });
         }).detach();
     }
+
+    fn check_fee_quote(&mut self, cx: &mut Context<Self>) {
+        let node_url = self.node_url.read(cx).value().to_string();
+        let network = self.network;
+        self.request_id = self.request_id.wrapping_add(1);
+        let request_id = self.request_id;
+        self.status = "Checking node fee rates...".into();
+        cx.notify();
+        let requested_url = node_url.clone();
+        let work = cx
+            .background_executor()
+            .spawn(async move { fee_quote(&node_url, network).map_err(|error| error.to_string()) });
+        cx.spawn(async move |view, cx| {
+            let result = work.await;
+            let _ = view.update(cx, |view, cx| {
+                if view.request_id != request_id
+                    || view.network != network
+                    || view.node_url.read(cx).value().as_ref() != requested_url.as_str()
+                {
+                    return;
+                }
+                match result {
+                    Ok(quote) => {
+                        view.fee_quote = Some(quote);
+                        view.status =
+                            "Node fee rates loaded. A baseline does not guarantee inclusion."
+                                .into();
+                    }
+                    Err(error) => view.status = format!("Could not load fee rates: {error}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
 }
 
 impl Render for AppView {
@@ -600,6 +637,15 @@ impl Render for AppView {
                 ),
                 format!("Indexer block: {}", balance.indexer_tip),
             ]);
+        }
+        if let Some(quote) = &self.fee_quote {
+            lines.push(format!(
+                "Fee baseline: {} shannons/kilo; node minimum: {}; recent median: {} (pool block {})",
+                quote.baseline_shannons_per_kilo,
+                quote.node_minimum_shannons_per_kilo,
+                quote.recent_median_shannons_per_kilo.map_or("unavailable".into(), |rate| rate.to_string()),
+                quote.pool_tip,
+            ));
         }
         if let Some(assets) = &self.assets {
             lines.push(format!(
@@ -780,6 +826,11 @@ impl Render for AppView {
                     .label("Save node URL for this network")
                     .on_click(cx.listener(|view, _, _, cx| view.save_node_url(cx))),
             )
+            .child(
+                Button::new("check-fees")
+                    .label("Check node fee rates")
+                    .on_click(cx.listener(|view, _, _, cx| view.check_fee_quote(cx))),
+            )
             .child(Label::new(format!("Saved public accounts ({})", self.portfolio.accounts().len())))
             .children(account_buttons)
             .child(Label::new("Public account descriptor file"))
@@ -909,6 +960,7 @@ fn main() {
                                 view.assets = None;
                                 view.history = None;
                                 view.account_history = None;
+                                view.fee_quote = None;
                                 view.dao = None;
                                 view.discovery = None;
                                 view.status = "Inputs changed. Run a new check.".into();
@@ -947,6 +999,7 @@ fn main() {
                         assets: None,
                         history: None,
                         account_history: None,
+                        fee_quote: None,
                         dao: None,
                         discovery: None,
                         journal: Vec::new(),
