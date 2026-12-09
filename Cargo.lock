@@ -5383,9 +5383,11 @@ dependencies = [
  "gpui-kit",
  "neuron-core",
  "neuron-journal",
+ "neuron-vault",
  "serde",
  "serde_json",
  "tempfile",
+ "zeroize",
 ]
 
 [[package]]

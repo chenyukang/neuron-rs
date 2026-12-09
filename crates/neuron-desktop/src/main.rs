@@ -14,8 +14,11 @@ use neuron_core::{
     transaction_status,
 };
 use neuron_journal::{Journal, JournalRecord};
+use zeroize::Zeroizing;
 
+mod wallet_import;
 mod watch_store;
+use wallet_import::import_testnet_mnemonic;
 use watch_store::{WatchPortfolio, WatchStore};
 
 fn watch_address(descriptor: &AccountDescriptor) -> Result<String, String> {
@@ -51,6 +54,11 @@ struct AppView {
     node_url: Entity<InputState>,
     address: Entity<InputState>,
     descriptor_path: Entity<InputState>,
+    import_vault_path: Entity<InputState>,
+    import_phrase: Entity<InputState>,
+    import_password: Entity<InputState>,
+    import_password_confirm: Entity<InputState>,
+    wallet_import_busy: bool,
     portfolio: WatchPortfolio,
     descriptor: Option<AccountDescriptor>,
     network: ckb_sdk::types::NetworkType,
@@ -71,6 +79,82 @@ struct AppView {
 }
 
 impl AppView {
+    fn import_mnemonic(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.wallet_import_busy {
+            return;
+        }
+        let path = self.import_vault_path.read(cx).value().to_string();
+        let phrase = Zeroizing::new(self.import_phrase.read(cx).value().to_string());
+        let password = Zeroizing::new(self.import_password.read(cx).value().to_string());
+        let confirmation =
+            Zeroizing::new(self.import_password_confirm.read(cx).value().to_string());
+        for field in [
+            &self.import_phrase,
+            &self.import_password,
+            &self.import_password_confirm,
+        ] {
+            field.update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        if !std::path::Path::new(&path).is_absolute() || phrase.len() > 512 || password.len() > 1024
+        {
+            self.status =
+                "Enter an absolute vault path, a BIP-39 phrase, and a password of at most 1024 bytes.".into();
+            cx.notify();
+            return;
+        }
+        if password != confirmation {
+            self.status =
+                "Vault passwords do not match. Enter the phrase and both passwords again.".into();
+            cx.notify();
+            return;
+        }
+        self.wallet_import_busy = true;
+        self.status = "Importing a testnet account into a new encrypted vault...".into();
+        cx.notify();
+        let work = cx.background_executor().spawn(async move {
+            let descriptor =
+                import_testnet_mnemonic(std::path::Path::new(&path), &phrase, &password)?;
+            Ok::<_, String>((descriptor, path))
+        });
+        cx.spawn_in(window, async move |view, cx| {
+            let result = work.await;
+            let _ = view.update_in(cx, |view, window, cx| {
+                view.wallet_import_busy = false;
+                match result {
+                    Ok((descriptor, vault_path)) => {
+                        let saved = (|| {
+                            let mut portfolio = view.portfolio.clone();
+                            portfolio.add(descriptor.clone())?;
+                            WatchStore::default()?.save(&portfolio)?;
+                            Ok::<_, String>(portfolio)
+                        })();
+                        match saved {
+                            Ok(portfolio) => {
+                                view.portfolio = portfolio;
+                                view.network = descriptor.network().into();
+                                view.descriptor = Some(descriptor.clone());
+                                view.show_saved_node_url(window, cx);
+                                if let Ok(address) = watch_address(&descriptor) {
+                                    view.address.update(cx, |input, cx| {
+                                        input.set_value(address, window, cx);
+                                    });
+                                }
+                                view.clear_results();
+                                view.status = format!("Testnet account imported. Back up the encrypted vault at {vault_path} and its password separately before funding it.");
+                            }
+                            Err(error) => {
+                                view.status = format!("Encrypted vault created at {vault_path}, but the public account could not be saved: {error}. Keep the vault file; import its public descriptor through the CLI.");
+                            }
+                        }
+                    }
+                    Err(error) => view.status = format!("Could not import account: {error}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn load_descriptor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let path = self.descriptor_path.read(cx).value().to_string();
         let loaded = (|| {
@@ -973,6 +1057,11 @@ impl Render for AppView {
                 Button::new("toggle-network")
                     .label("Switch network")
                     .on_click(cx.listener(|view, _, window, cx| {
+                        if view.wallet_import_busy {
+                            view.status = "Wait for the wallet import to finish before switching networks.".into();
+                            cx.notify();
+                            return;
+                        }
                         if view.descriptor.is_some() {
                             view.status = "A saved public account is bound to one network. Load a descriptor for the other network to switch.".into();
                             cx.notify();
@@ -1002,6 +1091,21 @@ impl Render for AppView {
             )
             .child(Label::new(format!("Saved public accounts ({})", self.portfolio.accounts().len())))
             .children(account_buttons)
+            .child(Label::new("Import a disposable testnet wallet (development preview)"))
+            .child(Label::new("The phrase and password are entered in masked fields. Desktop input memory handling has not had an independent security review."))
+            .child(Label::new("New encrypted vault file path (absolute path; parent folder must exist)"))
+            .child(Input::new(&self.import_vault_path).id("import-vault-path"))
+            .child(Label::new("English BIP-39 recovery phrase"))
+            .child(Input::new(&self.import_phrase).id("import-phrase"))
+            .child(Label::new("New vault password (at least 12 characters)"))
+            .child(Input::new(&self.import_password).id("import-password"))
+            .child(Label::new("Confirm vault password"))
+            .child(Input::new(&self.import_password_confirm).id("import-password-confirm"))
+            .child(
+                Button::new("import-mnemonic")
+                    .label("Import testnet wallet")
+                    .on_click(cx.listener(|view, _, window, cx| view.import_mnemonic(window, cx))),
+            )
             .child(Label::new("Public account descriptor file"))
             .child(Input::new(&self.descriptor_path).id("descriptor-path"))
             .child(
@@ -1128,6 +1232,24 @@ fn main() {
                     let descriptor_path = cx.new(|cx| {
                         InputState::new(window, cx).placeholder("/path/to/public-account.json")
                     });
+                    let import_vault_path = cx.new(|cx| {
+                        InputState::new(window, cx).placeholder("/path/to/new-encrypted-vault.json")
+                    });
+                    let import_phrase = cx.new(|cx| {
+                        InputState::new(window, cx)
+                            .placeholder("Recovery phrase")
+                            .masked(true)
+                    });
+                    let import_password = cx.new(|cx| {
+                        InputState::new(window, cx)
+                            .placeholder("New password")
+                            .masked(true)
+                    });
+                    let import_password_confirm = cx.new(|cx| {
+                        InputState::new(window, cx)
+                            .placeholder("Confirm password")
+                            .masked(true)
+                    });
                     let on_node_change =
                         |view: &mut AppView,
                          _: Entity<InputState>,
@@ -1172,6 +1294,11 @@ fn main() {
                         node_url,
                         address,
                         descriptor_path,
+                        import_vault_path,
+                        import_phrase,
+                        import_password,
+                        import_password_confirm,
+                        wallet_import_busy: false,
                         portfolio,
                         descriptor,
                         network,
