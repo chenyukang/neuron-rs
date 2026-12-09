@@ -342,7 +342,7 @@ larger plain cell at
 The reviewed unsigned package contained exactly that one input and a
 100 CKB receiver output. It was not signed or broadcast.
 
-## Portable basic sUDT and xUDT packages (unsigned review only)
+## Portable basic sUDT and xUDT packages
 
 The offline token package path was exercised read-only against the disposable
 testnet account. A complete two-branch account inventory at indexer tips
@@ -365,12 +365,30 @@ packages were planned to receiving index 5:
   `0xf40bfbf89bf01dde0a4024beea66a03451b6c23bb0be5968da81c41068cf9b40`
   with the same input and output counts.
 
-Neither package was signed or broadcast. `offline-token-inspect` re-verified
-both without node access. Changing the saved sUDT package's amount to 16 made
-inspection fail before any signing step; that check also exposed an unchecked
-subtraction in the shared token transfer validator, which now returns an
-error instead of overflowing when the requested amount exceeds the selected
-token inputs.
+`offline-token-inspect` re-verified both without node access. Changing the
+saved sUDT package's amount to 16 made inspection fail before any signing
+step; that check also exposed an unchecked subtraction in the shared token
+transfer validator, which now returns an error instead of overflowing when
+the requested amount exceeds the selected token inputs.
+
+Both packages were then signed offline with the disposable mnemonic vault and
+submitted to a public testnet node:
+
+- The 15 sUDT transfer committed in block 23,331,018
+  (`0xf3cddb67bcb55698f5c44ea4f04ccf105f3198f45ec590b23411c51334d8391e`)
+  with the planned 1,308-shannon fee and 1,658,442 script cycles.
+- The 110 xUDT package was replanned after the sUDT transaction spent the
+  plain fee cell at index 4. The new plan cost 1,316 shannons at the same
+  fee rate (`0xfa5e6a483af1ea1f86ad41337d58c77c10390eaada9bce72e14fbddd23905b5a`)
+  and committed in block 23,331,035
+  (`0xf418e37148acdf00c5e9ff54a249d2323b39d6cb7d9483a3f0a3524823b45664`)
+  with 1,663,418 script cycles.
+
+After both commits, an exact-lock inventory at indexer tip 23,331,043–44
+found receiving index 5 holding 15 sUDT and 110 xUDT in two typed cells, and
+receiving index 4 holding the 40 sUDT and 40 xUDT remainders plus one plain
+change cell. The desktop uses the same package helpers, but its token panel
+has not been exercised through the UI.
 
 An earlier partial-transfer plan of 5 sUDT at index 4 failed in the SDK
 balancer with `can not create change cell`: two token outputs need about
