@@ -89,6 +89,23 @@ change cell. A local reverse-order 2-of-2 signing fixture verifies signature
 ordering and the required signer prefix. The funded case still uses one
 signer; independent-machine 2-of-2 recovery and signing are not yet proven.
 
+A distinct-vault v2 2-of-2 policy required the first signer and both
+signatures. The standard wallet funded it with 200 CKB in transaction
+`0xdb754493be3aeb40130ed3bc3d2d2fcaa42dc909efe1193ac7e22c4e2124f296`,
+committed in block 23,326,251 with a 464-shannon fee paid by the funder.
+The planner produced a one-input, 100 CKB transfer package. Signer A and
+signer B used different 24-word disposable wallets in separate restricted
+directories and separate terminal signing processes. Signer B verified the
+partial package before adding its signature. The complete package passed
+node script validation and transaction
+`0x16cb59305eb7198f67780170e137de5fd603f5c51af7c9799c2872b5ac7c8d7f`
+committed in block 23,326,264 with a 573-shannon fee. At indexer block
+23,326,272, one change cell held 9,999,999,427 shannons, matching 200 CKB
+funded minus 100 CKB sent and the fee. The second wallet was separately
+restored from its recovery phrase into a new encrypted vault; receiving
+address 0 matched. These local processes did not prove an air-gapped
+multi-machine exchange or independent device security.
+
 The DAO claim plan calculated a maximum withdrawal of 50,000,002,733 shannons
 and a 468 shannon transaction fee. At inspection, the chain was in epoch
 14,332 and the unlock was epoch 14,512. `dao-claim-send` exited with an
