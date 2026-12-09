@@ -3,7 +3,8 @@
 //! separate from this transport layer.
 
 use ckb_sdk::types::{Address, AddressPayload, NetworkType};
-use secp256k1::PublicKey;
+use secp256k1::ecdsa::{RecoverableSignature, RecoveryId};
+use secp256k1::{Message, PublicKey, Secp256k1};
 use thiserror::Error;
 
 mod annotated;
@@ -55,6 +56,8 @@ pub enum LedgerError {
     InvalidTransactionLength,
     #[error("Annotated transaction is malformed or exceeds the supported limit")]
     InvalidAnnotatedTransaction,
+    #[error("Ledger returned a signature that does not match the reviewed signer")]
+    InvalidSignature,
     #[error("Only CKB mainnet and testnet are supported")]
     UnsupportedNetwork,
 }
@@ -73,6 +76,25 @@ pub struct ExtendedPublicKey {
 
 pub struct LedgerClient<T> {
     transport: T,
+}
+
+/// Verify a CKB recoverable signature before attaching it to a transaction.
+pub fn verify_transaction_signature(
+    digest: &[u8; 32],
+    signature: &[u8; 65],
+    expected_public_key: &[u8; 33],
+) -> Result<(), LedgerError> {
+    let recovery = RecoveryId::try_from(i32::from(signature[64]))
+        .map_err(|_| LedgerError::InvalidSignature)?;
+    let signature = RecoverableSignature::from_compact(&signature[..64], recovery)
+        .map_err(|_| LedgerError::InvalidSignature)?;
+    let recovered = Secp256k1::new()
+        .recover_ecdsa(&Message::from_digest(*digest), &signature)
+        .map_err(|_| LedgerError::InvalidSignature)?;
+    if &recovered.serialize() != expected_public_key {
+        return Err(LedgerError::InvalidSignature);
+    }
+    Ok(())
 }
 
 impl<T: Transport> LedgerClient<T> {
@@ -397,5 +419,23 @@ mod tests {
             encode_path(&[0; 11]),
             Err(LedgerError::PathTooLong)
         ));
+    }
+
+    #[test]
+    fn verifies_recoverable_signature_against_expected_device_key() {
+        let secp = Secp256k1::new();
+        let secret = secp256k1::SecretKey::from_slice(&[7; 32]).unwrap();
+        let public = PublicKey::from_secret_key(&secp, &secret).serialize();
+        let digest = [3; 32];
+        let (recovery, compact) = secp
+            .sign_ecdsa_recoverable(&Message::from_digest(digest), &secret)
+            .serialize_compact();
+        let mut signature = [0; 65];
+        signature[..64].copy_from_slice(&compact);
+        signature[64] = i32::from(recovery) as u8;
+        verify_transaction_signature(&digest, &signature, &public).unwrap();
+        assert!(verify_transaction_signature(&[4; 32], &signature, &public).is_err());
+        signature[64] = 9;
+        assert!(verify_transaction_signature(&digest, &signature, &public).is_err());
     }
 }

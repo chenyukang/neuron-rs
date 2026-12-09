@@ -20,6 +20,9 @@ at commit `78fd71b48b4f33881e4f3c3170eb1ef780c69713`. Mock tests check path
 serialization, public-key compression, status handling, and final message and
 transaction chunk markers. An 830-byte annotated transaction fixture generated
 by that pinned JavaScript binding matches the Rust serializer byte for byte.
+The Rust layer can also reject a returned recoverable ECDSA signature when it
+does not recover the expected device public key for a supplied transaction
+digest; this has a software-key fixture and has not been exercised on hardware.
 `ledger-transport-hid` supplies USB framing when the `hid`
 feature is enabled.
 
