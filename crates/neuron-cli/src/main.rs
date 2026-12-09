@@ -33,8 +33,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use zeroize::Zeroizing;
 
-mod journal;
-use journal::{Journal, Submission};
+use neuron_journal::{Journal, Submission};
 
 #[derive(Parser)]
 #[command(about = "Neuron Rust development tools")]
@@ -785,7 +784,7 @@ fn run() -> Result<(), String> {
         } => {
             let hash = H256::from_str(tx_hash.trim_start_matches("0x"))
                 .map_err(|_| "Invalid transaction hash".to_string())?;
-            let journal = Journal::default()?;
+            let journal = Journal::open_local()?;
             if let Some(record) = journal.get(&hash)? {
                 let requested_network = match network {
                     Network::Mainnet => "mainnet",
@@ -808,7 +807,7 @@ fn run() -> Result<(), String> {
             );
         }
         Command::TransactionJournal => {
-            let journal = Journal::default()?;
+            let journal = Journal::open_local()?;
             println!(
                 "{}",
                 serde_json::to_string_pretty(&serde_json::json!({
@@ -1813,7 +1812,7 @@ fn submit_validated_transaction(
     cycles: u64,
 ) -> Result<(), String> {
     let expected_hash = transaction.hash.clone();
-    let journal = Journal::default()?;
+    let journal = Journal::open_local()?;
     journal.record_submission("testnet", expected_hash.clone())?;
     println!("Script cycles: {cycles}");
     println!("Expected transaction hash: {expected_hash:#x}");

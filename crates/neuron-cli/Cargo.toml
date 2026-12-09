@@ -13,6 +13,7 @@ ckb-jsonrpc-types = "1.2"
 ckb-types = "1.1"
 hex = "0.4"
 neuron-core = { path = "../neuron-core" }
+neuron-journal = { path = "../neuron-journal" }
 neuron-vault = { path = "../neuron-vault" }
 neuron-legacy.workspace = true
 rpassword = "7.5"
