@@ -18,6 +18,7 @@ mod discovery;
 mod indexer;
 mod light;
 mod message;
+mod multisig;
 mod offline;
 mod post_quantum;
 mod post_quantum_tx;
@@ -49,6 +50,7 @@ pub use message::{
     MessageError, MessageSignatureFormat, sign_neuron_message, sign_neuron_message_from_master,
     verify_neuron_message,
 };
+pub use multisig::{MultisigError, MultisigPolicy, MultisigVersion};
 pub use offline::{
     OfflineError, OfflinePlainReview, OfflinePlainTransferPackage, OfflineSignedPlainTransfer,
     create_offline_plain_package,
