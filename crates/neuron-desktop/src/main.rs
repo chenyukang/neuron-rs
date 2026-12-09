@@ -77,6 +77,7 @@ struct AppView {
     send_fee_rate: Entity<InputState>,
     send_package_path: Entity<InputState>,
     send_branch: Branch,
+    send_all: bool,
     plan_busy: bool,
     plan_review: Option<(OfflinePlainReview, String)>,
     offline_unsigned_path: Entity<InputState>,
@@ -479,16 +480,25 @@ impl AppView {
             return;
         }
         let receiver = self.send_receiver.read(cx).value().to_string();
-        let amount = self.send_amount.read(cx).value().parse::<u64>();
+        let amount = if self.send_all {
+            Some(None)
+        } else {
+            self.send_amount
+                .read(cx)
+                .value()
+                .parse::<u64>()
+                .ok()
+                .map(Some)
+        };
         let index = self.send_index.read(cx).value().parse::<u32>();
         let fee_rate = self.send_fee_rate.read(cx).value().parse::<u64>();
         let output = self.send_package_path.read(cx).value().to_string();
-        let (Ok(amount), Ok(index), Ok(fee_rate)) = (amount, index, fee_rate) else {
+        let (Some(amount), Ok(index), Ok(fee_rate)) = (amount, index, fee_rate) else {
             self.status = "Enter a whole-number amount, sender index, and fee rate.".into();
             cx.notify();
             return;
         };
-        if amount == 0 || fee_rate == 0 || !std::path::Path::new(&output).is_absolute() {
+        if amount == Some(0) || fee_rate == 0 || !std::path::Path::new(&output).is_absolute() {
             self.status =
                 "Amount and fee rate must be positive; choose an absolute package path.".into();
             cx.notify();
@@ -1766,6 +1776,16 @@ impl Render for AppView {
             .child(Input::new(&self.send_receiver).id("send-receiver"))
             .child(Label::new("Amount in shannons (100,000,000 = 1 CKB)"))
             .child(Input::new(&self.send_amount).id("send-amount"))
+            .child(Label::new(format!("Send all mature plain CKB cells from this one address: {}", if self.send_all { "On" } else { "Off" })))
+            .child(
+                Button::new("send-all-toggle")
+                    .label("Toggle send all for selected address")
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.send_all = !view.send_all;
+                        view.plan_review = None;
+                        cx.notify();
+                    })),
+            )
             .child(Label::new("Fee rate in shannons per 1,000 bytes"))
             .child(Input::new(&self.send_fee_rate).id("send-fee-rate"))
             .child(Label::new("New unsigned package file (absolute path)"))
@@ -2086,6 +2106,7 @@ fn main() {
                         send_fee_rate,
                         send_package_path,
                         send_branch: Branch::Receiving,
+                        send_all: false,
                         plan_busy: false,
                         plan_review: None,
                         offline_unsigned_path,
