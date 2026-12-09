@@ -17,10 +17,10 @@ use neuron_core::{
     acp_address_for_standard, cheque_address, create_offline_multisig_package,
     create_offline_plain_package, create_offline_post_quantum_package,
     create_offline_token_package, discover_account, fee_quote, merge_account_dao,
-    merge_account_history, merge_account_inventories, prepare_acp_creation_selected,
-    prepare_acp_deposit, prepare_acp_sudt_deposit, prepare_acp_sudt_withdrawal,
-    prepare_acp_withdrawal, prepare_acp_xudt_deposit, prepare_acp_xudt_withdrawal,
-    prepare_basic_sudt_acp_create, prepare_basic_sudt_cheque_claim,
+    merge_account_history, merge_account_inventories, parse_token_amount,
+    prepare_acp_creation_selected, prepare_acp_deposit, prepare_acp_sudt_deposit,
+    prepare_acp_sudt_withdrawal, prepare_acp_withdrawal, prepare_acp_xudt_deposit,
+    prepare_acp_xudt_withdrawal, prepare_basic_sudt_acp_create, prepare_basic_sudt_cheque_claim,
     prepare_basic_sudt_cheque_issue, prepare_basic_sudt_cheque_withdrawal,
     prepare_basic_sudt_issue, prepare_basic_sudt_transfer, prepare_basic_xudt_acp_create,
     prepare_basic_xudt_issue, prepare_basic_xudt_transfer, prepare_dao_claim, prepare_dao_deposit,
@@ -3021,28 +3021,13 @@ fn run_offline_submit(signed_path: &Path, node_url: &str) -> Result<(), String> 
     submit_validated_transaction(&node, signed.signed_transaction, cycles.cycles.value())
 }
 
-fn parse_token_amount(value: &str) -> Result<u128, String> {
-    if value.is_empty()
-        || value.len() > 39
-        || !value.bytes().all(|byte| byte.is_ascii_digit())
-        || (value.len() > 1 && value.starts_with('0'))
-    {
-        return Err(
-            "Token amount must be an unsigned decimal integer without leading zeros".into(),
-        );
-    }
-    value
-        .parse::<u128>()
-        .map_err(|_| "Token amount exceeds the supported u128 range".to_owned())
-}
-
 fn run_offline_token_plan(args: OfflineTokenPlanArgs) -> Result<(), String> {
     let descriptor = load_descriptor(&args.descriptor)?;
     if descriptor.network() != DescriptorNetwork::Testnet {
         return Err("Offline token signing is limited to testnet".into());
     }
     let sender = descriptor_address(&descriptor, args.sender_branch, args.sender_index)?;
-    let amount = parse_token_amount(&args.amount)?;
+    let amount = parse_token_amount(&args.amount).map_err(|error| error.to_string())?;
     let standard: OfflineTokenStandard = args.standard.into();
     let request = XudtTransferRequest {
         node_url: &args.node_url,

@@ -104,7 +104,7 @@ pub use offline_post_quantum::{
 };
 pub use offline_token::{
     OfflineSignedTokenTransfer, OfflineTokenReview, OfflineTokenStandard,
-    OfflineTokenTransferPackage, create_offline_token_package,
+    OfflineTokenTransferPackage, create_offline_token_package, parse_token_amount,
 };
 pub use post_quantum::{
     PARAMETER_ID as PQ_PARAMETER_ID, PUBLIC_KEY_BYTES as PQ_PUBLIC_KEY_BYTES, PostQuantumError,
