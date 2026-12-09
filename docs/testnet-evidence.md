@@ -106,6 +106,18 @@ restored from its recovery phrase into a new encrypted vault; receiving
 address 0 matched. These local processes did not prove an air-gapped
 multi-machine exchange or independent device security.
 
+The existing disposable SLH-DSA wallet then used a portable offline
+post-quantum package to send 100 CKB to receiving index 3. A separate
+terminal signing process had no node URL. Offline inspection verified the
+7,856-byte signature against the package's CKB_TX_MESSAGE_ALL digest and
+checked that its public key reproduced the sender lock. Online submission
+passed node script validation. Transaction
+`0xb63a82ae2cfc34759ea42c35bd1845b982ffb489502844e681c73f5adefc1c13`
+committed in block 23,326,318 with an 8,304-shannon fee. At indexer block
+23,326,330, the one post-quantum change cell held 39,999,983,392 shannons,
+equal to the prior 49,999,991,696 shannons minus 100 CKB and the fee. This
+tests one local testnet path, not air-gapped hardware or mainnet signing.
+
 The DAO claim plan calculated a maximum withdrawal of 50,000,002,733 shannons
 and a 468 shannon transaction fee. At inspection, the chain was in epoch
 14,332 and the unlock was epoch 14,512. `dao-claim-send` exited with an

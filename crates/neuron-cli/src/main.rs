@@ -10,15 +10,15 @@ use neuron_core::{
     DaoDepositRequest, DaoPrepareRequest, DescriptorNetwork, DiscoveryOptions, DiscoveryReport,
     IndexerAddressSource, LightClientAddressSource, MessageSignatureFormat, MultisigPolicy,
     MultisigSigner, MultisigTransferRequest, MultisigVersion, NeuronAccount,
-    OfflineMultisigPackage, OfflinePlainTransferPackage, OfflineSignedPlainTransfer,
-    PostQuantumKey, RecoveryRequirement, SendAllRequest, TokenBalance, TransferRequest,
-    XudtIssueRequest, XudtTransferRequest, create_offline_multisig_package,
-    create_offline_plain_package, discover_account, prepare_basic_sudt_issue,
-    prepare_basic_sudt_transfer, prepare_basic_xudt_issue, prepare_basic_xudt_transfer,
-    prepare_dao_claim, prepare_dao_deposit, prepare_dao_withdrawal, prepare_multisig_funding,
-    prepare_multisig_transfer, prepare_post_quantum_transfer, prepare_send_all, prepare_transfer,
-    sign_neuron_message, sign_neuron_message_from_master, sign_prepared_dao_claim,
-    sign_prepared_dao_claim_from_master, sign_prepared_dao_deposit,
+    OfflineMultisigPackage, OfflinePlainTransferPackage, OfflinePostQuantumPackage,
+    OfflineSignedPlainTransfer, PostQuantumKey, RecoveryRequirement, SendAllRequest, TokenBalance,
+    TransferRequest, XudtIssueRequest, XudtTransferRequest, create_offline_multisig_package,
+    create_offline_plain_package, create_offline_post_quantum_package, discover_account,
+    prepare_basic_sudt_issue, prepare_basic_sudt_transfer, prepare_basic_xudt_issue,
+    prepare_basic_xudt_transfer, prepare_dao_claim, prepare_dao_deposit, prepare_dao_withdrawal,
+    prepare_multisig_funding, prepare_multisig_transfer, prepare_post_quantum_transfer,
+    prepare_send_all, prepare_transfer, sign_neuron_message, sign_neuron_message_from_master,
+    sign_prepared_dao_claim, sign_prepared_dao_claim_from_master, sign_prepared_dao_deposit,
     sign_prepared_dao_deposit_from_master, sign_prepared_dao_withdrawal,
     sign_prepared_dao_withdrawal_from_master, sign_prepared_multisig_transfer,
     sign_prepared_post_quantum_transfer, sign_prepared_transfer,
@@ -131,6 +131,22 @@ enum Command {
     },
     /// Validate and submit a complete multisig package on testnet.
     OfflineMultisigSubmit {
+        package: PathBuf,
+        #[arg(long)]
+        node_url: String,
+    },
+    /// Build a portable unsigned post-quantum package from a public descriptor.
+    OfflinePqPlan(OfflinePqPlanArgs),
+    /// Review a portable post-quantum package without network access.
+    OfflinePqInspect { package: PathBuf },
+    /// Review and sign a post-quantum package without network access.
+    OfflinePqSign {
+        vault: PathBuf,
+        package: PathBuf,
+        output: PathBuf,
+    },
+    /// Validate and submit an offline-signed post-quantum package on testnet.
+    OfflinePqSubmit {
         package: PathBuf,
         #[arg(long)]
         node_url: String,
@@ -457,6 +473,23 @@ struct MultisigSignArgs {
 struct OfflineMultisigPlanArgs {
     #[command(flatten)]
     transfer: MultisigTransferArgs,
+    #[arg(long)]
+    output: PathBuf,
+}
+
+#[derive(Args)]
+struct OfflinePqPlanArgs {
+    descriptor: PathBuf,
+    #[arg(long)]
+    node_url: String,
+    #[arg(long)]
+    receiver: String,
+    #[arg(long)]
+    amount_shannons: u64,
+    #[arg(long, default_value_t = 1_000)]
+    fee_rate: u64,
+    #[arg(long, default_value_t = 100_000_000)]
+    max_fee_shannons: u64,
     #[arg(long)]
     output: PathBuf,
 }
@@ -884,6 +917,23 @@ fn run() -> Result<(), String> {
         } => run_offline_multisig_sign(&package, &output, &signer)?,
         Command::OfflineMultisigSubmit { package, node_url } => {
             run_offline_multisig_submit(&package, &node_url)?
+        }
+        Command::OfflinePqPlan(args) => run_offline_pq_plan(args)?,
+        Command::OfflinePqInspect { package } => {
+            let package: OfflinePostQuantumPackage = read_bounded_json(&package)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&package.review().map_err(|error| error.to_string())?)
+                    .map_err(|error| error.to_string())?
+            );
+        }
+        Command::OfflinePqSign {
+            vault,
+            package,
+            output,
+        } => run_offline_pq_sign(&vault, &package, &output)?,
+        Command::OfflinePqSubmit { package, node_url } => {
+            run_offline_pq_submit(&package, &node_url)?
         }
         Command::Wallet { command } => run_wallet(command)?,
         Command::DescriptorAddress {
@@ -1936,6 +1986,133 @@ fn run_offline_multisig_submit(package_path: &Path, node_url: &str) -> Result<()
         .estimate_cycles(signed.inner.clone())
         .map_err(|error| {
             format!("Offline multisig transaction failed script validation: {error}")
+        })?;
+    submit_validated_transaction(&node, signed, cycles.cycles.value())
+}
+
+fn run_offline_pq_plan(args: OfflinePqPlanArgs) -> Result<(), String> {
+    let descriptor = load_descriptor(&args.descriptor)?;
+    if descriptor.network() != DescriptorNetwork::Testnet {
+        return Err("Offline post-quantum signing is limited to testnet".into());
+    }
+    let sender = descriptor
+        .post_quantum_address()
+        .map_err(|error| error.to_string())?;
+    let prepared = prepare_post_quantum_transfer(&TransferRequest {
+        node_url: &args.node_url,
+        network: NetworkType::Testnet,
+        sender: &sender,
+        receiver: &args.receiver,
+        amount_shannons: args.amount_shannons,
+        fee_rate: args.fee_rate,
+        max_fee_shannons: args.max_fee_shannons,
+    })
+    .map_err(|error| error.to_string())?;
+    let package = create_offline_post_quantum_package(
+        &prepared,
+        descriptor.network(),
+        &sender,
+        &args.receiver,
+        args.amount_shannons,
+        &args.node_url,
+    )
+    .map_err(|error| error.to_string())?;
+    let review = package.review().map_err(|error| error.to_string())?;
+    write_json_exclusive(&args.output, &package)?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "output": args.output,
+            "review": review,
+            "node_access": true,
+            "broadcast": false,
+        }))
+        .map_err(|error| error.to_string())?
+    );
+    Ok(())
+}
+
+fn run_offline_pq_sign(vault: &Path, package_path: &Path, output: &Path) -> Result<(), String> {
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        return Err("An interactive terminal is required to review an offline signature".into());
+    }
+    let package: OfflinePostQuantumPackage = read_bounded_json(package_path)?;
+    let review = package.review().map_err(|error| error.to_string())?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "review": review,
+            "transaction": package.transaction,
+            "node_access": false,
+        }))
+        .map_err(|error| error.to_string())?
+    );
+    print!("Type SIGN after reviewing the full offline post-quantum transaction above: ");
+    std::io::stdout()
+        .flush()
+        .map_err(|error| error.to_string())?;
+    let mut confirmation = String::new();
+    std::io::stdin()
+        .read_line(&mut confirmation)
+        .map_err(|error| error.to_string())?;
+    if confirmation.trim_end() != "SIGN" {
+        return Err("Offline post-quantum signing cancelled".into());
+    }
+    let key = unlock_post_quantum_vault(vault)?;
+    let signed = package.sign(&key).map_err(|error| error.to_string())?;
+    let review = signed.review().map_err(|error| error.to_string())?;
+    write_json_exclusive(output, &signed)?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "output": output,
+            "review": review,
+            "node_access": false,
+            "broadcast": false,
+        }))
+        .map_err(|error| error.to_string())?
+    );
+    Ok(())
+}
+
+fn run_offline_pq_submit(package_path: &Path, node_url: &str) -> Result<(), String> {
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        return Err("An interactive terminal is required to submit an offline signature".into());
+    }
+    let package: OfflinePostQuantumPackage = read_bounded_json(package_path)?;
+    let review = package.review().map_err(|error| error.to_string())?;
+    let signed = package
+        .signed_transaction()
+        .map_err(|error| error.to_string())?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "review": review,
+            "signed_transaction": signed,
+            "submit_after_confirmation": true,
+        }))
+        .map_err(|error| error.to_string())?
+    );
+    print!("Type SEND after reviewing the full post-quantum transaction above: ");
+    std::io::stdout()
+        .flush()
+        .map_err(|error| error.to_string())?;
+    let mut confirmation = String::new();
+    std::io::stdin()
+        .read_line(&mut confirmation)
+        .map_err(|error| error.to_string())?;
+    if confirmation.trim_end() != "SEND" {
+        return Err("Offline post-quantum submission cancelled".into());
+    }
+    IndexerAddressSource::connect(node_url, NetworkType::Testnet, 10)
+        .map_err(|error| error.to_string())?;
+    let node =
+        ckb_sdk::rpc::CkbRpcClient::new_with_timeout(node_url, std::time::Duration::from_secs(30))
+            .map_err(|error| error.to_string())?;
+    let cycles = node
+        .estimate_cycles(signed.inner.clone())
+        .map_err(|error| {
+            format!("Offline post-quantum transaction failed script validation: {error}")
         })?;
     submit_validated_transaction(&node, signed, cycles.cycles.value())
 }
