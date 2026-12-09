@@ -293,6 +293,41 @@ impl AppView {
         cx.notify();
     }
 
+    fn show_next_receive_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let result = (|| {
+            let descriptor = self
+                .descriptor
+                .as_ref()
+                .ok_or("Load a public account first")?;
+            descriptor
+                .neuron_account()
+                .map_err(|error| error.to_string())?
+                .ok_or("This account has one address; use Show saved account address")?;
+            let scan = self
+                .discovery
+                .as_ref()
+                .ok_or("Scan the saved account first")?;
+            let index = scan.next_receiving_index().ok_or(
+                "Receiving scan is incomplete; increase the scan limit before choosing an address",
+            )?;
+            let address = descriptor
+                .address(Branch::Receiving, index)
+                .map_err(|error| error.to_string())?;
+            Ok::<_, String>((index, address))
+        })();
+        match result {
+            Ok((index, address)) => {
+                self.address
+                    .update(cx, |input, cx| input.set_value(address, window, cx));
+                self.status = format!(
+                    "Showing receiving address #{index}, unused at the last scan. Check for use by another wallet before sharing it."
+                );
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
     fn forget_descriptor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let result = (|| {
             let mut portfolio = self.portfolio.clone();
@@ -684,6 +719,13 @@ impl Render for AppView {
                     .label("Scan saved account")
                     .on_click(cx.listener(|view, _, _, cx| view.scan_account(cx))),
             )
+            .child(
+                Button::new("next-receive-address")
+                    .label("Show next receiving address from scan")
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        view.show_next_receive_address(window, cx)
+                    })),
+            )
             .child(Label::new("CKB address"))
             .child(Input::new(&self.address).id("address"))
             .child(
@@ -762,7 +804,7 @@ fn main() {
                     let descriptor_path = cx.new(|cx| {
                         InputState::new(window, cx).placeholder("/path/to/public-account.json")
                     });
-                    let on_change =
+                    let on_node_change =
                         |view: &mut AppView,
                          _: Entity<InputState>,
                          event: &InputEvent,
@@ -779,8 +821,24 @@ fn main() {
                             }
                         };
                     let subscriptions = vec![
-                        cx.subscribe(&node_url, on_change),
-                        cx.subscribe(&address, on_change),
+                        cx.subscribe(&node_url, on_node_change),
+                        cx.subscribe(
+                            &address,
+                            |view: &mut AppView,
+                             _: Entity<InputState>,
+                             event: &InputEvent,
+                             cx: &mut Context<AppView>| {
+                                if matches!(event, InputEvent::Change) {
+                                    view.request_id = view.request_id.wrapping_add(1);
+                                    view.balance = None;
+                                    view.assets = None;
+                                    view.history = None;
+                                    view.dao = None;
+                                    view.status = "Address changed. Run a new check.".into();
+                                    cx.notify();
+                                }
+                            },
+                        ),
                     ];
                     AppView {
                         node_url,

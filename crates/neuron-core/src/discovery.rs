@@ -67,6 +67,21 @@ impl DiscoveryReport {
     pub fn complete(&self) -> bool {
         self.receiving.complete && self.change.complete
     }
+
+    /// First receiving address after the highest observed used index. This
+    /// index was included in the completed receiving scan and was unused at
+    /// that observation; another wallet may have used it since then.
+    pub fn next_receiving_index(&self) -> Option<u32> {
+        if !self.receiving.complete {
+            return None;
+        }
+        let next = self
+            .receiving
+            .used
+            .last()
+            .map_or(Some(0), |used| used.index.checked_add(1))?;
+        (next < self.receiving.scanned_addresses).then_some(next)
+    }
 }
 
 #[derive(Debug, Error)]
@@ -161,6 +176,38 @@ mod tests {
     const PHRASE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
     struct Fixture(HashMap<String, AddressActivity>);
+
+    #[test]
+    fn next_receive_index_requires_a_completed_scan() {
+        let receiving = BranchScan {
+            branch: Branch::Receiving,
+            used: vec![UsedAddress {
+                branch: Branch::Receiving,
+                index: 3,
+                address: "test".into(),
+                live_capacity_shannons: 0,
+            }],
+            scanned_addresses: 24,
+            complete: true,
+        };
+        let report = DiscoveryReport {
+            receiving: receiving.clone(),
+            change: BranchScan {
+                branch: Branch::Change,
+                used: Vec::new(),
+                scanned_addresses: 20,
+                complete: true,
+            },
+            live_capacity_shannons: 0,
+        };
+        assert_eq!(report.next_receiving_index(), Some(4));
+        let mut report = report;
+        report.receiving.used.clear();
+        assert_eq!(report.next_receiving_index(), Some(0));
+        report.receiving = receiving;
+        report.receiving.complete = false;
+        assert_eq!(report.next_receiving_index(), None);
+    }
 
     impl AddressActivitySource for Fixture {
         type Error = Infallible;
