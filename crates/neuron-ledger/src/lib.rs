@@ -1,9 +1,13 @@
-//! Small Rust client for the Nervos Ledger app's public-key and message APDUs.
-//! Transaction signing requires a separate annotated-transaction implementation.
+//! Small Rust client for the Nervos Ledger app's public-key, message, and
+//! annotated-transaction APDUs. Transaction annotation and confirmation remain
+//! separate from this transport layer.
 
 use ckb_sdk::types::{Address, AddressPayload, NetworkType};
 use secp256k1::PublicKey;
 use thiserror::Error;
+
+mod annotated;
+pub use annotated::serialize_annotated_transaction;
 
 pub const ACCOUNT_PATH: [u32; 3] = [0x8000_002c, 0x8000_0135, 0x8000_0000];
 const CLA_CKB: u8 = 0x80;
@@ -11,8 +15,10 @@ const INS_CONFIG: u8 = 0x00;
 const INS_WALLET_ID: u8 = 0x01;
 const INS_PUBLIC_KEY: u8 = 0x02;
 const INS_EXTENDED_PUBLIC_KEY: u8 = 0x04;
+const INS_SIGN_TRANSACTION: u8 = 0x03;
 const INS_SIGN_MESSAGE: u8 = 0x06;
 const MAX_CHUNK: usize = 230;
+const MAX_ANNOTATED_TRANSACTION: usize = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Apdu {
@@ -45,6 +51,10 @@ pub enum LedgerError {
     PathTooLong,
     #[error("Message exceeds 64 KiB")]
     MessageTooLong,
+    #[error("Annotated transaction must contain 1 byte to 4 MiB")]
+    InvalidTransactionLength,
+    #[error("Annotated transaction is malformed or exceeds the supported limit")]
+    InvalidAnnotatedTransaction,
     #[error("Only CKB mainnet and testnet are supported")]
     UnsupportedNetwork,
 }
@@ -140,6 +150,33 @@ impl<T: Transport> LedgerClient<T> {
         let signature = self.send(INS_SIGN_MESSAGE, 0x81, remainder.to_vec())?;
         signature
             .as_slice()
+            .try_into()
+            .map_err(|_| LedgerError::MalformedResponse)
+    }
+
+    /// Stream an already serialized annotated transaction to the CKB app.
+    /// The caller must independently verify inputs, outputs, and change path
+    /// before asking the device to sign; this method only handles APDU framing.
+    pub fn sign_annotated_transaction(
+        &mut self,
+        annotated: &[u8],
+    ) -> Result<[u8; 65], LedgerError> {
+        if annotated.is_empty() || annotated.len() > MAX_ANNOTATED_TRANSACTION {
+            return Err(LedgerError::InvalidTransactionLength);
+        }
+        let (chunks, remainder) = annotated.as_chunks::<MAX_CHUNK>();
+        for (index, chunk) in chunks.iter().enumerate() {
+            self.send(
+                INS_SIGN_TRANSACTION,
+                if index == 0 { 0 } else { 1 },
+                chunk.to_vec(),
+            )?;
+        }
+        let final_marker = if chunks.is_empty() { 0x80 } else { 0x81 };
+        let signature = self.send(INS_SIGN_TRANSACTION, final_marker, remainder.to_vec())?;
+        signature
+            .get(..65)
+            .ok_or(LedgerError::MalformedResponse)?
             .try_into()
             .map_err(|_| LedgerError::MalformedResponse)
     }
@@ -267,6 +304,63 @@ mod tests {
         };
         let mut client = LedgerClient::new(transport);
         assert_eq!(client.sign_message(&ACCOUNT_PATH, &text).unwrap(), [5; 65]);
+    }
+
+    #[test]
+    fn annotated_transaction_stream_uses_initial_continuation_and_final_markers() {
+        let bytes = vec![7; MAX_CHUNK * 2 + 3];
+        let transport = MockTransport {
+            expected: VecDeque::from([
+                (
+                    INS_SIGN_TRANSACTION,
+                    0,
+                    vec![7; MAX_CHUNK],
+                    okay(Vec::new()),
+                ),
+                (
+                    INS_SIGN_TRANSACTION,
+                    1,
+                    vec![7; MAX_CHUNK],
+                    okay(Vec::new()),
+                ),
+                (INS_SIGN_TRANSACTION, 0x81, vec![7; 3], okay(vec![9; 65])),
+            ]),
+        };
+        let mut client = LedgerClient::new(transport);
+        assert_eq!(client.sign_annotated_transaction(&bytes).unwrap(), [9; 65]);
+
+        let transport = MockTransport {
+            expected: VecDeque::from([(
+                INS_SIGN_TRANSACTION,
+                0x80,
+                vec![1, 2, 3],
+                okay(vec![4; 65]),
+            )]),
+        };
+        let mut client = LedgerClient::new(transport);
+        assert_eq!(
+            client.sign_annotated_transaction(&[1, 2, 3]).unwrap(),
+            [4; 65]
+        );
+
+        let transport = MockTransport {
+            expected: VecDeque::from([
+                (
+                    INS_SIGN_TRANSACTION,
+                    0,
+                    vec![5; MAX_CHUNK],
+                    okay(Vec::new()),
+                ),
+                (INS_SIGN_TRANSACTION, 0x81, Vec::new(), okay(vec![6; 65])),
+            ]),
+        };
+        let mut client = LedgerClient::new(transport);
+        assert_eq!(
+            client
+                .sign_annotated_transaction(&vec![5; MAX_CHUNK])
+                .unwrap(),
+            [6; 65]
+        );
     }
 
     #[test]
