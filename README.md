@@ -52,6 +52,15 @@ The desktop transaction journal can refresh up to 100 saved hashes in one
 checked node session. It keeps each result, including `unknown` and a node's
 rejection reason, across restarts.
 
+For a selected post-quantum account, the same desktop transfer fields can
+create an exact-amount post-quantum package. Separate buttons verify its
+parent transactions, sign it with the encrypted post-quantum vault after
+`SIGN`, and submit it after `SEND` and node script validation. Use
+`offline-pq-inspect` to review the full unsigned or signed transaction.
+The desktop keeps the expected hash in the local journal before broadcast.
+This flow has package fixtures and a prior funded CLI testnet round trip;
+live desktop interaction remains unverified.
+
 The desktop preview verifies Neuron's current hex and legacy base64 personal
 message signatures. It can sign a single-line message from a selected testnet
 Neuron account after a separate `SIGN` confirmation and vault unlock. It checks
