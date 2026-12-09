@@ -1,4 +1,4 @@
-use crate::{IndexerAddressSource, IndexerError};
+use crate::{IndexerAddressSource, IndexerError, MultisigPolicy};
 use ckb_jsonrpc_types::TransactionView as JsonTransactionView;
 use ckb_sdk::constants::SIGHASH_TYPE_HASH;
 use ckb_sdk::rpc::CkbRpcClient;
@@ -59,7 +59,7 @@ pub enum TransferError {
     #[error("Sender or receiver address is invalid or belongs to a different network")]
     InvalidAddress,
     #[error(
-        "Plain CKB transfers require a standard secp256k1 sender and a standard or officially deployed post-quantum receiver lock"
+        "Plain CKB transfers require a standard secp256k1 sender and a standard, officially deployed post-quantum, or policy-backed multisig receiver lock"
     )]
     UnsupportedLock,
     #[error(
@@ -110,6 +110,10 @@ pub enum TransferError {
         "The official post-quantum script deployment is missing or differs from the pinned code hash"
     )]
     PostQuantumDeployment,
+    #[error("The multisig receiver does not match the supplied public policy")]
+    MultisigReceiverMismatch,
+    #[error("Multisig policy is invalid: {0}")]
+    MultisigPolicy(String),
     #[error("The post-quantum witness placeholder is missing or malformed")]
     InvalidPostQuantumPlaceholder,
 }
@@ -300,6 +304,21 @@ pub fn prepare_post_quantum_transfer(
 /// The SDK collector excludes typed and data-bearing cells. This function
 /// neither signs nor broadcasts. It must not be treated as a spend approval.
 pub fn prepare_transfer(request: &TransferRequest<'_>) -> Result<PreparedTransfer, TransferError> {
+    prepare_transfer_inner(request, None)
+}
+
+/// Fund a multisig address only when the complete public policy is supplied.
+pub fn prepare_multisig_funding(
+    request: &TransferRequest<'_>,
+    policy: &MultisigPolicy,
+) -> Result<PreparedTransfer, TransferError> {
+    prepare_transfer_inner(request, Some(policy))
+}
+
+fn prepare_transfer_inner(
+    request: &TransferRequest<'_>,
+    multisig_policy: Option<&MultisigPolicy>,
+) -> Result<PreparedTransfer, TransferError> {
     let sender = parse_address(request.sender, request.network)?;
     let receiver = parse_address(request.receiver, request.network)?;
     if request.amount_shannons == 0 || request.fee_rate == 0 || request.max_fee_shannons == 0 {
@@ -308,8 +327,19 @@ pub fn prepare_transfer(request: &TransferRequest<'_>) -> Result<PreparedTransfe
     let sender_lock = Script::from(&sender);
     let receiver_lock = Script::from(&receiver);
     let post_quantum_receiver = is_official_post_quantum_lock(&receiver_lock, request.network);
+    let multisig_receiver = if let Some(policy) = multisig_policy {
+        let expected = policy
+            .address(request.network)
+            .map_err(|error| TransferError::MultisigPolicy(error.to_string()))?;
+        if expected != request.receiver {
+            return Err(TransferError::MultisigReceiverMismatch);
+        }
+        true
+    } else {
+        false
+    };
     if !is_standard_sighash_lock(&sender_lock)
-        || !(is_standard_sighash_lock(&receiver_lock) || post_quantum_receiver)
+        || !(is_standard_sighash_lock(&receiver_lock) || post_quantum_receiver || multisig_receiver)
     {
         return Err(TransferError::UnsupportedLock);
     }
@@ -517,7 +547,7 @@ pub(crate) fn is_standard_sighash_lock(script: &Script) -> bool {
         && script.args().raw_data().len() == 20
 }
 
-fn validate_plain_transfer(
+pub(crate) fn validate_plain_transfer(
     tx: &TransactionView,
     sender_lock: &Script,
     requested_output: &CellOutput,
@@ -635,6 +665,7 @@ fn parse_address(value: &str, network: NetworkType) -> Result<Address, TransferE
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::MultisigVersion;
     use ckb_sdk::constants::SIGHASH_TYPE_HASH;
     use ckb_sdk::test_util::{Context, random_out_point};
     use ckb_sdk::types::ScriptId;
@@ -643,6 +674,22 @@ mod tests {
 
     const SENDER: &str = "ckb1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqgedakp7g0hm0cdlq298xuyqpvl4ja0cfqhp5jft";
     const RECEIVER: &str = "ckb1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqdc6cuqhv36wqkdhcxma8he7uxjdgrevjqk6nqxy";
+
+    #[test]
+    fn multisig_funding_rejects_address_without_matching_policy() {
+        let policy = MultisigPolicy::new(
+            MultisigVersion::Legacy,
+            0,
+            1,
+            vec!["00112233445566778899aabbccddeeff00112233".into()],
+        )
+        .unwrap();
+        let request = request();
+        assert!(matches!(
+            prepare_multisig_funding(&request, &policy),
+            Err(TransferError::MultisigReceiverMismatch)
+        ));
+    }
 
     fn request() -> TransferRequest<'static> {
         TransferRequest {

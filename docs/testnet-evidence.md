@@ -55,6 +55,27 @@ inventory at indexer block 23,325,706 showed 750,000 sUDT units at receiving
 index 0 and 250,000 at index 2. The sUDT and xUDT supplies remain distinct
 despite using the same owner lock hash.
 
+On 2026-12-09, a new v2 multisig descriptor was created from the disposable
+wallet's public receiving address with a 1-of-1 policy. Two 100 CKB funding
+transactions committed:
+`0x8a7b4d8c7285d419d0762bc3da87868e178fe664b0f7502399f29a812cfab63d`
+in block 23,326,017 and
+`0x4602840053f8887a31392d7bee205e95efb76acda989dbe011bc805db16dba67`
+in block 23,326,030. Each paid a 464-shannon fee from the standard sender.
+The first multisig spend plan correctly refused a 70 CKB payment because
+the remaining 30 CKB could not form a valid multisig change cell. After the
+second funding, the wallet selected both plain cells and signed a 70 CKB
+return transfer. The v2 dependency was the pinned testnet dep group
+`0x2eefdeb21f3a3edf697c28a52601b4419806ed60bb427420455cc29a090b26d5:0`.
+Node script validation used 1,698,156 cycles. Transaction
+`0x9a7c8e61bf490440f241ac284ec80296c51cbd901ff5731c2ec634f48f7bcfb1`
+committed in block 23,326,043 with a 540-shannon fee. At indexer block
+23,326,054 the multisig address held exactly one change cell of
+12,999,999,460 shannons, reconciling 200 CKB funded, 70 CKB sent, and the
+540-shannon spend fee. This live case covers v2 1-of-1 signing; a local
+two-key fixture covers a 2-of-2 witness but not independent multi-party
+coordination.
+
 The DAO claim plan calculated a maximum withdrawal of 50,000,002,733 shannons
 and a 468 shannon transaction fee. At inspection, the chain was in epoch
 14,332 and the unlock was epoch 14,512. `dao-claim-send` exited with an

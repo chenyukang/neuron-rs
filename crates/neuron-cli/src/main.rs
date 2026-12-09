@@ -9,17 +9,19 @@ use neuron_core::{
     AccountDescriptor, AddressActivitySource, AddressInventory, Branch, DaoClaimRequest,
     DaoDepositRequest, DaoPrepareRequest, DescriptorNetwork, DiscoveryOptions, DiscoveryReport,
     IndexerAddressSource, LightClientAddressSource, MessageSignatureFormat, MultisigPolicy,
-    NeuronAccount, OfflinePlainTransferPackage, OfflineSignedPlainTransfer, PostQuantumKey,
-    RecoveryRequirement, SendAllRequest, TokenBalance, TransferRequest, XudtIssueRequest,
-    XudtTransferRequest, create_offline_plain_package, discover_account, prepare_basic_sudt_issue,
+    MultisigSigner, MultisigTransferRequest, MultisigVersion, NeuronAccount,
+    OfflinePlainTransferPackage, OfflineSignedPlainTransfer, PostQuantumKey, RecoveryRequirement,
+    SendAllRequest, TokenBalance, TransferRequest, XudtIssueRequest, XudtTransferRequest,
+    create_offline_plain_package, discover_account, prepare_basic_sudt_issue,
     prepare_basic_sudt_transfer, prepare_basic_xudt_issue, prepare_basic_xudt_transfer,
-    prepare_dao_claim, prepare_dao_deposit, prepare_dao_withdrawal, prepare_post_quantum_transfer,
-    prepare_send_all, prepare_transfer, sign_neuron_message, sign_neuron_message_from_master,
-    sign_prepared_dao_claim, sign_prepared_dao_claim_from_master, sign_prepared_dao_deposit,
+    prepare_dao_claim, prepare_dao_deposit, prepare_dao_withdrawal, prepare_multisig_funding,
+    prepare_multisig_transfer, prepare_post_quantum_transfer, prepare_send_all, prepare_transfer,
+    sign_neuron_message, sign_neuron_message_from_master, sign_prepared_dao_claim,
+    sign_prepared_dao_claim_from_master, sign_prepared_dao_deposit,
     sign_prepared_dao_deposit_from_master, sign_prepared_dao_withdrawal,
-    sign_prepared_dao_withdrawal_from_master, sign_prepared_post_quantum_transfer,
-    sign_prepared_transfer, sign_prepared_transfer_from_master, transaction_status,
-    verify_neuron_message,
+    sign_prepared_dao_withdrawal_from_master, sign_prepared_multisig_transfer,
+    sign_prepared_post_quantum_transfer, sign_prepared_transfer,
+    sign_prepared_transfer_from_master, transaction_status, verify_neuron_message,
 };
 use neuron_vault::{
     VaultError, create, create_neuron_master_key, create_post_quantum_key, generate_phrase,
@@ -57,6 +59,25 @@ enum Command {
         #[arg(long, value_enum)]
         network: Network,
     },
+    /// Create a public multisig descriptor from standard signer addresses.
+    MultisigNew {
+        #[arg(long, value_enum)]
+        network: Network,
+        #[arg(long, value_enum, default_value_t = MultisigVersionArg::V2)]
+        version: MultisigVersionArg,
+        #[arg(long, default_value_t = 0)]
+        require_first: u8,
+        #[arg(long)]
+        threshold: u8,
+        #[arg(long, required = true)]
+        signer_address: Vec<String>,
+    },
+    /// Plan an unsigned plain-CKB spend from a public multisig descriptor.
+    MultisigPlan(MultisigTransferArgs),
+    /// Review and sign a testnet multisig transfer without broadcasting.
+    MultisigSign(MultisigSignArgs),
+    /// Review, sign, validate and submit a testnet multisig transfer.
+    MultisigSend(MultisigSignArgs),
     /// Verify a Neuron personal message signature against an address.
     MessageVerify {
         #[arg(long)]
@@ -355,6 +376,21 @@ enum TokenStandard {
     Xudt,
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+enum MultisigVersionArg {
+    Legacy,
+    V2,
+}
+
+impl From<MultisigVersionArg> for MultisigVersion {
+    fn from(value: MultisigVersionArg) -> Self {
+        match value {
+            MultisigVersionArg::Legacy => Self::Legacy,
+            MultisigVersionArg::V2 => Self::V2,
+        }
+    }
+}
+
 impl TokenStandard {
     fn label(self) -> &'static str {
         match self {
@@ -371,6 +407,33 @@ impl TokenStandard {
 enum NeuronSecret {
     Mnemonic(Zeroizing<String>),
     Master(Zeroizing<[u8; 64]>),
+}
+
+#[derive(Args, Clone)]
+struct MultisigTransferArgs {
+    descriptor: PathBuf,
+    #[arg(long)]
+    node_url: String,
+    #[arg(long)]
+    receiver: String,
+    #[arg(long)]
+    amount_shannons: u64,
+    #[arg(long, default_value_t = 1_000)]
+    fee_rate: u64,
+    #[arg(long, default_value_t = 100_000)]
+    max_fee_shannons: u64,
+}
+
+#[derive(Args)]
+struct MultisigSignArgs {
+    #[command(flatten)]
+    transfer: MultisigTransferArgs,
+    #[arg(
+        long,
+        required = true,
+        help = "Repeat VAULT_PATH:receiving|change:INDEX for each signer"
+    )]
+    signer: Vec<String>,
 }
 
 impl NeuronSecret {
@@ -392,6 +455,11 @@ struct TransferArgs {
     network: Network,
     #[arg(long)]
     receiver: String,
+    #[arg(
+        long,
+        help = "Require a matching public multisig policy when funding its address"
+    )]
+    multisig_descriptor: Option<PathBuf>,
     #[arg(long, required_unless_present = "all", conflicts_with = "all")]
     amount_shannons: Option<u64>,
     #[arg(long, help = "Send every mature plain CKB cell under this one address")]
@@ -655,6 +723,38 @@ fn run() -> Result<(), String> {
             eprintln!(
                 "Keep the original signer keys and multisig policy backed up before receiving funds."
             );
+        }
+        Command::MultisigNew {
+            network,
+            version,
+            require_first,
+            threshold,
+            signer_address,
+        } => {
+            let policy = MultisigPolicy::from_signer_addresses(
+                version.into(),
+                require_first,
+                threshold,
+                network.into(),
+                &signer_address,
+            )
+            .map_err(|error| error.to_string())?;
+            let descriptor = AccountDescriptor::multisig(policy, network.into())
+                .map_err(|error| error.to_string())?;
+            println!(
+                "{}",
+                descriptor.to_json().map_err(|error| error.to_string())?
+            );
+            eprintln!(
+                "Back up this complete policy and all required signer wallets before receiving funds."
+            );
+        }
+        Command::MultisigPlan(args) => run_multisig_transfer(args, &[], TransferAction::Plan)?,
+        Command::MultisigSign(args) => {
+            run_multisig_transfer(args.transfer, &args.signer, TransferAction::Sign)?
+        }
+        Command::MultisigSend(args) => {
+            run_multisig_transfer(args.transfer, &args.signer, TransferAction::Send)?
         }
         Command::MessageVerify {
             address,
@@ -1385,6 +1485,146 @@ fn run_wallet(command: WalletCommand) -> Result<(), String> {
         WalletCommand::SudtTransferSend(args) => {
             run_token_transfer(args, TransferAction::Send, TokenStandard::Sudt)?
         }
+    }
+    Ok(())
+}
+
+struct SignerLocation {
+    vault: PathBuf,
+    branch: Branch,
+    index: u32,
+}
+
+fn parse_signer_location(spec: &str) -> Result<SignerLocation, String> {
+    let mut parts = spec.rsplitn(3, ':');
+    let index = parts
+        .next()
+        .ok_or("Signer must be VAULT_PATH:receiving|change:INDEX")?
+        .parse::<u32>()
+        .map_err(|_| "Signer index must be a nonnegative integer")?;
+    let branch = match parts.next() {
+        Some("receiving") => Branch::Receiving,
+        Some("change") => Branch::Change,
+        _ => return Err("Signer branch must be receiving or change".into()),
+    };
+    let vault = parts
+        .next()
+        .filter(|part| !part.is_empty())
+        .ok_or("Signer vault path is missing")?;
+    Ok(SignerLocation {
+        vault: PathBuf::from(vault),
+        branch,
+        index,
+    })
+}
+
+fn run_multisig_transfer(
+    args: MultisigTransferArgs,
+    signer_specs: &[String],
+    action: TransferAction,
+) -> Result<(), String> {
+    let descriptor = load_descriptor(&args.descriptor)?;
+    let policy = descriptor
+        .multisig_policy()
+        .map_err(|error| error.to_string())?;
+    if action != TransferAction::Plan && descriptor.network() != DescriptorNetwork::Testnet {
+        return Err("Multisig signing is limited to testnet".into());
+    }
+    if action != TransferAction::Plan
+        && (!std::io::stdin().is_terminal() || !std::io::stdout().is_terminal())
+    {
+        return Err("An interactive terminal is required for multisig signing".into());
+    }
+    let locations = signer_specs
+        .iter()
+        .map(|spec| parse_signer_location(spec))
+        .collect::<Result<Vec<_>, _>>()?;
+    if action != TransferAction::Plan && (locations.is_empty() || locations.len() > 255) {
+        return Err("Multisig signing needs 1 to 255 signer vault entries".into());
+    }
+    let sender = descriptor
+        .multisig_address()
+        .map_err(|error| error.to_string())?;
+    let plan = prepare_multisig_transfer(&MultisigTransferRequest {
+        node_url: &args.node_url,
+        network: descriptor.network().into(),
+        policy,
+        receiver: &args.receiver,
+        amount_shannons: args.amount_shannons,
+        fee_rate: args.fee_rate,
+        max_fee_shannons: args.max_fee_shannons,
+    })
+    .map_err(|error| error.to_string())?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "network": descriptor.network(),
+            "sender": sender,
+            "receiver": args.receiver,
+            "amount_shannons": args.amount_shannons,
+            "fee_shannons": plan.fee_shannons,
+            "indexer_tip_before_build": plan.indexer_tip_before_build,
+            "unsigned_transaction": plan.transaction(),
+            "broadcast": false,
+        }))
+        .map_err(|error| error.to_string())?
+    );
+    if action == TransferAction::Plan {
+        return Ok(());
+    }
+    confirm_dao_action(action, "multisig transfer")?;
+    let mut secrets = Vec::with_capacity(locations.len());
+    for location in &locations {
+        let password = Zeroizing::new(
+            rpassword::prompt_password(format!(
+                "Vault password for {}: ",
+                location.vault.display()
+            ))
+            .map_err(|error| format!("Could not read vault password: {error}"))?,
+        );
+        secrets.push(unlock_neuron_secret(&location.vault, &password)?);
+    }
+    let signers = secrets
+        .iter()
+        .zip(&locations)
+        .map(|(secret, location)| match secret {
+            NeuronSecret::Mnemonic(phrase) => MultisigSigner::Mnemonic {
+                phrase,
+                branch: location.branch,
+                index: location.index,
+            },
+            NeuronSecret::Master(master) => MultisigSigner::MasterKey {
+                master,
+                branch: location.branch,
+                index: location.index,
+            },
+        })
+        .collect::<Vec<_>>();
+    let signed = sign_prepared_multisig_transfer(plan, policy, &signers, &args.node_url)
+        .map_err(|error| error.to_string())?;
+    drop(signers);
+    drop(secrets);
+    let node = ckb_sdk::rpc::CkbRpcClient::new_with_timeout(
+        &args.node_url,
+        std::time::Duration::from_secs(30),
+    )
+    .map_err(|error| error.to_string())?;
+    let cycles = node
+        .estimate_cycles(signed.transaction.inner.clone())
+        .map_err(|error| format!("Multisig transaction failed script validation: {error}"))?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "fee_shannons": signed.fee_shannons,
+            "script_cycles": cycles.cycles.value(),
+            "signed_transaction": signed.transaction,
+            "broadcast": false,
+            "submit_after_validation": action == TransferAction::Send,
+        }))
+        .map_err(|error| error.to_string())?
+    );
+    if action == TransferAction::Send {
+        submit_validated_transaction(&node, signed.transaction, cycles.cycles.value())?;
     }
     Ok(())
 }
@@ -2169,6 +2409,28 @@ fn run_transfer(args: TransferArgs, action: TransferAction) -> Result<(), String
         return Err("An interactive terminal is required to review and sign a transfer".into());
     }
     let network = args.network.into();
+    let multisig_policy = if let Some(path) = &args.multisig_descriptor {
+        if args.all {
+            return Err("Multisig funding needs an exact amount, not --all".into());
+        }
+        let descriptor = load_descriptor(path)?;
+        if descriptor.network() != DescriptorNetwork::from(args.network)
+            || descriptor
+                .multisig_address()
+                .map_err(|error| error.to_string())?
+                != args.receiver
+        {
+            return Err("Multisig receiver does not match the supplied public policy".into());
+        }
+        Some(
+            descriptor
+                .multisig_policy()
+                .map_err(|error| error.to_string())?
+                .clone(),
+        )
+    } else {
+        None
+    };
     IndexerAddressSource::connect(&args.node_url, network, 10)
         .map_err(|error| error.to_string())?;
     let password = Zeroizing::new(
@@ -2192,7 +2454,7 @@ fn run_transfer(args: TransferArgs, action: TransferAction) -> Result<(), String
             max_cells: args.max_cells,
         })
     } else {
-        prepare_transfer(&TransferRequest {
+        let request = TransferRequest {
             node_url: &args.node_url,
             network,
             sender: &sender,
@@ -2202,7 +2464,12 @@ fn run_transfer(args: TransferArgs, action: TransferAction) -> Result<(), String
                 .expect("clap requires an amount or --all"),
             fee_rate: args.fee_rate,
             max_fee_shannons: args.max_fee_shannons,
-        })
+        };
+        if let Some(policy) = &multisig_policy {
+            prepare_multisig_funding(&request, policy)
+        } else {
+            prepare_transfer(&request)
+        }
     }
     .map_err(|error| error.to_string())?;
     let transaction = prepared.transaction();
@@ -2214,6 +2481,7 @@ fn run_transfer(args: TransferArgs, action: TransferAction) -> Result<(), String
         "sender_index": args.sender_index,
         "sender_branch": match args.sender_branch { BranchArg::Receiving => "receiving", BranchArg::Change => "change" },
         "receiver": args.receiver,
+        "multisig_policy_supplied": multisig_policy.is_some(),
         "amount_shannons": amount_shannons,
         "send_all": args.all,
         "fee_shannons": prepared.fee_shannons,
@@ -2529,6 +2797,16 @@ fn aggregate_inventories(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn multisig_signer_location_parses_branch_and_index() {
+        let parsed = parse_signer_location("C:/wallet:vault.json:change:3").unwrap();
+        assert_eq!(parsed.vault, PathBuf::from("C:/wallet:vault.json"));
+        assert_eq!(parsed.branch, Branch::Change);
+        assert_eq!(parsed.index, 3);
+        assert!(parse_signer_location("wallet.json:invalid:0").is_err());
+        assert!(parse_signer_location("wallet.json:receiving:-1").is_err());
+    }
 
     #[test]
     fn multisig_descriptor_address_uses_single_address_without_hd_fallback() {

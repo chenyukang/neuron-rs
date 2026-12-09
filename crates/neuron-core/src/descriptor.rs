@@ -222,6 +222,14 @@ impl AccountDescriptor {
         Ok(policy.address(self.network.into())?)
     }
 
+    pub fn multisig_policy(&self) -> Result<&MultisigPolicy, DescriptorError> {
+        self.validate()?;
+        let AccountIdentity::Secp256k1Multisig { policy } = &self.account else {
+            return Err(DescriptorError::NotMultisig);
+        };
+        Ok(policy)
+    }
+
     fn validate(&self) -> Result<(), DescriptorError> {
         if self.version != VERSION {
             return Err(DescriptorError::UnsupportedVersion);
