@@ -9,12 +9,18 @@ The current milestone validates Neuron-compatible address derivation, scans addr
 Public account descriptors are versioned and can represent a Neuron account xpub, a Neuron secp256k1 multisig policy, or a single-signer SLH-DSA public key. The SLH-DSA option derives a watch-only address using the [official quantum-resistant lock](https://github.com/nervosnetwork/quantum-resistant-lock-script). A Neuron mnemonic does not recover a post-quantum account.
 The core now generates SLH-DSA-SHA2-128s key pairs with the pinned FIPS 205 implementation and supports a separate, encrypted version 2 key vault. A backup-and-restore test confirms the same testnet lock address after dropping the original key. CKB_TX_MESSAGE_ALL construction, transaction building, and an offline witness-signing fixture are implemented. A disposable testnet wallet funded the official post-quantum lock and spent from it after live CKB VM validation; [transaction evidence](docs/testnet-evidence.md) records the hashes and balances. The guided desktop migration and independent wallet security review remain pending. **Use only disposable testnet funds with this preview.**
 
-The desktop preview can import a disposable English BIP-39 phrase into a new
-testnet vault file. The phrase and password fields are masked and cleared after
-submission. Back up the encrypted vault and its password separately before
-funding the address. The desktop input widget's internal text storage has not
-been independently reviewed for secret erasure; do not use this import flow
-for a wallet holding real funds. Live desktop acceptance remains pending.
+The desktop preview can generate a new disposable 24-word English BIP-39
+phrase directly into an encrypted testnet vault or import an existing phrase.
+The phrase and password input fields are masked and cleared after submission.
+For a new wallet, use `wallet phrase-export PATH` in a private interactive
+terminal to reveal and write down the phrase offline before funding it; the
+desktop does not display the generated phrase. The export requires `EXPORT`
+and the vault password and cannot write to redirected stdout. Terminal
+scrollback can retain the phrase. Also back up the encrypted vault and its
+password separately, then check the copied vault against the selected public
+account. The desktop input widget's internal text storage has not been
+independently reviewed for secret erasure; do not use this flow for a wallet
+holding real funds. Live desktop acceptance remains pending.
 
 The desktop preview can also import a Neuron/Lumos v3 keystore into a separate
 testnet master-key vault. It leaves the original keystore untouched, stores
@@ -151,7 +157,7 @@ cargo run -p neuron-cli -- light activity --node-url http://127.0.0.1:9000 --net
 cargo run -p neuron-desktop
 ```
 
-All wallet commands and `discover` are unreviewed development previews. **Use only disposable test wallets, not real funds.** `wallet new` displays a 24-word phrase only in a terminal; write it down offline and verify the backup before funding it. The password and imported phrase are entered through masked prompts, never as command-line arguments. Vault files are created without replacing existing files. On Unix, they have mode `0600`; Windows file access controls have not been validated. The vault format is versioned, but no external security review or recovery drill has been completed.
+All wallet commands and `discover` are unreviewed development previews. **Use only disposable test wallets, not real funds.** `wallet new` displays a 24-word phrase only in a terminal; `wallet phrase-export PATH` reveals a phrase from a mnemonic vault after a separate terminal confirmation and password prompt. Write it down offline and verify the backup before funding it. The password and imported phrase are entered through masked prompts, never as command-line arguments. Vault files are created without replacing existing files. On Unix, they have mode `0600`; Windows file access controls have not been validated. The vault format is versioned, and local copied-vault recovery tests pass, but no external security review or real independent backup drill has been completed.
 
 `wallet pq-new` creates an independent SLH-DSA key and encrypted vault. Back up the vault file and its password; `wallet pq-export` reveals a 128-character raw key only after terminal confirmation for a separate offline backup. `wallet pq-import` accepts that key through a masked prompt and rejects a malformed key before creating a vault. A Neuron mnemonic cannot recreate it. This path has unit tests, but no spendable on-chain transaction has been validated.
 

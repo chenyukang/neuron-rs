@@ -339,6 +339,8 @@ enum WalletCommand {
     New { path: PathBuf },
     /// Import an existing English BIP-39 phrase into a new vault file.
     Import { path: PathBuf },
+    /// Reveal an encrypted mnemonic vault's phrase in an interactive terminal.
+    PhraseExport { path: PathBuf },
     /// Import a Neuron/Lumos keystore into a new encrypted master-key vault.
     KeystoreImport {
         source: PathBuf,
@@ -1596,6 +1598,31 @@ fn run_wallet(command: WalletCommand) -> Result<(), String> {
             let password = prompt_new_password()?;
             create(&path, &phrase, &password).map_err(|error| error.to_string())?;
             println!("Encrypted vault created: {}", path.display());
+        }
+        WalletCommand::PhraseExport { path } => {
+            if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+                return Err(
+                    "An interactive terminal is required to export a recovery phrase".into(),
+                );
+            }
+            print!("Type EXPORT to reveal the recovery phrase on this terminal: ");
+            std::io::stdout()
+                .flush()
+                .map_err(|error| error.to_string())?;
+            let mut confirmation = String::new();
+            std::io::stdin()
+                .read_line(&mut confirmation)
+                .map_err(|error| format!("Could not read export confirmation: {error}"))?;
+            if confirmation.trim_end() != "EXPORT" {
+                return Err("Recovery phrase export cancelled".into());
+            }
+            let password = Zeroizing::new(
+                rpassword::prompt_password("Vault password: ")
+                    .map_err(|error| format!("Could not read vault password: {error}"))?,
+            );
+            let phrase = unlock(&path, &password).map_err(|error| error.to_string())?;
+            println!("Recovery phrase (keep offline and private):");
+            println!("{}", phrase.as_str());
         }
         WalletCommand::KeystoreImport {
             source,
