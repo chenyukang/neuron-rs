@@ -119,7 +119,8 @@ pub enum TransferError {
 }
 
 const MAINNET_PQ_DEP_TX: &str = "4598d00df2f3dc8bc40eee38689a539c94f6cc3720b7a2a6746736daa60f500a";
-const TESTNET_PQ_DEP_TX: &str = "631d9a6049fb1fc3790e89d9daf35abe535b5e754cd8c3404319319710f0b106";
+pub(crate) const TESTNET_PQ_DEP_TX: &str =
+    "631d9a6049fb1fc3790e89d9daf35abe535b5e754cd8c3404319319710f0b106";
 
 pub(crate) fn is_official_post_quantum_lock(script: &Script, network: NetworkType) -> bool {
     let (code_hash, hash_type) = match network {
