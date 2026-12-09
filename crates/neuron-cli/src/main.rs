@@ -302,6 +302,13 @@ enum LedgerCommand {
         #[arg(long, value_enum)]
         network: Network,
     },
+    /// Sign a Neuron personal message after terminal and device confirmation.
+    MessageSign {
+        #[arg(long, value_enum)]
+        network: Network,
+        #[arg(long)]
+        message_file: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -844,6 +851,50 @@ fn run() -> Result<(), String> {
                 eprintln!(
                     "Back up the Ledger device recovery phrase separately. This public descriptor cannot sign transactions."
                 );
+            }
+            LedgerCommand::MessageSign {
+                network,
+                message_file,
+            } => {
+                if !matches!(network, Network::Testnet) {
+                    return Err(
+                        "Ledger message signing is limited to testnet during development".into(),
+                    );
+                }
+                if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+                    return Err(
+                        "An interactive terminal is required for Ledger message signing".into(),
+                    );
+                }
+                let message = read_message(message_file.as_deref())?;
+                let mut client = LedgerClient::new(HidTransport::open_first()?);
+                let identity = client
+                    .public_identity(&ACCOUNT_PATH, NetworkType::Testnet)
+                    .map_err(|error| error.to_string())?;
+                println!("Ledger address: {}", identity.address);
+                println!("Message: {message}");
+                print!("Type SIGN after reviewing the message and address: ");
+                std::io::stdout()
+                    .flush()
+                    .map_err(|error| error.to_string())?;
+                let mut confirmation = String::new();
+                std::io::stdin()
+                    .read_line(&mut confirmation)
+                    .map_err(|error| error.to_string())?;
+                if confirmation.trim_end() != "SIGN" {
+                    return Err("Ledger message signing cancelled".into());
+                }
+                let signature = client
+                    .sign_message(&ACCOUNT_PATH, &message)
+                    .map_err(|error| error.to_string())?;
+                let signature = format!("0x{}", hex::encode(signature));
+                if verify_neuron_message(&identity.address, &message, &signature)
+                    .map_err(|error| error.to_string())?
+                    .is_none()
+                {
+                    return Err("Ledger message signature failed local verification".into());
+                }
+                println!("Signature: {signature}");
             }
         },
         Command::Inspect { path } => {

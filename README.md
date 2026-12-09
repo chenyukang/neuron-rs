@@ -57,12 +57,14 @@ Confirm the recovery backup independently before funding the address.
 
 ## Build and run
 
-The optional Ledger read-only CLI is built with
+The optional Ledger CLI is built with
 `cargo build -p neuron-cli --features ledger-hid`. Its `ledger devices`,
 `ledger info`, `ledger address --network testnet`, and
 `ledger descriptor --network testnet` commands use the CKB app's hardware
 account path. The exported descriptor is public and can be loaded in the
 desktop watch-only portfolio.
+The optional `ledger message-sign --network testnet --message-file PATH`
+command requires a connected device and verifies the returned signature.
 See [Ledger integration status](docs/ledger.md) for the remaining signing and
 physical-device acceptance work.
 
