@@ -38,6 +38,12 @@ and submit it. The expected hash is recorded in the local transaction journal
 before broadcast. If the node call times out, check that hash and the journal
 before trying again; a timeout does not prove the transaction failed.
 
+The desktop preview verifies Neuron's current hex and legacy base64 personal
+message signatures. It can sign a single-line message from a selected testnet
+Neuron account after a separate `SIGN` confirmation and vault unlock. It checks
+the generated signature locally. Signing a message does not create a CKB
+transaction; desktop secret-input limitations still apply.
+
 ## Build and run
 
 ```sh
