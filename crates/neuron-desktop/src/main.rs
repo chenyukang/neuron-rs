@@ -40,6 +40,9 @@ fn watch_address(descriptor: &AccountDescriptor) -> Result<String, String> {
         RecoveryRequirement::MultisigSignerKeysAndPolicy => descriptor
             .multisig_address()
             .map_err(|error| error.to_string()),
+        RecoveryRequirement::LedgerDeviceOrRecoveryPhrase => descriptor
+            .ledger_address()
+            .map_err(|error| error.to_string()),
     }
 }
 
@@ -1355,6 +1358,7 @@ impl Render for AppView {
                 RecoveryRequirement::NeuronMnemonicOrMasterKey => "Neuron account",
                 RecoveryRequirement::SeparatePostQuantumSecretKey => "Post-quantum account",
                 RecoveryRequirement::MultisigSignerKeysAndPolicy => "Multisig account",
+                RecoveryRequirement::LedgerDeviceOrRecoveryPhrase => "Ledger hardware account",
             };
             lines.push(format!("Saved public account: {kind}"));
         }

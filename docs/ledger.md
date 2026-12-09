@@ -7,9 +7,10 @@ the app version and wallet ID, and derive the public address at
 `m/44'/309'/0'`.
 
 The hardware account address at that path is distinct from a mnemonic wallet's
-account-0 receiving address at `m/44'/309'/0'/0/0`. It needs its own public
-descriptor and signing path; mapping it to the mnemonic descriptor would show
-the wrong address.
+account-0 receiving address at `m/44'/309'/0'/0/0`. A dedicated public
+descriptor now stores the wallet ID and compressed public key for that single
+address. The desktop can import it as a watch-only account. Mapping it to the
+mnemonic descriptor would show the wrong address.
 
 The APDU format follows the [Magickbase CKB Ledger bindings](https://github.com/Magickbase/hw-app-ckb/tree/develop/src)
 at commit `78fd71b48b4f33881e4f3c3170eb1ef780c69713`. Mock tests check path
@@ -21,8 +22,7 @@ feature is enabled.
 
 - Read the address on an actual Ledger with the CKB app open and compare it
   with the trusted device screen and Neuron.
-- Define a versioned hardware public descriptor without storing private
-  material or confusing the hardware path with mnemonic HD branches.
+- Confirm the descriptor's address and wallet ID against a physical device.
 - Implement and independently review the annotated transaction format, device
   confirmation, signature verification, and multisig/DAO interactions.
 - Run transaction and message signing fixtures on a physical device. No Ledger
@@ -30,4 +30,4 @@ feature is enabled.
   not been performed.
 
 The Ledger path is a development preview. It does not support transaction
-signing or a persisted hardware account yet.
+signing or a connected desktop hardware account yet.

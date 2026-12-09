@@ -297,6 +297,11 @@ enum LedgerCommand {
         #[arg(long, value_enum)]
         network: Network,
     },
+    /// Export a public single-address Ledger descriptor.
+    Descriptor {
+        #[arg(long, value_enum)]
+        network: Network,
+    },
 }
 
 #[derive(Subcommand)]
@@ -812,6 +817,33 @@ fn run() -> Result<(), String> {
                     hex::encode(identity.compressed_public_key)
                 );
                 println!("Address: {}", identity.address);
+            }
+            LedgerCommand::Descriptor { network } => {
+                let mut client = LedgerClient::new(HidTransport::open_first()?);
+                let wallet_id = client.wallet_id().map_err(|error| error.to_string())?;
+                let identity = client
+                    .public_identity(&ACCOUNT_PATH, network.into())
+                    .map_err(|error| error.to_string())?;
+                let descriptor = AccountDescriptor::ledger_single(
+                    network.into(),
+                    &wallet_id,
+                    &identity.compressed_public_key,
+                )
+                .map_err(|error| error.to_string())?;
+                if descriptor
+                    .ledger_address()
+                    .map_err(|error| error.to_string())?
+                    != identity.address
+                {
+                    return Err("Ledger address differs from the public descriptor".into());
+                }
+                println!(
+                    "{}",
+                    descriptor.to_json().map_err(|error| error.to_string())?
+                );
+                eprintln!(
+                    "Back up the Ledger device recovery phrase separately. This public descriptor cannot sign transactions."
+                );
             }
         },
         Command::Inspect { path } => {
@@ -1374,6 +1406,9 @@ fn descriptor_address(
             .map_err(|error| error.to_string()),
         RecoveryRequirement::MultisigSignerKeysAndPolicy => descriptor
             .multisig_address()
+            .map_err(|error| error.to_string()),
+        RecoveryRequirement::LedgerDeviceOrRecoveryPhrase => descriptor
+            .ledger_address()
             .map_err(|error| error.to_string()),
     }
 }

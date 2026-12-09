@@ -7,6 +7,7 @@ use ckb_types::bytes::Bytes;
 use ckb_types::core::ScriptHashType;
 use ckb_types::packed::Byte32;
 use ckb_types::prelude::Entity;
+use secp256k1::PublicKey;
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 use thiserror::Error;
@@ -40,6 +41,7 @@ pub enum RecoveryRequirement {
     NeuronMnemonicOrMasterKey,
     SeparatePostQuantumSecretKey,
     MultisigSignerKeysAndPolicy,
+    LedgerDeviceOrRecoveryPhrase,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -63,6 +65,10 @@ enum AccountIdentity {
     Secp256k1Multisig {
         policy: MultisigPolicy,
     },
+    LedgerSecp256k1Single {
+        wallet_id: String,
+        public_key: String,
+    },
 }
 
 #[derive(Debug, Error)]
@@ -85,6 +91,12 @@ pub enum DescriptorError {
     NoMultisigHdBranch,
     #[error("Account is not multisig")]
     NotMultisig,
+    #[error("Ledger public key or wallet ID is invalid")]
+    InvalidLedgerIdentity,
+    #[error("Ledger hardware accounts have one address and no HD branches")]
+    NoLedgerHdBranch,
+    #[error("Account is not a Ledger hardware account")]
+    NotLedger,
     #[error("Could not derive a public address: {0}")]
     Derivation(#[from] crate::DeriveError),
     #[error("Could not decode account descriptor: {0}")]
@@ -132,6 +144,22 @@ impl AccountDescriptor {
         })
     }
 
+    pub fn ledger_single(
+        network: DescriptorNetwork,
+        wallet_id: &[u8; 32],
+        public_key: &[u8; 33],
+    ) -> Result<Self, DescriptorError> {
+        validate_ledger_key(public_key)?;
+        Ok(Self {
+            version: VERSION,
+            network,
+            account: AccountIdentity::LedgerSecp256k1Single {
+                wallet_id: hex::encode(wallet_id),
+                public_key: hex::encode(public_key),
+            },
+        })
+    }
+
     pub fn from_json(json: &str) -> Result<Self, DescriptorError> {
         let descriptor: Self = serde_json::from_str(json)?;
         descriptor.validate()?;
@@ -157,6 +185,9 @@ impl AccountDescriptor {
             AccountIdentity::Secp256k1Multisig { .. } => {
                 RecoveryRequirement::MultisigSignerKeysAndPolicy
             }
+            AccountIdentity::LedgerSecp256k1Single { .. } => {
+                RecoveryRequirement::LedgerDeviceOrRecoveryPhrase
+            }
         }
     }
 
@@ -170,6 +201,7 @@ impl AccountDescriptor {
             }
             AccountIdentity::SphincsPlusSingle { .. } => Ok(None),
             AccountIdentity::Secp256k1Multisig { .. } => Ok(None),
+            AccountIdentity::LedgerSecp256k1Single { .. } => Ok(None),
         }
     }
 
@@ -183,6 +215,7 @@ impl AccountDescriptor {
             }
             AccountIdentity::SphincsPlusSingle { .. } => Err(DescriptorError::NoHdBranch),
             AccountIdentity::Secp256k1Multisig { .. } => Err(DescriptorError::NoMultisigHdBranch),
+            AccountIdentity::LedgerSecp256k1Single { .. } => Err(DescriptorError::NoLedgerHdBranch),
         }
     }
 
@@ -230,6 +263,34 @@ impl AccountDescriptor {
         Ok(policy)
     }
 
+    pub fn ledger_address(&self) -> Result<String, DescriptorError> {
+        self.validate()?;
+        let AccountIdentity::LedgerSecp256k1Single { public_key, .. } = &self.account else {
+            return Err(DescriptorError::NotLedger);
+        };
+        let public = PublicKey::from_slice(
+            &hex::decode(public_key).map_err(|_| DescriptorError::InvalidLedgerIdentity)?,
+        )
+        .map_err(|_| DescriptorError::InvalidLedgerIdentity)?;
+        Ok(Address::new(
+            self.network.into(),
+            AddressPayload::from_pubkey(&public),
+            true,
+        )
+        .to_string())
+    }
+
+    pub fn ledger_wallet_id(&self) -> Result<[u8; 32], DescriptorError> {
+        self.validate()?;
+        let AccountIdentity::LedgerSecp256k1Single { wallet_id, .. } = &self.account else {
+            return Err(DescriptorError::NotLedger);
+        };
+        hex::decode(wallet_id)
+            .map_err(|_| DescriptorError::InvalidLedgerIdentity)?
+            .try_into()
+            .map_err(|_| DescriptorError::InvalidLedgerIdentity)
+    }
+
     fn validate(&self) -> Result<(), DescriptorError> {
         if self.version != VERSION {
             return Err(DescriptorError::UnsupportedVersion);
@@ -253,9 +314,36 @@ impl AccountDescriptor {
                 validate_pq_key(*parameter_id, &bytes)?;
             }
             AccountIdentity::Secp256k1Multisig { policy } => policy.validate()?,
+            AccountIdentity::LedgerSecp256k1Single {
+                wallet_id,
+                public_key,
+            } => {
+                if hex::decode(wallet_id)
+                    .map_err(|_| DescriptorError::InvalidLedgerIdentity)?
+                    .len()
+                    != 32
+                {
+                    return Err(DescriptorError::InvalidLedgerIdentity);
+                }
+                validate_ledger_key(
+                    &hex::decode(public_key).map_err(|_| DescriptorError::InvalidLedgerIdentity)?,
+                )?;
+            }
         }
         Ok(())
     }
+}
+
+fn validate_ledger_key(bytes: &[u8]) -> Result<(), DescriptorError> {
+    if bytes.len() != 33 {
+        return Err(DescriptorError::InvalidLedgerIdentity);
+    }
+    let public =
+        PublicKey::from_slice(bytes).map_err(|_| DescriptorError::InvalidLedgerIdentity)?;
+    if public.serialize().as_slice() != bytes {
+        return Err(DescriptorError::InvalidLedgerIdentity);
+    }
+    Ok(())
 }
 
 fn validate_pq_key(parameter_id: u8, public_key: &[u8]) -> Result<(), DescriptorError> {
@@ -308,6 +396,45 @@ mod tests {
         assert!(matches!(
             AccountDescriptor::from_json(&tampered),
             Err(DescriptorError::Multisig(_))
+        ));
+    }
+
+    #[test]
+    fn ledger_descriptor_preserves_single_hardware_address() {
+        let public: [u8; 33] =
+            hex::decode("03d061e9c5891f579fd548cfd22ff29f5c642714cc7e7a9215f0071ef5a5723f69")
+                .unwrap()
+                .try_into()
+                .unwrap();
+        let wallet_id = [7u8; 32];
+        let descriptor =
+            AccountDescriptor::ledger_single(DescriptorNetwork::Testnet, &wallet_id, &public)
+                .unwrap();
+        let expected = Address::new(
+            NetworkType::Testnet,
+            AddressPayload::from_pubkey(&PublicKey::from_slice(&public).unwrap()),
+            true,
+        )
+        .to_string();
+        let restored = AccountDescriptor::from_json(&descriptor.to_json().unwrap()).unwrap();
+        assert_eq!(restored.ledger_address().unwrap(), expected);
+        assert_eq!(restored.ledger_wallet_id().unwrap(), wallet_id);
+        assert_eq!(
+            restored.recovery_requirement(),
+            RecoveryRequirement::LedgerDeviceOrRecoveryPhrase
+        );
+        assert!(restored.neuron_account().unwrap().is_none());
+        assert!(matches!(
+            restored.address(Branch::Receiving, 0),
+            Err(DescriptorError::NoLedgerHdBranch)
+        ));
+        let tampered = descriptor
+            .to_json()
+            .unwrap()
+            .replace(&hex::encode(public), &"00".repeat(33));
+        assert!(matches!(
+            AccountDescriptor::from_json(&tampered),
+            Err(DescriptorError::InvalidLedgerIdentity)
         ));
     }
 
