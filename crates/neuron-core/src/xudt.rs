@@ -378,7 +378,7 @@ fn build_transfer(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn validate_transfer(
+pub(crate) fn validate_transfer(
     tx: &TransactionView,
     sender_lock: &Script,
     receiver_lock: &Script,
@@ -390,7 +390,9 @@ fn validate_transfer(
     tx_deps: &dyn TransactionDependencyProvider,
     fee_rate: u64,
 ) -> Result<u64, XudtError> {
-    let remainder = selected_amount - amount;
+    let remainder = selected_amount
+        .checked_sub(amount)
+        .ok_or(XudtError::InsufficientToken)?;
     let token_outputs = if remainder == 0 { 1 } else { 2 };
     if tx.inputs().is_empty()
         || tx.outputs().len() < token_outputs
@@ -623,28 +625,61 @@ fn prepare_token_issue(
     ))
 }
 
-fn is_standard(lock: &Script) -> bool {
+pub(crate) fn is_standard(lock: &Script) -> bool {
     lock.code_hash() == SIGHASH_TYPE_HASH.pack()
         && lock.hash_type() == ScriptHashType::Type.into()
         && lock.args().raw_data().len() == 20
+}
+
+/// Basic xUDT deployment dependency pinned by network. This is public data,
+/// so offline verification can pin it without node access.
+pub(crate) fn pinned_xudt_dep(network: NetworkType) -> Result<CellDep, XudtError> {
+    let tx_hash = match network {
+        NetworkType::Mainnet => MAINNET_DEP,
+        NetworkType::Testnet => TESTNET_DEP,
+        _ => return Err(XudtError::Deployment),
+    };
+    Ok(CellDep::new_builder()
+        .out_point(
+            OutPoint::new_builder()
+                .tx_hash(
+                    Byte32::from_slice(&hex::decode(tx_hash).expect("fixed hash"))
+                        .expect("fixed hash length"),
+                )
+                .index(0u32)
+                .build(),
+        )
+        .dep_type(DepType::Code)
+        .build())
+}
+
+/// Basic sUDT deployment dependency pinned by network.
+pub(crate) fn pinned_sudt_dep(network: NetworkType) -> Result<CellDep, XudtError> {
+    let tx_hash = match network {
+        NetworkType::Mainnet => SUDT_MAINNET_DEP,
+        NetworkType::Testnet => SUDT_TESTNET_DEP,
+        _ => return Err(XudtError::Deployment),
+    };
+    Ok(CellDep::new_builder()
+        .out_point(
+            OutPoint::new_builder()
+                .tx_hash(
+                    Byte32::from_slice(&hex::decode(tx_hash).expect("fixed hash"))
+                        .expect("fixed hash length"),
+                )
+                .index(0u32)
+                .build(),
+        )
+        .dep_type(DepType::Code)
+        .build())
 }
 
 pub(crate) fn verify_deployment(
     node: &CkbRpcClient,
     network: NetworkType,
 ) -> Result<CellDep, XudtError> {
-    let tx_hash = match network {
-        NetworkType::Mainnet => MAINNET_DEP,
-        NetworkType::Testnet => TESTNET_DEP,
-        _ => return Err(XudtError::Deployment),
-    };
-    let out_point = OutPoint::new_builder()
-        .tx_hash(
-            Byte32::from_slice(&hex::decode(tx_hash).expect("fixed hash"))
-                .expect("fixed hash length"),
-        )
-        .index(0u32)
-        .build();
+    let dep = pinned_xudt_dep(network)?;
+    let out_point = dep.out_point();
     let result = node.get_live_cell(out_point.clone().into(), true)?;
     let expected = Byte32::from_slice(&hex::decode(DATA_HASH).expect("fixed hash"))
         .expect("fixed hash length");
@@ -656,28 +691,15 @@ pub(crate) fn verify_deployment(
     {
         return Err(XudtError::Deployment);
     }
-    Ok(CellDep::new_builder()
-        .out_point(out_point)
-        .dep_type(DepType::Code)
-        .build())
+    Ok(dep)
 }
 
 pub(crate) fn verify_sudt_deployment(
     node: &CkbRpcClient,
     network: NetworkType,
 ) -> Result<CellDep, XudtError> {
-    let tx_hash = match network {
-        NetworkType::Mainnet => SUDT_MAINNET_DEP,
-        NetworkType::Testnet => SUDT_TESTNET_DEP,
-        _ => return Err(XudtError::Deployment),
-    };
-    let out_point = OutPoint::new_builder()
-        .tx_hash(
-            Byte32::from_slice(&hex::decode(tx_hash).expect("fixed hash"))
-                .expect("fixed hash length"),
-        )
-        .index(0u32)
-        .build();
+    let dep = pinned_sudt_dep(network)?;
+    let out_point = dep.out_point();
     let result = node.get_live_cell(out_point.clone().into(), true)?;
     let expected = sudt_code_hash(network)?;
     if result.status != "live"
@@ -688,10 +710,7 @@ pub(crate) fn verify_sudt_deployment(
     {
         return Err(XudtError::Deployment);
     }
-    Ok(CellDep::new_builder()
-        .out_point(out_point)
-        .dep_type(DepType::Code)
-        .build())
+    Ok(dep)
 }
 
 #[allow(clippy::too_many_arguments)]

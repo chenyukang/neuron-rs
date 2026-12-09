@@ -12,13 +12,15 @@ use neuron_core::{
     LightClientAddressSource, MessageSignatureFormat, MultisigPolicy, MultisigSigner,
     MultisigTransferRequest, MultisigVersion, NeuronAccount, OfflineMultisigPackage,
     OfflinePlainTransferPackage, OfflinePostQuantumPackage, OfflineSignedPlainTransfer,
-    PostQuantumKey, RecoveryRequirement, SendAllRequest, TransferRequest, XudtIssueRequest,
-    XudtTransferRequest, acp_address_for_standard, cheque_address, create_offline_multisig_package,
-    create_offline_plain_package, create_offline_post_quantum_package, discover_account, fee_quote,
-    merge_account_dao, merge_account_history, merge_account_inventories,
-    prepare_acp_creation_selected, prepare_acp_deposit, prepare_acp_sudt_deposit,
-    prepare_acp_sudt_withdrawal, prepare_acp_withdrawal, prepare_acp_xudt_deposit,
-    prepare_acp_xudt_withdrawal, prepare_basic_sudt_acp_create, prepare_basic_sudt_cheque_claim,
+    OfflineSignedTokenTransfer, OfflineTokenStandard, OfflineTokenTransferPackage, PostQuantumKey,
+    RecoveryRequirement, SendAllRequest, TransferRequest, XudtIssueRequest, XudtTransferRequest,
+    acp_address_for_standard, cheque_address, create_offline_multisig_package,
+    create_offline_plain_package, create_offline_post_quantum_package,
+    create_offline_token_package, discover_account, fee_quote, merge_account_dao,
+    merge_account_history, merge_account_inventories, prepare_acp_creation_selected,
+    prepare_acp_deposit, prepare_acp_sudt_deposit, prepare_acp_sudt_withdrawal,
+    prepare_acp_withdrawal, prepare_acp_xudt_deposit, prepare_acp_xudt_withdrawal,
+    prepare_basic_sudt_acp_create, prepare_basic_sudt_cheque_claim,
     prepare_basic_sudt_cheque_issue, prepare_basic_sudt_cheque_withdrawal,
     prepare_basic_sudt_issue, prepare_basic_sudt_transfer, prepare_basic_xudt_acp_create,
     prepare_basic_xudt_issue, prepare_basic_xudt_transfer, prepare_dao_claim, prepare_dao_deposit,
@@ -182,6 +184,26 @@ enum Command {
     /// Validate and submit an offline-signed post-quantum package on testnet.
     OfflinePqSubmit {
         package: PathBuf,
+        #[arg(long)]
+        node_url: String,
+    },
+    /// Build a portable unsigned basic sUDT or xUDT package using a public descriptor.
+    OfflineTokenPlan(OfflineTokenPlanArgs),
+    /// Review a portable token package offline.
+    OfflineTokenInspect {
+        path: PathBuf,
+        #[arg(long)]
+        signed: bool,
+    },
+    /// Verify and sign a portable token package without network access.
+    OfflineTokenSign {
+        vault: PathBuf,
+        package: PathBuf,
+        output: PathBuf,
+    },
+    /// Validate and submit an offline-signed token package on testnet.
+    OfflineTokenSubmit {
+        signed: PathBuf,
         #[arg(long)]
         node_url: String,
     },
@@ -836,6 +858,51 @@ struct TransferArgs {
     sender_index: u32,
     #[arg(long, value_enum, default_value_t = BranchArg::Receiving)]
     sender_branch: BranchArg,
+}
+
+#[derive(Args)]
+struct OfflineTokenPlanArgs {
+    descriptor: PathBuf,
+    #[arg(long)]
+    node_url: String,
+    #[arg(long, value_enum)]
+    standard: TokenStandardArg,
+    #[arg(
+        long,
+        help = "Exact token type args in hex (32 bytes for sUDT, 36 bytes for basic xUDT)"
+    )]
+    type_args: String,
+    #[arg(long)]
+    receiver: String,
+    #[arg(long, help = "Unsigned decimal token units")]
+    amount: String,
+    #[arg(long, default_value_t = 0)]
+    sender_index: u32,
+    #[arg(long, value_enum, default_value_t = BranchArg::Receiving)]
+    sender_branch: BranchArg,
+    #[arg(long, default_value_t = 1_000)]
+    fee_rate: u64,
+    #[arg(long, default_value_t = 100_000_000)]
+    max_fee_shannons: u64,
+    #[arg(long, default_value_t = 10_000)]
+    max_cells: u32,
+    #[arg(long)]
+    output: PathBuf,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum TokenStandardArg {
+    Sudt,
+    Xudt,
+}
+
+impl From<TokenStandardArg> for OfflineTokenStandard {
+    fn from(value: TokenStandardArg) -> Self {
+        match value {
+            TokenStandardArg::Sudt => Self::Sudt,
+            TokenStandardArg::Xudt => Self::Xudt,
+        }
+    }
 }
 
 #[derive(Args)]
@@ -1503,6 +1570,38 @@ fn run() -> Result<(), String> {
         } => run_offline_pq_sign(&vault, &package, &output)?,
         Command::OfflinePqSubmit { package, node_url } => {
             run_offline_pq_submit(&package, &node_url)?
+        }
+        Command::OfflineTokenPlan(args) => run_offline_token_plan(args)?,
+        Command::OfflineTokenInspect { path, signed } => {
+            if signed {
+                let package: OfflineSignedTokenTransfer = read_bounded_json(&path)?;
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "review": package.review().map_err(|error| error.to_string())?,
+                        "signed_transaction": package.signed_transaction,
+                    }))
+                    .map_err(|error| error.to_string())?
+                );
+            } else {
+                let package: OfflineTokenTransferPackage = read_bounded_json(&path)?;
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "review": package.review().map_err(|error| error.to_string())?,
+                        "transaction": package.transaction,
+                    }))
+                    .map_err(|error| error.to_string())?
+                );
+            }
+        }
+        Command::OfflineTokenSign {
+            vault,
+            package,
+            output,
+        } => run_offline_token_sign(&vault, &package, &output)?,
+        Command::OfflineTokenSubmit { signed, node_url } => {
+            run_offline_token_submit(&signed, &node_url)?
         }
         Command::Wallet { command } => run_wallet(command)?,
         Command::DescriptorAddress {
@@ -2919,6 +3018,158 @@ fn run_offline_submit(signed_path: &Path, node_url: &str) -> Result<(), String> 
     let cycles = node
         .estimate_cycles(signed.signed_transaction.inner.clone())
         .map_err(|error| format!("Offline-signed transaction failed script validation: {error}"))?;
+    submit_validated_transaction(&node, signed.signed_transaction, cycles.cycles.value())
+}
+
+fn parse_token_amount(value: &str) -> Result<u128, String> {
+    if value.is_empty()
+        || value.len() > 39
+        || !value.bytes().all(|byte| byte.is_ascii_digit())
+        || (value.len() > 1 && value.starts_with('0'))
+    {
+        return Err(
+            "Token amount must be an unsigned decimal integer without leading zeros".into(),
+        );
+    }
+    value
+        .parse::<u128>()
+        .map_err(|_| "Token amount exceeds the supported u128 range".to_owned())
+}
+
+fn run_offline_token_plan(args: OfflineTokenPlanArgs) -> Result<(), String> {
+    let descriptor = load_descriptor(&args.descriptor)?;
+    if descriptor.network() != DescriptorNetwork::Testnet {
+        return Err("Offline token signing is limited to testnet".into());
+    }
+    let sender = descriptor_address(&descriptor, args.sender_branch, args.sender_index)?;
+    let amount = parse_token_amount(&args.amount)?;
+    let standard: OfflineTokenStandard = args.standard.into();
+    let request = XudtTransferRequest {
+        node_url: &args.node_url,
+        network: NetworkType::Testnet,
+        sender: &sender,
+        receiver: &args.receiver,
+        type_args: &args.type_args,
+        amount,
+        fee_rate: args.fee_rate,
+        max_fee_shannons: args.max_fee_shannons,
+        max_cells: args.max_cells,
+    };
+    let prepared = match standard {
+        OfflineTokenStandard::Sudt => prepare_basic_sudt_transfer(&request),
+        OfflineTokenStandard::Xudt => prepare_basic_xudt_transfer(&request),
+    }
+    .map_err(|error| error.to_string())?;
+    CellProtection::open_local()?.ensure_unprotected("testnet", &prepared.transaction())?;
+    let package = create_offline_token_package(
+        &prepared,
+        standard,
+        descriptor.network(),
+        &args.type_args,
+        &sender,
+        &args.receiver,
+        args.sender_branch.into(),
+        args.sender_index,
+        amount,
+        args.fee_rate,
+        &args.node_url,
+    )
+    .map_err(|error| error.to_string())?;
+    let review = package.review().map_err(|error| error.to_string())?;
+    write_json_exclusive(&args.output, &package)?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "output": args.output,
+            "review": review,
+            "signed": false,
+            "broadcast": false,
+        }))
+        .map_err(|error| error.to_string())?
+    );
+    Ok(())
+}
+
+fn run_offline_token_sign(vault: &Path, package_path: &Path, output: &Path) -> Result<(), String> {
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        return Err("An interactive terminal is required to review an offline signature".into());
+    }
+    let package: OfflineTokenTransferPackage = read_bounded_json(package_path)?;
+    let review = package.review().map_err(|error| error.to_string())?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "review": review,
+            "unsigned_transaction": package.transaction,
+            "node_access": false,
+        }))
+        .map_err(|error| error.to_string())?
+    );
+    print!("Type SIGN after reviewing the full offline token transaction above: ");
+    std::io::stdout()
+        .flush()
+        .map_err(|error| error.to_string())?;
+    let mut confirmation = String::new();
+    std::io::stdin()
+        .read_line(&mut confirmation)
+        .map_err(|error| format!("Could not read signing confirmation: {error}"))?;
+    if confirmation.trim_end() != "SIGN" {
+        return Err("Offline token signing cancelled".into());
+    }
+    let password = Zeroizing::new(
+        rpassword::prompt_password("Vault password: ")
+            .map_err(|error| format!("Could not read vault password: {error}"))?,
+    );
+    let secret = unlock_neuron_secret(vault, &password)?;
+    drop(password);
+    let signed = match secret {
+        NeuronSecret::Mnemonic(phrase) => package.sign_with_mnemonic(&phrase),
+        NeuronSecret::Master(master) => package.sign_with_master(&master),
+    }
+    .map_err(|error| error.to_string())?;
+    signed.review().map_err(|error| error.to_string())?;
+    write_json_exclusive(output, &signed)?;
+    println!("Signed token package created: {}", output.display());
+    println!("Transaction hash: {:#x}", signed.signed_transaction.hash);
+    Ok(())
+}
+
+fn run_offline_token_submit(signed_path: &Path, node_url: &str) -> Result<(), String> {
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        return Err("An interactive terminal is required to submit an offline signature".into());
+    }
+    let signed: OfflineSignedTokenTransfer = read_bounded_json(signed_path)?;
+    let review = signed.review().map_err(|error| error.to_string())?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "review": review,
+            "signed_transaction": signed.signed_transaction,
+            "submit_after_confirmation": true,
+        }))
+        .map_err(|error| error.to_string())?
+    );
+    print!("Type SEND after reviewing the full signed token transaction above: ");
+    std::io::stdout()
+        .flush()
+        .map_err(|error| error.to_string())?;
+    let mut confirmation = String::new();
+    std::io::stdin()
+        .read_line(&mut confirmation)
+        .map_err(|error| format!("Could not read submission confirmation: {error}"))?;
+    if confirmation.trim_end() != "SEND" {
+        return Err("Offline token submission cancelled".into());
+    }
+    IndexerAddressSource::connect(node_url, NetworkType::Testnet, 10)
+        .map_err(|error| error.to_string())?;
+    let node =
+        ckb_sdk::rpc::CkbRpcClient::new_with_timeout(node_url, std::time::Duration::from_secs(30))
+            .map_err(|error| error.to_string())?;
+    let cycles = node
+        .estimate_cycles(signed.signed_transaction.inner.clone())
+        .map_err(|error| {
+            format!("Offline-signed token transaction failed script validation: {error}")
+        })?;
     submit_validated_transaction(&node, signed.signed_transaction, cycles.cycles.value())
 }
 
@@ -4936,6 +5187,60 @@ fn read_message(path: Option<&Path>) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offline_token_amounts_are_strict_unsigned_decimals() {
+        assert_eq!(parse_token_amount("0").unwrap(), 0);
+        assert_eq!(parse_token_amount("150").unwrap(), 150);
+        assert_eq!(
+            parse_token_amount("340282366920938463463374607431768211455").unwrap(),
+            u128::MAX
+        );
+        for invalid in ["", "040", "+1", "-1", "1.5", "1e6", "0x10", " 1"] {
+            assert!(parse_token_amount(invalid).is_err(), "{invalid}");
+        }
+        assert!(parse_token_amount("340282366920938463463374607431768211456").is_err());
+    }
+
+    #[test]
+    fn offline_token_plan_parses_both_standards_and_requires_testnet() {
+        let base = [
+            "neuron-cli",
+            "offline-token-plan",
+            "descriptor.json",
+            "--node-url",
+            "http://127.0.0.1:8114",
+            "--standard",
+            "sudt",
+            "--type-args",
+            &"00".repeat(32),
+            "--receiver",
+            "ckt1example",
+            "--amount",
+            "100",
+            "--output",
+            "token-package.json",
+        ];
+        assert!(Cli::try_parse_from(base).is_ok());
+        let xudt = base.map(|argument| {
+            if argument == "sudt" {
+                "xudt".to_owned()
+            } else {
+                argument.to_owned()
+            }
+        });
+        assert!(Cli::try_parse_from(xudt).is_ok());
+        assert!(
+            Cli::try_parse_from(base.map(|argument| {
+                if argument == "sudt" {
+                    "btc".to_owned()
+                } else {
+                    argument.to_owned()
+                }
+            }))
+            .is_err()
+        );
+    }
 
     #[test]
     fn multisig_signer_location_parses_branch_and_index() {

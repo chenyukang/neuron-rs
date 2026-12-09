@@ -341,3 +341,39 @@ larger plain cell at
 `0xdb754493be3aeb40130ed3bc3d2d2fcaa42dc909efe1193ac7e22c4e2124f296:1`.
 The reviewed unsigned package contained exactly that one input and a
 100 CKB receiver output. It was not signed or broadcast.
+
+## Portable basic sUDT and xUDT packages (unsigned review only)
+
+The offline token package path was exercised read-only against the disposable
+testnet account. A complete two-branch account inventory at indexer tips
+23,330,935–23,330,939 found one recognized sUDT type
+(`ac50c334ff2ee57f236deb094699f0df81a27718993f31def1e90ff8413f0c1e`) with
+999,940 units over five cells and the matching basic xUDT type (same 32-byte
+owner hash plus a zero 4-byte extension) with 999,940 units.
+
+Receiving index 4 held 15 sUDT at
+`0xe1a67633bc6421e12541885c051ad278217d7cfe35847e6e19e1ace6ca61ea65:0`,
+110 xUDT at
+`0xa44b859626c40e11ea56ea2a3b19df87b2f6e7a52860111593a3efa85ef132c2:0`,
+and one plain 169 CKB cell, all at indexer tip 23,330,946. Two unsigned
+packages were planned to receiving index 5:
+
+- 15 sUDT, fee 1,308 shannons at 2,000 shannons/kB, transaction
+  `0xdc3eb47e6268f2965ba851fc7b7f4a731e55610e9cfa5b4e6a3fd54c042d5143`
+  with one token input, one plain fee input, and two outputs.
+- 110 xUDT, fee 1,316 shannons at 2,000 shannons/kB, transaction
+  `0xf40bfbf89bf01dde0a4024beea66a03451b6c23bb0be5968da81c41068cf9b40`
+  with the same input and output counts.
+
+Neither package was signed or broadcast. `offline-token-inspect` re-verified
+both without node access. Changing the saved sUDT package's amount to 16 made
+inspection fail before any signing step; that check also exposed an unchecked
+subtraction in the shared token transfer validator, which now returns an
+error instead of overflowing when the requested amount exceeds the selected
+token inputs.
+
+An earlier partial-transfer plan of 5 sUDT at index 4 failed in the SDK
+balancer with `can not create change cell`: two token outputs need about
+284 CKB of occupied capacity while the address held 142 CKB in the token cell
+and 169 CKB plain, leaving less than the plain change cell's occupied
+capacity. The planner refused before writing a package.
