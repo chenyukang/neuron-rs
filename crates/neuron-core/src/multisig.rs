@@ -341,7 +341,7 @@ pub fn prepare_multisig_transfer(
     })
 }
 
-fn pinned_dep(
+pub(crate) fn pinned_dep(
     network: NetworkType,
     version: MultisigVersion,
 ) -> Result<(H256, u32), MultisigError> {

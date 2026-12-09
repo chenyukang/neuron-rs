@@ -111,6 +111,27 @@ pub fn create_offline_plain_package(
         return Err(OfflineError::MainnetDisabled);
     }
     let transaction = prepared.transaction();
+    let parents = fetch_parents(&transaction, node_url)?;
+    let package = OfflinePlainTransferPackage {
+        version: VERSION,
+        network,
+        sender: sender.to_owned(),
+        receiver: receiver.to_owned(),
+        sender_branch: branch,
+        sender_index: index,
+        amount_shannons,
+        fee_shannons: prepared.fee_shannons,
+        transaction,
+        parents,
+    };
+    package.verify()?;
+    Ok(package)
+}
+
+pub(crate) fn fetch_parents(
+    transaction: &JsonTransactionView,
+    node_url: &str,
+) -> Result<Vec<JsonTransactionView>, OfflineError> {
     let node = CkbRpcClient::new_with_timeout(node_url, Duration::from_secs(15))
         .map_err(|_| OfflineError::ClientConfiguration)?;
     let mut hashes = HashSet::new();
@@ -134,20 +155,7 @@ pub fn create_offline_plain_package(
             parents.push(parent);
         }
     }
-    let package = OfflinePlainTransferPackage {
-        version: VERSION,
-        network,
-        sender: sender.to_owned(),
-        receiver: receiver.to_owned(),
-        sender_branch: branch,
-        sender_index: index,
-        amount_shannons,
-        fee_shannons: prepared.fee_shannons,
-        transaction,
-        parents,
-    };
-    package.verify()?;
-    Ok(package)
+    Ok(parents)
 }
 
 impl OfflinePlainTransferPackage {
@@ -391,7 +399,7 @@ fn parse_address(address: &str) -> Result<Address, OfflineError> {
     Ok(address)
 }
 
-fn checked_view(json: &JsonTransactionView) -> Result<TransactionView, OfflineError> {
+pub(crate) fn checked_view(json: &JsonTransactionView) -> Result<TransactionView, OfflineError> {
     let packed: ckb_types::packed::Transaction = json.inner.clone().into();
     let view = packed.into_view();
     let hash: H256 = view.hash().unpack();

@@ -10,8 +10,9 @@ use neuron_core::{
     DaoDepositRequest, DaoPrepareRequest, DescriptorNetwork, DiscoveryOptions, DiscoveryReport,
     IndexerAddressSource, LightClientAddressSource, MessageSignatureFormat, MultisigPolicy,
     MultisigSigner, MultisigTransferRequest, MultisigVersion, NeuronAccount,
-    OfflinePlainTransferPackage, OfflineSignedPlainTransfer, PostQuantumKey, RecoveryRequirement,
-    SendAllRequest, TokenBalance, TransferRequest, XudtIssueRequest, XudtTransferRequest,
+    OfflineMultisigPackage, OfflinePlainTransferPackage, OfflineSignedPlainTransfer,
+    PostQuantumKey, RecoveryRequirement, SendAllRequest, TokenBalance, TransferRequest,
+    XudtIssueRequest, XudtTransferRequest, create_offline_multisig_package,
     create_offline_plain_package, discover_account, prepare_basic_sudt_issue,
     prepare_basic_sudt_transfer, prepare_basic_xudt_issue, prepare_basic_xudt_transfer,
     prepare_dao_claim, prepare_dao_deposit, prepare_dao_withdrawal, prepare_multisig_funding,
@@ -114,6 +115,23 @@ enum Command {
     /// Validate and submit an offline-signed package on testnet.
     OfflineSubmit {
         signed: PathBuf,
+        #[arg(long)]
+        node_url: String,
+    },
+    /// Build a portable unsigned multisig package using a public descriptor.
+    OfflineMultisigPlan(OfflineMultisigPlanArgs),
+    /// Review a portable multisig package without network access.
+    OfflineMultisigInspect { package: PathBuf },
+    /// Review and add one signature without network access.
+    OfflineMultisigSign {
+        package: PathBuf,
+        output: PathBuf,
+        #[arg(long, help = "VAULT_PATH:receiving|change:INDEX")]
+        signer: String,
+    },
+    /// Validate and submit a complete multisig package on testnet.
+    OfflineMultisigSubmit {
+        package: PathBuf,
         #[arg(long)]
         node_url: String,
     },
@@ -433,6 +451,14 @@ struct MultisigSignArgs {
         help = "Repeat VAULT_PATH:receiving|change:INDEX for each signer"
     )]
     signer: Vec<String>,
+}
+
+#[derive(Args)]
+struct OfflineMultisigPlanArgs {
+    #[command(flatten)]
+    transfer: MultisigTransferArgs,
+    #[arg(long)]
+    output: PathBuf,
 }
 
 impl NeuronSecret {
@@ -842,6 +868,23 @@ fn run() -> Result<(), String> {
             output,
         } => run_offline_sign(&vault, &package, &output)?,
         Command::OfflineSubmit { signed, node_url } => run_offline_submit(&signed, &node_url)?,
+        Command::OfflineMultisigPlan(args) => run_offline_multisig_plan(args)?,
+        Command::OfflineMultisigInspect { package } => {
+            let package: OfflineMultisigPackage = read_bounded_json(&package)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&package.review().map_err(|error| error.to_string())?)
+                    .map_err(|error| error.to_string())?
+            );
+        }
+        Command::OfflineMultisigSign {
+            package,
+            output,
+            signer,
+        } => run_offline_multisig_sign(&package, &output, &signer)?,
+        Command::OfflineMultisigSubmit { package, node_url } => {
+            run_offline_multisig_submit(&package, &node_url)?
+        }
         Command::Wallet { command } => run_wallet(command)?,
         Command::DescriptorAddress {
             path,
@@ -1749,6 +1792,152 @@ fn run_offline_submit(signed_path: &Path, node_url: &str) -> Result<(), String> 
         .estimate_cycles(signed.signed_transaction.inner.clone())
         .map_err(|error| format!("Offline-signed transaction failed script validation: {error}"))?;
     submit_validated_transaction(&node, signed.signed_transaction, cycles.cycles.value())
+}
+
+fn run_offline_multisig_plan(args: OfflineMultisigPlanArgs) -> Result<(), String> {
+    let descriptor = load_descriptor(&args.transfer.descriptor)?;
+    if descriptor.network() != DescriptorNetwork::Testnet {
+        return Err("Offline multisig signing is limited to testnet".into());
+    }
+    let policy = descriptor
+        .multisig_policy()
+        .map_err(|error| error.to_string())?;
+    let prepared = prepare_multisig_transfer(&MultisigTransferRequest {
+        node_url: &args.transfer.node_url,
+        network: NetworkType::Testnet,
+        policy,
+        receiver: &args.transfer.receiver,
+        amount_shannons: args.transfer.amount_shannons,
+        fee_rate: args.transfer.fee_rate,
+        max_fee_shannons: args.transfer.max_fee_shannons,
+    })
+    .map_err(|error| error.to_string())?;
+    let package = create_offline_multisig_package(
+        &prepared,
+        descriptor.network(),
+        policy,
+        &args.transfer.receiver,
+        args.transfer.amount_shannons,
+        &args.transfer.node_url,
+    )
+    .map_err(|error| error.to_string())?;
+    let review = package.review().map_err(|error| error.to_string())?;
+    write_json_exclusive(&args.output, &package)?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "output": args.output,
+            "review": review,
+            "node_access": true,
+            "broadcast": false,
+        }))
+        .map_err(|error| error.to_string())?
+    );
+    Ok(())
+}
+
+fn run_offline_multisig_sign(
+    package_path: &Path,
+    output: &Path,
+    signer_spec: &str,
+) -> Result<(), String> {
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        return Err("An interactive terminal is required to review an offline signature".into());
+    }
+    let package: OfflineMultisigPackage = read_bounded_json(package_path)?;
+    let review = package.review().map_err(|error| error.to_string())?;
+    let location = parse_signer_location(signer_spec)?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "review": review,
+            "transaction": package.transaction,
+            "policy": package.policy,
+            "node_access": false,
+        }))
+        .map_err(|error| error.to_string())?
+    );
+    print!("Type SIGN after reviewing the full offline multisig transaction above: ");
+    std::io::stdout()
+        .flush()
+        .map_err(|error| error.to_string())?;
+    let mut confirmation = String::new();
+    std::io::stdin()
+        .read_line(&mut confirmation)
+        .map_err(|error| error.to_string())?;
+    if confirmation.trim_end() != "SIGN" {
+        return Err("Offline multisig signing cancelled".into());
+    }
+    let password = Zeroizing::new(
+        rpassword::prompt_password("Vault password: ")
+            .map_err(|error| format!("Could not read vault password: {error}"))?,
+    );
+    let secret = unlock_neuron_secret(&location.vault, &password)?;
+    drop(password);
+    let signed = match secret {
+        NeuronSecret::Mnemonic(phrase) => {
+            package.sign_with_mnemonic(&phrase, location.branch, location.index)
+        }
+        NeuronSecret::Master(master) => {
+            package.sign_with_master(&master, location.branch, location.index)
+        }
+    }
+    .map_err(|error| error.to_string())?;
+    let review = signed.review().map_err(|error| error.to_string())?;
+    write_json_exclusive(output, &signed)?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "output": output,
+            "review": review,
+            "node_access": false,
+            "broadcast": false,
+        }))
+        .map_err(|error| error.to_string())?
+    );
+    Ok(())
+}
+
+fn run_offline_multisig_submit(package_path: &Path, node_url: &str) -> Result<(), String> {
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        return Err("An interactive terminal is required to submit an offline signature".into());
+    }
+    let package: OfflineMultisigPackage = read_bounded_json(package_path)?;
+    let review = package.review().map_err(|error| error.to_string())?;
+    let signed = package
+        .complete_transaction()
+        .map_err(|error| error.to_string())?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "review": review,
+            "signed_transaction": signed,
+            "submit_after_confirmation": true,
+        }))
+        .map_err(|error| error.to_string())?
+    );
+    print!("Type SEND after reviewing the full multisig transaction above: ");
+    std::io::stdout()
+        .flush()
+        .map_err(|error| error.to_string())?;
+    let mut confirmation = String::new();
+    std::io::stdin()
+        .read_line(&mut confirmation)
+        .map_err(|error| error.to_string())?;
+    if confirmation.trim_end() != "SEND" {
+        return Err("Offline multisig submission cancelled".into());
+    }
+    IndexerAddressSource::connect(node_url, NetworkType::Testnet, 10)
+        .map_err(|error| error.to_string())?;
+    let node =
+        ckb_sdk::rpc::CkbRpcClient::new_with_timeout(node_url, std::time::Duration::from_secs(30))
+            .map_err(|error| error.to_string())?;
+    let cycles = node
+        .estimate_cycles(signed.inner.clone())
+        .map_err(|error| {
+            format!("Offline multisig transaction failed script validation: {error}")
+        })?;
+    submit_validated_transaction(&node, signed, cycles.cycles.value())
 }
 
 fn read_bounded_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {

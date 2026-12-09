@@ -76,6 +76,19 @@ committed in block 23,326,043 with a 540-shannon fee. At indexer block
 two-key fixture covers a 2-of-2 witness but not independent multi-party
 coordination.
 
+A second v2 1-of-1 spend used the portable offline multisig package. The
+online planner bundled the committed parent transaction and exact policy; a
+separate terminal process added the signature without a node URL. Offline
+inspection independently recovered the signer from the signature and
+reported a complete threshold. The online submit command validated the
+script and broadcast transaction
+`0xab61abbbbcd2e80468800a54dcca69ccc004fcf408c16e3e84075963daca2e45`.
+It committed in block 23,326,206, sending 65 CKB to receiving index 3 with a
+488-shannon fee. The package's one input was the earlier 130 CKB multisig
+change cell. A local reverse-order 2-of-2 signing fixture verifies signature
+ordering and the required signer prefix. The funded case still uses one
+signer; independent-machine 2-of-2 recovery and signing are not yet proven.
+
 The DAO claim plan calculated a maximum withdrawal of 50,000,002,733 shannons
 and a 468 shannon transaction fee. At inspection, the chain was in epoch
 14,332 and the unlock was epoch 14,512. `dao-claim-send` exited with an

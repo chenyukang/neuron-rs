@@ -20,6 +20,7 @@ mod light;
 mod message;
 mod multisig;
 mod offline;
+mod offline_multisig;
 mod post_quantum;
 mod post_quantum_tx;
 mod signing;
@@ -57,6 +58,10 @@ pub use multisig::{
 pub use offline::{
     OfflineError, OfflinePlainReview, OfflinePlainTransferPackage, OfflineSignedPlainTransfer,
     create_offline_plain_package,
+};
+pub use offline_multisig::{
+    OfflineMultisigError, OfflineMultisigPackage, OfflineMultisigReview,
+    create_offline_multisig_package,
 };
 pub use post_quantum::{
     PARAMETER_ID as PQ_PARAMETER_ID, PUBLIC_KEY_BYTES as PQ_PUBLIC_KEY_BYTES, PostQuantumError,
