@@ -317,14 +317,22 @@ pub fn prepare_post_quantum_transfer_excluding(
 /// The SDK collector excludes typed and data-bearing cells. This function
 /// neither signs nor broadcasts. It must not be treated as a spend approval.
 pub fn prepare_transfer(request: &TransferRequest<'_>) -> Result<PreparedTransfer, TransferError> {
-    prepare_transfer_inner(request, None, &[])
+    prepare_transfer_inner(request, None, &[], &[])
 }
 
 pub fn prepare_transfer_excluding(
     request: &TransferRequest<'_>,
     excluded: &[OutPoint],
 ) -> Result<PreparedTransfer, TransferError> {
-    prepare_transfer_inner(request, None, excluded)
+    prepare_transfer_inner(request, None, excluded, &[])
+}
+
+pub fn prepare_transfer_selected(
+    request: &TransferRequest<'_>,
+    excluded: &[OutPoint],
+    selected: &[OutPoint],
+) -> Result<PreparedTransfer, TransferError> {
+    prepare_transfer_inner(request, None, excluded, selected)
 }
 
 /// Fund a multisig address only when the complete public policy is supplied.
@@ -332,13 +340,14 @@ pub fn prepare_multisig_funding(
     request: &TransferRequest<'_>,
     policy: &MultisigPolicy,
 ) -> Result<PreparedTransfer, TransferError> {
-    prepare_transfer_inner(request, Some(policy), &[])
+    prepare_transfer_inner(request, Some(policy), &[], &[])
 }
 
 fn prepare_transfer_inner(
     request: &TransferRequest<'_>,
     multisig_policy: Option<&MultisigPolicy>,
     excluded: &[OutPoint],
+    selected: &[OutPoint],
 ) -> Result<PreparedTransfer, TransferError> {
     let sender = parse_address(request.sender, request.network)?;
     let receiver = parse_address(request.receiver, request.network)?;
@@ -396,6 +405,28 @@ fn prepare_transfer_inner(
     .map_err(|_| TransferError::CollectorConfiguration)?;
     collector.set_acceptable_indexer_leftbehind(10);
     exclude_cells(&mut collector, excluded)?;
+    if !selected.is_empty() {
+        let wanted: HashSet<_> = selected.iter().cloned().collect();
+        if wanted.len() != selected.len() {
+            return Err(TransferError::DuplicateSelectedCell);
+        }
+        let inventory = source.address_inventory(request.sender, 10_000)?;
+        let mut found = HashSet::new();
+        for cell in inventory.cells {
+            let point = OutPoint::from(cell.out_point);
+            if wanted.contains(&point) {
+                if !matches!(cell.category, crate::CellKind::Plain) || excluded.contains(&point) {
+                    return Err(TransferError::SelectedCellUnavailable);
+                }
+                found.insert(point);
+            } else {
+                collector.lock_cell(point, u64::MAX)?;
+            }
+        }
+        if found != wanted {
+            return Err(TransferError::SelectedCellUnavailable);
+        }
+    }
     let tx = build_balanced_transfer(
         sender_lock.clone(),
         output.clone(),
@@ -406,6 +437,7 @@ fn prepare_transfer_inner(
         &tx_deps,
     )?;
     let fee_shannons = validate_plain_transfer(&tx, &sender_lock, &output, &tx_deps)?;
+    require_selected_inputs(&tx, selected)?;
     if fee_shannons > request.max_fee_shannons {
         return Err(TransferError::FeeTooHigh {
             actual: fee_shannons,
@@ -417,6 +449,23 @@ fn prepare_transfer_inner(
         indexer_tip_before_build: source.initial_indexer_tip(),
         unsigned: tx,
     })
+}
+
+fn require_selected_inputs(
+    tx: &TransactionView,
+    selected: &[OutPoint],
+) -> Result<(), TransferError> {
+    if selected.is_empty()
+        || (tx.inputs().len() == selected.len()
+            && tx
+                .inputs()
+                .into_iter()
+                .all(|input| selected.contains(&input.previous_output())))
+    {
+        Ok(())
+    } else {
+        Err(TransferError::SelectedCellUnavailable)
+    }
 }
 
 /// Spend every mature plain CKB cell under one standard lock into one output.
@@ -936,6 +985,10 @@ mod tests {
         assert_eq!(tx.outputs().len(), 2);
         assert_eq!(tx.output(0).unwrap().lock(), receiver_lock);
         assert_eq!(tx.output(1).unwrap().lock(), sender_lock);
+        let selected = tx.inputs().get(0).unwrap().previous_output();
+        require_selected_inputs(&tx, std::slice::from_ref(&selected)).unwrap();
+        assert!(require_selected_inputs(&tx, &[random_out_point()]).is_err());
+        assert!(require_selected_inputs(&tx, &[selected, random_out_point()]).is_err());
         let requested_output = tx.output(0).unwrap();
         let fee = validate_plain_transfer(&tx, &sender_lock, &requested_output, &context).unwrap();
         assert!(fee > 0 && fee < 1_000_000);
