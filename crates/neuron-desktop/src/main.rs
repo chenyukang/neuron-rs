@@ -6,7 +6,24 @@ use gpui_kit::component::{
     label::Label,
 };
 use gpui_kit::*;
-use neuron_core::{AddressBalance, AddressHistory, DaoPhase, DaoPositions, IndexerAddressSource};
+use neuron_core::{
+    AccountDescriptor, AddressBalance, AddressHistory, Branch, DaoPhase, DaoPositions,
+    DiscoveryOptions, DiscoveryReport, IndexerAddressSource, RecoveryRequirement,
+};
+
+mod watch_store;
+use watch_store::WatchStore;
+
+fn watch_address(descriptor: &AccountDescriptor) -> Result<String, String> {
+    match descriptor.recovery_requirement() {
+        RecoveryRequirement::NeuronMnemonicOrMasterKey => descriptor
+            .address(Branch::Receiving, 0)
+            .map_err(|error| error.to_string()),
+        RecoveryRequirement::SeparatePostQuantumSecretKey => descriptor
+            .post_quantum_address()
+            .map_err(|error| error.to_string()),
+    }
+}
 
 #[derive(Clone, Copy)]
 enum ReadMode {
@@ -24,16 +41,81 @@ enum ReadResult {
 struct AppView {
     node_url: Entity<InputState>,
     address: Entity<InputState>,
+    descriptor_path: Entity<InputState>,
+    descriptor: Option<AccountDescriptor>,
     network: ckb_sdk::types::NetworkType,
     status: String,
     balance: Option<AddressBalance>,
     history: Option<AddressHistory>,
     dao: Option<DaoPositions>,
+    discovery: Option<DiscoveryReport>,
     request_id: u64,
     _subscriptions: Vec<Subscription>,
 }
 
 impl AppView {
+    fn load_descriptor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let path = self.descriptor_path.read(cx).value().to_string();
+        let loaded = (|| {
+            let descriptor = WatchStore::read_descriptor(std::path::Path::new(&path))?;
+            let address = watch_address(&descriptor)?;
+            WatchStore::default()?.save(&descriptor)?;
+            Ok::<_, String>((descriptor, address))
+        })();
+        match loaded {
+            Ok((descriptor, address)) => {
+                self.network = descriptor.network().into();
+                self.descriptor = Some(descriptor);
+                self.address.update(cx, |input, cx| {
+                    input.set_value(address, window, cx);
+                });
+                self.clear_results();
+                self.status = "Public account saved. Showing its first receiving address.".into();
+            }
+            Err(error) => self.status = format!("Could not load public account: {error}"),
+        }
+        cx.notify();
+    }
+
+    fn clear_results(&mut self) {
+        self.request_id = self.request_id.wrapping_add(1);
+        self.balance = None;
+        self.history = None;
+        self.dao = None;
+        self.discovery = None;
+    }
+
+    fn restore_descriptor_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(descriptor) = &self.descriptor else {
+            self.status = "Load a public account descriptor first.".into();
+            cx.notify();
+            return;
+        };
+        match watch_address(descriptor) {
+            Ok(address) => {
+                self.address.update(cx, |input, cx| {
+                    input.set_value(address, window, cx);
+                });
+                self.clear_results();
+                self.status = "Showing the saved account's first receiving address.".into();
+            }
+            Err(error) => self.status = error,
+        }
+        cx.notify();
+    }
+
+    fn forget_descriptor(&mut self, cx: &mut Context<Self>) {
+        match WatchStore::default().and_then(|store| store.forget()) {
+            Ok(()) => {
+                self.descriptor = None;
+                self.clear_results();
+                self.status = "Saved public account forgotten. The address field is still available for manual checks.".into();
+            }
+            Err(error) => self.status = format!("Could not forget saved public account: {error}"),
+        }
+        cx.notify();
+    }
+
     fn check(&mut self, mode: ReadMode, cx: &mut Context<Self>) {
         let node_url = self.node_url.read(cx).value().to_string();
         let address = self.address.read(cx).value().to_string();
@@ -77,6 +159,7 @@ impl AppView {
                     view.balance = None;
                     view.history = None;
                     view.dao = None;
+                    view.discovery = None;
                     cx.notify();
                     return;
                 }
@@ -103,6 +186,70 @@ impl AppView {
         })
         .detach();
     }
+
+    fn scan_account(&mut self, cx: &mut Context<Self>) {
+        let Some(descriptor) = self.descriptor.clone() else {
+            self.status = "Load a public account descriptor first.".into();
+            cx.notify();
+            return;
+        };
+        let account = match descriptor.neuron_account() {
+            Ok(Some(account)) => account,
+            Ok(None) => {
+                self.status =
+                    "This post-quantum account has one address. Use Check balance.".into();
+                cx.notify();
+                return;
+            }
+            Err(error) => {
+                self.status = error.to_string();
+                cx.notify();
+                return;
+            }
+        };
+        let node_url = self.node_url.read(cx).value().to_string();
+        let network = self.network;
+        self.request_id = self.request_id.wrapping_add(1);
+        let request_id = self.request_id;
+        self.status = "Scanning receiving and change addresses...".into();
+        cx.notify();
+        let requested_url = node_url.clone();
+        let work = cx.background_executor().spawn(async move {
+            let source = IndexerAddressSource::connect(&node_url, network, 10)
+                .map_err(|error| error.to_string())?;
+            neuron_core::discover_account(&account, &source, network, DiscoveryOptions::default())
+                .map_err(|error| error.to_string())
+        });
+        cx.spawn(async move |view, cx| {
+            let result = work.await;
+            let _ = view.update(cx, |view, cx| {
+                if view.request_id != request_id {
+                    return;
+                }
+                if view.network != network
+                    || view.node_url.read(cx).value().as_ref() != requested_url.as_str()
+                {
+                    view.status = "Inputs changed. Run a new scan.".into();
+                    view.discovery = None;
+                    cx.notify();
+                    return;
+                }
+                match result {
+                    Ok(report) => {
+                        view.status = if report.complete() {
+                            "Account scan complete for a 20-address gap on both branches.".into()
+                        } else {
+                            "Address cap reached before the 20-address gap. This scan is incomplete.".into()
+                        };
+                        view.discovery = Some(report);
+                    }
+                    Err(error) => view.status = error,
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
 }
 
 impl Render for AppView {
@@ -112,6 +259,13 @@ impl Render for AppView {
             _ => "Testnet",
         };
         let mut lines = vec![self.status.clone()];
+        if let Some(descriptor) = &self.descriptor {
+            let kind = match descriptor.recovery_requirement() {
+                RecoveryRequirement::NeuronMnemonicOrMasterKey => "Neuron account",
+                RecoveryRequirement::SeparatePostQuantumSecretKey => "Post-quantum account",
+            };
+            lines.push(format!("Saved public account: {kind}"));
+        }
         if let Some(balance) = self.balance {
             lines.extend([
                 format!("Plain CKB: {} shannons", balance.plain_shannons),
@@ -155,6 +309,25 @@ impl Render for AppView {
                 ));
             }
         }
+        if let Some(discovery) = &self.discovery {
+            lines.push(format!(
+                "Observed live capacity (non-atomic): {} shannons ({} receiving, {} change used addresses)",
+                discovery.live_capacity_shannons,
+                discovery.receiving.used.len(),
+                discovery.change.used.len(),
+            ));
+            for address in discovery
+                .receiving
+                .used
+                .iter()
+                .chain(&discovery.change.used)
+            {
+                lines.push(format!(
+                    "{:?} #{}: {} · {} shannons",
+                    address.branch, address.index, address.address, address.live_capacity_shannons
+                ));
+            }
+        }
         div()
             .v_flex()
             .overflow_y_scrollbar()
@@ -162,26 +335,54 @@ impl Render for AppView {
             .size_full()
             .p_6()
             .child(Label::new("Neuron Rust — watch-only preview"))
-            .child(Label::new("Check one address through a synced full node. The node can see the address you query."))
+            .child(Label::new("Use a synced full node for address checks or account discovery. The node can see the addresses you query."))
             .child(Label::new(format!("Network: {network_label}")))
             .child(
                 Button::new("toggle-network")
                     .label("Switch network")
                     .on_click(cx.listener(|view, _, _, cx| {
+                        if view.descriptor.is_some() {
+                            view.status = "A saved public account is bound to one network. Load a descriptor for the other network to switch.".into();
+                            cx.notify();
+                            return;
+                        }
                         view.network = match view.network {
                             ckb_sdk::types::NetworkType::Mainnet => ckb_sdk::types::NetworkType::Testnet,
                             _ => ckb_sdk::types::NetworkType::Mainnet,
                         };
-                        view.balance = None;
-                        view.history = None;
-                        view.dao = None;
-                        view.request_id = view.request_id.wrapping_add(1);
+                        view.clear_results();
                         view.status = "Check the RPC URL and address for the selected network.".into();
                         cx.notify();
                     })),
             )
             .child(Label::new("Full-node RPC URL"))
             .child(Input::new(&self.node_url).id("node-url"))
+            .child(Label::new("Public account descriptor file"))
+            .child(Input::new(&self.descriptor_path).id("descriptor-path"))
+            .child(
+                Button::new("load-descriptor")
+                    .label("Load public account")
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        view.load_descriptor(window, cx)
+                    })),
+            )
+            .child(
+                Button::new("saved-account-address")
+                    .label("Show saved account address")
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        view.restore_descriptor_address(window, cx)
+                    })),
+            )
+            .child(
+                Button::new("forget-descriptor")
+                    .label("Forget saved public account")
+                    .on_click(cx.listener(|view, _, _, cx| view.forget_descriptor(cx))),
+            )
+            .child(
+                Button::new("scan-account")
+                    .label("Scan saved account")
+                    .on_click(cx.listener(|view, _, _, cx| view.scan_account(cx))),
+            )
             .child(Label::new("CKB address"))
             .child(Input::new(&self.address).id("address"))
             .child(
@@ -209,14 +410,58 @@ fn main() {
         .with_assets(gpui_kit::assets::Assets)
         .run(|cx| {
             gpui_kit::init(cx);
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+            let saved = WatchStore::default().and_then(|store| store.load());
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
                 cx.new(|cx| {
+                    let (descriptor, initial_address, network, status) = match saved {
+                        Ok(Some(descriptor)) => match watch_address(&descriptor) {
+                            Ok(address) => {
+                                let network = descriptor.network().into();
+                                (
+                                    Some(descriptor),
+                                    address,
+                                    network,
+                                    "Saved public account loaded.".to_owned(),
+                                )
+                            }
+                            Err(error) => (
+                                None,
+                                String::new(),
+                                ckb_sdk::types::NetworkType::Testnet,
+                                error,
+                            ),
+                        },
+                        Ok(None) => (
+                            None,
+                            String::new(),
+                            ckb_sdk::types::NetworkType::Testnet,
+                            "Enter a watch-only address or load a public account.".to_owned(),
+                        ),
+                        Err(error) => (
+                            None,
+                            String::new(),
+                            ckb_sdk::types::NetworkType::Testnet,
+                            format!("Could not read saved public account: {error}"),
+                        ),
+                    };
                     let node_url = cx.new(|cx| {
+                        let initial_url = if network == ckb_sdk::types::NetworkType::Mainnet {
+                            "http://127.0.0.1:8114"
+                        } else {
+                            "https://testnet.ckb.dev"
+                        };
                         InputState::new(window, cx)
-                            .placeholder("https://testnet.ckb.dev")
-                            .default_value("https://testnet.ckb.dev")
+                            .placeholder(initial_url)
+                            .default_value(initial_url)
                     });
-                    let address = cx.new(|cx| InputState::new(window, cx).placeholder("ckt1..."));
+                    let address = cx.new(|cx| {
+                        InputState::new(window, cx)
+                            .placeholder("ckt1...")
+                            .default_value(initial_address)
+                    });
+                    let descriptor_path = cx.new(|cx| {
+                        InputState::new(window, cx).placeholder("/path/to/public-account.json")
+                    });
                     let on_change =
                         |view: &mut AppView,
                          _: Entity<InputState>,
@@ -227,6 +472,7 @@ fn main() {
                                 view.balance = None;
                                 view.history = None;
                                 view.dao = None;
+                                view.discovery = None;
                                 view.status = "Inputs changed. Run a new check.".into();
                                 cx.notify();
                             }
@@ -238,11 +484,14 @@ fn main() {
                     AppView {
                         node_url,
                         address,
-                        network: ckb_sdk::types::NetworkType::Testnet,
-                        status: "Enter a watch-only address to begin.".into(),
+                        descriptor_path,
+                        descriptor,
+                        network,
+                        status,
                         balance: None,
                         history: None,
                         dao: None,
+                        discovery: None,
                         request_id: 0,
                         _subscriptions: subscriptions,
                     }

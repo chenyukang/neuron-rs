@@ -8,4 +8,6 @@ rust-version.workspace = true
 [dependencies]
 gpui-kit = "=0.13.0"
 ckb-sdk = "5"
+dirs = "6"
 neuron-core = { path = "../neuron-core" }
+tempfile = "3.27"
