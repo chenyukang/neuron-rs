@@ -45,6 +45,8 @@ cargo run -p neuron-cli -- wallet plan /path/to/new-wallet.json --node-url http:
 cargo run -p neuron-cli -- wallet plan /path/to/new-wallet.json --node-url http://127.0.0.1:8114 --network testnet --receiver ckt1... --all
 cargo run -p neuron-cli -- wallet sign /path/to/new-wallet.json --node-url http://127.0.0.1:8114 --network testnet --receiver ckt1... --amount-shannons 10000000000
 cargo run -p neuron-cli -- wallet send /path/to/new-wallet.json --node-url http://127.0.0.1:8114 --network testnet --receiver ckt1... --amount-shannons 10000000000
+cargo run -p neuron-cli -- wallet xudt-issue-plan /path/to/new-wallet.json --node-url http://127.0.0.1:8114 --network testnet --receiver ckt1... --amount 1000000
+cargo run -p neuron-cli -- wallet xudt-issue-send /path/to/new-wallet.json --node-url http://127.0.0.1:8114 --network testnet --receiver ckt1... --amount 1000000
 cargo run -p neuron-cli -- wallet dao-deposit-plan /path/to/new-wallet.json --node-url http://127.0.0.1:8114 --network testnet --amount-shannons 12000000000
 cargo run -p neuron-cli -- wallet dao-deposit-sign /path/to/new-wallet.json --node-url http://127.0.0.1:8114 --network testnet --amount-shannons 12000000000
 cargo run -p neuron-cli -- wallet dao-deposit-send /path/to/new-wallet.json --node-url http://127.0.0.1:8114 --network testnet --amount-shannons 12000000000
@@ -104,3 +106,5 @@ The light-client adapter requires explicit script registration from genesis. `li
 The `inspect` command prints wallet metadata, which can be private. Do not paste its output into public issue reports.
 
 See [implementation plan](docs/plan.md), [feature parity matrix](docs/feature-matrix.md), and [recovery decision](docs/recovery.md) for scope and release gates.
+
+Basic xUDT issuance is available on testnet with `wallet xudt-issue-plan`, `wallet xudt-issue-sign`, and `wallet xudt-issue-send`. It creates a new type script whose owner is the selected standard sender lock and whose extension flags are zero. The wallet verifies the official deployment cell, uses mature plain CKB cells for capacity, checks the token output and fee, and requires interactive review before signing or submission. The issued token does not contain a name, symbol, or decimal precision. Back up the issuing wallet: its owner lock can mint additional units. The disposable testnet issuance and inventory check are recorded in [testnet evidence](docs/testnet-evidence.md). Token transfer and extended xUDT scripts are not yet supported.

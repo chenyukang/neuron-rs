@@ -30,6 +30,13 @@ live capacity. No change addresses were used. The four discovered locks held
 949,999,996,981 shannons at that observation. This is a sequential scan,
 not an atomic chain snapshot, and it does not test the desktop interaction.
 
+On 2026-12-09, basic xUDT issuance from the disposable standard lock passed
+the pinned testnet deployment check and live VM validation (1,663,623 cycles).
+Transaction `0xf462dcfbbcb21ea8125bcd192bde59b47c3d6477a2a4d0593fe6b2a302b52daa`
+committed in block 23,325,534 with a 606-shannon fee. Its output holds
+1,000,000 token units in a 146 CKB cell, and the exact-type inventory reported
+that same amount after commitment. The type script has zero extension flags.
+
 The DAO claim plan calculated a maximum withdrawal of 50,000,002,733 shannons
 and a 468 shannon transaction fee. At inspection, the chain was in epoch
 14,332 and the unlock was epoch 14,512. `dao-claim-send` exited with an
