@@ -140,6 +140,12 @@ one 50,000,000,000-shannon cell in `preparing_withdrawal` phase. Its exact-lock
 queries used indexer tips 23,326,459 to 23,326,460. This view records nominal
 capacity, not the final DAO compensation, and is not atomic across addresses.
 
+After the later testnet transfers, the shared account-inventory implementation
+found four used receiving addresses with both recognized sUDT and xUDT types
+and 943,499,992,645 shannons of live capacity. All per-address queries
+reported indexer tip 23,326,499, though the queries were sequential and are
+still labeled non-atomic. The desktop uses this same checked aggregation.
+
 Offline package inspection rejected changes to the reviewed amount, a parent
 output's capacity, the unsigned output, the dependency set, and the signed
 output. These checks detect changes to the package; they do not prove that

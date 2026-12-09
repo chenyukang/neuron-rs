@@ -6,15 +6,15 @@ use ckb_types::packed::{Byte32, OutPoint};
 use ckb_types::prelude::*;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use neuron_core::{
-    AccountDescriptor, AddressActivitySource, AddressInventory, Branch, DaoClaimRequest,
-    DaoDepositRequest, DaoPrepareRequest, DescriptorNetwork, DiscoveryOptions, DiscoveryReport,
-    IndexerAddressSource, LightClientAddressSource, MessageSignatureFormat, MultisigPolicy,
-    MultisigSigner, MultisigTransferRequest, MultisigVersion, NeuronAccount,
-    OfflineMultisigPackage, OfflinePlainTransferPackage, OfflinePostQuantumPackage,
-    OfflineSignedPlainTransfer, PostQuantumKey, RecoveryRequirement, SendAllRequest, TokenBalance,
-    TransferRequest, XudtIssueRequest, XudtTransferRequest, create_offline_multisig_package,
-    create_offline_plain_package, create_offline_post_quantum_package, discover_account, fee_quote,
-    merge_account_dao, merge_account_history, prepare_basic_sudt_issue,
+    AccountDescriptor, AddressActivitySource, Branch, DaoClaimRequest, DaoDepositRequest,
+    DaoPrepareRequest, DescriptorNetwork, DiscoveryOptions, DiscoveryReport, IndexerAddressSource,
+    LightClientAddressSource, MessageSignatureFormat, MultisigPolicy, MultisigSigner,
+    MultisigTransferRequest, MultisigVersion, NeuronAccount, OfflineMultisigPackage,
+    OfflinePlainTransferPackage, OfflinePostQuantumPackage, OfflineSignedPlainTransfer,
+    PostQuantumKey, RecoveryRequirement, SendAllRequest, TransferRequest, XudtIssueRequest,
+    XudtTransferRequest, create_offline_multisig_package, create_offline_plain_package,
+    create_offline_post_quantum_package, discover_account, fee_quote, merge_account_dao,
+    merge_account_history, merge_account_inventories, prepare_basic_sudt_issue,
     prepare_basic_sudt_transfer, prepare_basic_xudt_issue, prepare_basic_xudt_transfer,
     prepare_dao_claim, prepare_dao_deposit, prepare_dao_withdrawal, prepare_multisig_funding,
     prepare_multisig_transfer, prepare_post_quantum_transfer, prepare_send_all, prepare_transfer,
@@ -1236,24 +1236,17 @@ fn run() -> Result<(), String> {
                 inventories.push(inventory);
                 scanned_addresses = 1;
             }
-            let (total_shannons, tokens) = aggregate_inventories(&inventories)?;
-            let tip_min = inventories
-                .iter()
-                .map(|item| item.balance.indexer_tip)
-                .min();
-            let tip_max = inventories
-                .iter()
-                .map(|item| item.balance.indexer_tip)
-                .max();
+            let summary =
+                merge_account_inventories(&inventories).map_err(|error| error.to_string())?;
             println!(
                 "{}",
                 serde_json::to_string_pretty(&serde_json::json!({
                     "scanned_addresses": scanned_addresses,
-                    "live_capacity_shannons": total_shannons,
-                    "tokens": tokens,
+                    "live_capacity_shannons": summary.live_capacity_shannons,
+                    "tokens": summary.tokens,
                     "addresses": rows,
-                    "indexer_tip_min": tip_min,
-                    "indexer_tip_max": tip_max,
+                    "indexer_tip_min": summary.indexer_tip_min,
+                    "indexer_tip_max": summary.indexer_tip_max,
                     "atomic_snapshot": false,
                 }))
                 .map_err(|error| error.to_string())?
@@ -3266,44 +3259,6 @@ fn read_message(path: Option<&Path>) -> Result<String, String> {
     Ok(message)
 }
 
-fn aggregate_inventories(
-    inventories: &[AddressInventory],
-) -> Result<(u64, Vec<TokenBalance>), String> {
-    let mut total_shannons = 0u64;
-    let mut tokens: Vec<TokenBalance> = Vec::new();
-    for inventory in inventories {
-        total_shannons = total_shannons
-            .checked_add(inventory.balance.total_shannons)
-            .ok_or("Account capacity overflow")?;
-        for token in &inventory.tokens {
-            if let Some(existing) = tokens
-                .iter_mut()
-                .find(|item| item.type_script == token.type_script)
-            {
-                let total = existing
-                    .amount
-                    .parse::<u128>()
-                    .map_err(|error| error.to_string())?
-                    .checked_add(
-                        token
-                            .amount
-                            .parse::<u128>()
-                            .map_err(|error| error.to_string())?,
-                    )
-                    .ok_or("Account token amount overflow")?;
-                existing.amount = total.to_string();
-                existing.live_cells = existing
-                    .live_cells
-                    .checked_add(token.live_cells)
-                    .ok_or("Account token cell count overflow")?;
-            } else {
-                tokens.push(token.clone());
-            }
-        }
-    }
-    Ok((total_shannons, tokens))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3362,46 +3317,6 @@ mod tests {
                 "--amount-shannons",
                 "7000000000"
             ]))
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn account_inventory_sums_exact_token_types_without_json_precision_loss() {
-        let script: ckb_jsonrpc_types::Script = serde_json::from_value(serde_json::json!({
-            "code_hash": "0x5e7a36a77e68eecc013dfa2fe6a23f3b6c344b04005808694ae6dd45eea4cfd5",
-            "hash_type": "type",
-            "args": format!("0x{}", "11".repeat(32)),
-        }))
-        .unwrap();
-        let make_inventory = |capacity, amount: &str| AddressInventory {
-            balance: neuron_core::AddressBalance {
-                total_shannons: capacity,
-                ..Default::default()
-            },
-            tokens: vec![TokenBalance {
-                kind: neuron_core::TokenKind::Sudt,
-                type_script: script.clone(),
-                amount: amount.into(),
-                live_cells: 1,
-            }],
-            unrecognized_typed_cells: 0,
-            cells: vec![],
-        };
-        let inventories = [
-            make_inventory(100, "18446744073709551616"),
-            make_inventory(200, "5"),
-        ];
-        let (capacity, tokens) = aggregate_inventories(&inventories).unwrap();
-        assert_eq!(capacity, 300);
-        assert_eq!(tokens.len(), 1);
-        assert_eq!(tokens[0].amount, "18446744073709551621");
-        assert_eq!(tokens[0].live_cells, 2);
-        assert!(
-            aggregate_inventories(&[
-                make_inventory(100, &u128::MAX.to_string()),
-                make_inventory(200, "1")
-            ])
             .is_err()
         );
     }
