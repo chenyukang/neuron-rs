@@ -1,5 +1,6 @@
 use neuron_core::{OfflinePlainReview, OfflinePlainTransferPackage};
 use neuron_vault::{VaultError, unlock, unlock_neuron_master_key};
+use serde::de::DeserializeOwned;
 use std::fs::OpenOptions;
 use std::io::Read;
 use std::path::Path;
@@ -9,13 +10,19 @@ use crate::offline_plan::write_package_exclusive;
 pub fn read_plain_package(
     path: &Path,
 ) -> Result<(OfflinePlainTransferPackage, OfflinePlainReview), String> {
+    let package: OfflinePlainTransferPackage = read_bounded_json(path)?;
+    let review = package.review().map_err(|error| error.to_string())?;
+    Ok((package, review))
+}
+
+pub(crate) fn read_bounded_json<T: DeserializeOwned>(path: &Path) -> Result<T, String> {
     if path
         .symlink_metadata()
         .map_err(|error| error.to_string())?
         .file_type()
         .is_symlink()
     {
-        return Err("Unsigned package path must not be a symlink".into());
+        return Err("Package path must not be a symlink".into());
     }
     let mut options = OpenOptions::new();
     options.read(true);
@@ -27,19 +34,16 @@ pub fn read_plain_package(
     let file = options.open(path).map_err(|error| error.to_string())?;
     let metadata = file.metadata().map_err(|error| error.to_string())?;
     if !metadata.file_type().is_file() || metadata.len() > 4 * 1024 * 1024 {
-        return Err("Unsigned package must be a regular file of at most 4 MiB".into());
+        return Err("Package must be a regular file of at most 4 MiB".into());
     }
     let mut bytes = Vec::new();
     file.take(4 * 1024 * 1024 + 1)
         .read_to_end(&mut bytes)
         .map_err(|error| error.to_string())?;
     if bytes.len() > 4 * 1024 * 1024 {
-        return Err("Unsigned package exceeds the 4 MiB limit".into());
+        return Err("Package exceeds the 4 MiB limit".into());
     }
-    let package: OfflinePlainTransferPackage = serde_json::from_slice(&bytes)
-        .map_err(|error| format!("Invalid unsigned package: {error}"))?;
-    let review = package.review().map_err(|error| error.to_string())?;
-    Ok((package, review))
+    serde_json::from_slice(&bytes).map_err(|error| format!("Invalid package: {error}"))
 }
 
 pub fn sign_plain_package(

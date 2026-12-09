@@ -10,18 +10,20 @@ use neuron_core::{
     AccountDaoPositions, AccountDescriptor, AccountHistory, AccountInventorySummary,
     AddressBalance, AddressHistory, AddressInventory, Branch, DaoPhase, DaoPositions,
     DiscoveryOptions, DiscoveryReport, FeeQuote, IndexerAddressSource, OfflinePlainReview,
-    OfflinePlainTransferPackage, RecoveryRequirement, fee_quote, merge_account_dao,
-    merge_account_history, merge_account_inventories, transaction_status,
+    OfflinePlainTransferPackage, OfflineSignedPlainTransfer, RecoveryRequirement, fee_quote,
+    merge_account_dao, merge_account_history, merge_account_inventories, transaction_status,
 };
 use neuron_journal::{Journal, JournalRecord};
 use zeroize::Zeroizing;
 
 mod offline_plan;
 mod offline_sign;
+mod offline_submit;
 mod wallet_import;
 mod watch_store;
 use offline_plan::{PlainPlanRequest, create_plain_plan};
 use offline_sign::{read_plain_package, sign_plain_package};
+use offline_submit::{read_signed_package, submit_signed_package};
 use wallet_import::import_testnet_mnemonic;
 use watch_store::{WatchPortfolio, WatchStore};
 
@@ -79,6 +81,11 @@ struct AppView {
     loaded_package: Option<(OfflinePlainTransferPackage, OfflinePlainReview)>,
     offline_busy: bool,
     signed_result: Option<(String, String)>,
+    submit_signed_path: Entity<InputState>,
+    submit_confirm: Entity<InputState>,
+    loaded_signed: Option<(OfflineSignedPlainTransfer, OfflinePlainReview)>,
+    submit_busy: bool,
+    submitted_hash: Option<String>,
     portfolio: WatchPortfolio,
     descriptor: Option<AccountDescriptor>,
     network: ckb_sdk::types::NetworkType,
@@ -99,6 +106,113 @@ struct AppView {
 }
 
 impl AppView {
+    fn load_signed_package(&mut self, cx: &mut Context<Self>) {
+        if self.submit_busy {
+            return;
+        }
+        let path = self.submit_signed_path.read(cx).value().to_string();
+        if !std::path::Path::new(&path).is_absolute() {
+            self.status = "Choose an absolute signed package path.".into();
+            cx.notify();
+            return;
+        }
+        self.loaded_signed = None;
+        self.submitted_hash = None;
+        self.submit_busy = true;
+        self.status = "Verifying the signed package before submission...".into();
+        cx.notify();
+        let work = cx
+            .background_executor()
+            .spawn(async move { read_signed_package(std::path::Path::new(&path)) });
+        cx.spawn(async move |view, cx| {
+            let result = work.await;
+            let _ = view.update(cx, |view, cx| {
+                view.submit_busy = false;
+                match result {
+                    Ok((signed, review)) => {
+                        let account_matches = view.descriptor.as_ref().and_then(|descriptor| {
+                            descriptor.address(review.sender_branch, review.sender_index).ok()
+                        }).is_some_and(|address| address == review.sender);
+                        if account_matches {
+                            view.loaded_signed = Some((signed, review));
+                            view.status = "Signed package loaded for the selected account. Inspect the full signed transaction and type SEND to submit.".into();
+                        } else {
+                            view.status = "The signed package sender does not match the selected account.".into();
+                        }
+                    }
+                    Err(error) => view.status = format!("Could not load signed package: {error}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn submit_loaded_package(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.submit_busy {
+            return;
+        }
+        if self.submitted_hash.is_some() {
+            self.status = "This package was already submitted in this session. Refresh the transaction journal before taking further action.".into();
+            cx.notify();
+            return;
+        }
+        let confirmation = self.submit_confirm.read(cx).value().to_string();
+        self.submit_confirm
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        let Some((signed, review)) = self.loaded_signed.clone() else {
+            self.status = "Load and verify a signed package first.".into();
+            cx.notify();
+            return;
+        };
+        let account_matches = self
+            .descriptor
+            .as_ref()
+            .and_then(|descriptor| {
+                descriptor
+                    .address(review.sender_branch, review.sender_index)
+                    .ok()
+            })
+            .is_some_and(|address| address == review.sender);
+        if !account_matches {
+            self.loaded_signed = None;
+            self.status = "The selected account changed. Load the signed package again.".into();
+            cx.notify();
+            return;
+        }
+        if confirmation != "SEND" {
+            self.status = "Review the full signed transaction and type SEND to confirm.".into();
+            cx.notify();
+            return;
+        }
+        let node_url = self.node_url.read(cx).value().to_string();
+        self.submit_busy = true;
+        self.submitted_hash = None;
+        self.status = format!(
+            "Validating and submitting {:#x} to the selected testnet node...",
+            review.transaction_hash
+        );
+        cx.notify();
+        let work = cx
+            .background_executor()
+            .spawn(async move { submit_signed_package(&signed, &node_url) });
+        cx.spawn(async move |view, cx| {
+            let result = work.await;
+            let _ = view.update(cx, |view, cx| {
+                view.submit_busy = false;
+                match result {
+                    Ok(hash) => {
+                        view.submitted_hash = Some(hash);
+                        view.status = "Testnet transaction submitted and recorded in the local journal. Refresh its status after a block is mined.".into();
+                    }
+                    Err(error) => view.status = format!("Could not confirm submission: {error}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn load_unsigned_package(&mut self, cx: &mut Context<Self>) {
         if self.offline_busy {
             return;
@@ -451,6 +565,8 @@ impl AppView {
         self.plan_review = None;
         self.loaded_package = None;
         self.signed_result = None;
+        self.loaded_signed = None;
+        self.submitted_hash = None;
         self.balance = None;
         self.assets = None;
         self.account_inventory = None;
@@ -1112,6 +1228,23 @@ impl Render for AppView {
         if let Some((hash, path)) = &self.signed_result {
             lines.push(format!("Signed package: {path} · transaction hash {hash}"));
         }
+        if let Some((_, review)) = &self.loaded_signed {
+            lines.push(format!(
+                "Ready to submit: {} → {}",
+                review.sender, review.receiver
+            ));
+            lines.push(format!(
+                "Amount {} shannons · fee {} shannons · {} inputs · {} outputs · hash {:#x}",
+                review.amount_shannons,
+                review.fee_shannons,
+                review.input_count,
+                review.output_count,
+                review.transaction_hash
+            ));
+        }
+        if let Some(hash) = &self.submitted_hash {
+            lines.push(format!("Submitted testnet transaction: {hash}"));
+        }
         if let Some(assets) = &self.assets {
             lines.push(format!(
                 "Recognized token types: {} · unknown typed cells: {} · live cells: {}",
@@ -1449,6 +1582,22 @@ impl Render for AppView {
                     .label("Sign reviewed package")
                     .on_click(cx.listener(|view, _, window, cx| view.sign_loaded_package(window, cx))),
             )
+            .child(Label::new("Submit a signed testnet package"))
+            .child(Label::new("Inspect the full signed transaction with CLI offline-inspect --signed before submission."))
+            .child(Label::new("Signed package file"))
+            .child(Input::new(&self.submit_signed_path).id("submit-signed-path"))
+            .child(
+                Button::new("load-signed-package")
+                    .label("Verify signed package")
+                    .on_click(cx.listener(|view, _, _, cx| view.load_signed_package(cx))),
+            )
+            .child(Label::new("Type SEND to submit to the selected testnet node"))
+            .child(Input::new(&self.submit_confirm).id("submit-confirm"))
+            .child(
+                Button::new("submit-loaded-package")
+                    .label("Submit reviewed testnet transaction")
+                    .on_click(cx.listener(|view, _, window, cx| view.submit_loaded_package(window, cx))),
+            )
             .child(
                 Button::new("check-balance")
                     .primary()
@@ -1584,6 +1733,11 @@ fn main() {
                     });
                     let offline_confirm =
                         cx.new(|cx| InputState::new(window, cx).placeholder("SIGN"));
+                    let submit_signed_path = cx.new(|cx| {
+                        InputState::new(window, cx).placeholder("/path/to/signed-package.json")
+                    });
+                    let submit_confirm =
+                        cx.new(|cx| InputState::new(window, cx).placeholder("SEND"));
                     let on_node_change =
                         |view: &mut AppView,
                          _: Entity<InputState>,
@@ -1649,6 +1803,11 @@ fn main() {
                         loaded_package: None,
                         offline_busy: false,
                         signed_result: None,
+                        submit_signed_path,
+                        submit_confirm,
+                        loaded_signed: None,
+                        submit_busy: false,
+                        submitted_hash: None,
                         portfolio,
                         descriptor,
                         network,
