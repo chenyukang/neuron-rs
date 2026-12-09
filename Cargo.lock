@@ -5381,6 +5381,8 @@ dependencies = [
  "dirs 6.0.0",
  "gpui-kit",
  "neuron-core",
+ "serde",
+ "serde_json",
  "tempfile",
 ]
 
