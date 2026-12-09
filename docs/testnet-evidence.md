@@ -5,6 +5,12 @@ disposable 24-word wallet. The mnemonic, passwords, and post-quantum secret are
 not recorded here. Every listed transaction returned `committed` from the
 wallet's node-status query, which rechecks the canonical block reference.
 
+On 2026-12-09, the public descriptor derived the default ACP address for receiving
+index 0 using the pinned testnet ACP type hash. An exact-lock full-node indexer
+query at tip 23,328,417 returned zero live ACP cells and zero capacity. This
+checks network-bound address derivation and read-only querying only; no ACP
+transaction was created or tested.
+
 | Step | Transaction hash | Block | Observed result |
 | --- | --- | ---: | --- |
 | Faucet funding | `0xfda9b52fc70b44b7bcc1e8dd1ccb4ff75e2e1cd561a47004e65d6cf6ff85ffc5` | 23317600 | Address 0 held 10,000 CKB |

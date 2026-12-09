@@ -12,9 +12,9 @@ use neuron_core::{
     MultisigTransferRequest, MultisigVersion, NeuronAccount, OfflineMultisigPackage,
     OfflinePlainTransferPackage, OfflinePostQuantumPackage, OfflineSignedPlainTransfer,
     PostQuantumKey, RecoveryRequirement, SendAllRequest, TransferRequest, XudtIssueRequest,
-    XudtTransferRequest, create_offline_multisig_package, create_offline_plain_package,
-    create_offline_post_quantum_package, discover_account, fee_quote, merge_account_dao,
-    merge_account_history, merge_account_inventories, prepare_basic_sudt_issue,
+    XudtTransferRequest, acp_address_for_standard, create_offline_multisig_package,
+    create_offline_plain_package, create_offline_post_quantum_package, discover_account, fee_quote,
+    merge_account_dao, merge_account_history, merge_account_inventories, prepare_basic_sudt_issue,
     prepare_basic_sudt_transfer, prepare_basic_xudt_issue, prepare_basic_xudt_transfer,
     prepare_dao_claim, prepare_dao_deposit, prepare_dao_withdrawal, prepare_multisig_funding,
     prepare_multisig_transfer, prepare_post_quantum_transfer_excluding, prepare_send_all_selected,
@@ -187,6 +187,26 @@ enum Command {
         branch: BranchArg,
         #[arg(long, default_value_t = 0)]
         index: u32,
+    },
+    /// Derive the Anyone-Can-Pay address for a standard public descriptor address.
+    DescriptorAcpAddress {
+        path: PathBuf,
+        #[arg(long, value_enum, default_value_t = BranchArg::Receiving)]
+        branch: BranchArg,
+        #[arg(long, default_value_t = 0)]
+        index: u32,
+    },
+    /// Read live cells at an Anyone-Can-Pay address derived from a public descriptor.
+    DescriptorAcpInventory {
+        path: PathBuf,
+        #[arg(long)]
+        node_url: String,
+        #[arg(long, value_enum, default_value_t = BranchArg::Receiving)]
+        branch: BranchArg,
+        #[arg(long, default_value_t = 0)]
+        index: u32,
+        #[arg(long, default_value_t = 10_000)]
+        max_cells: u32,
     },
     /// Scan a public account descriptor through a synced full-node indexer.
     DescriptorScan {
@@ -1303,6 +1323,41 @@ fn run() -> Result<(), String> {
             let descriptor = load_descriptor(&path)?;
             let address = descriptor_address(&descriptor, branch, index)?;
             println!("{address}");
+        }
+        Command::DescriptorAcpAddress {
+            path,
+            branch,
+            index,
+        } => {
+            let descriptor = load_descriptor(&path)?;
+            let owner = descriptor_address(&descriptor, branch, index)?;
+            let address = acp_address_for_standard(&owner).map_err(|error| error.to_string())?;
+            println!("{address}");
+        }
+        Command::DescriptorAcpInventory {
+            path,
+            node_url,
+            branch,
+            index,
+            max_cells,
+        } => {
+            let descriptor = load_descriptor(&path)?;
+            let owner = descriptor_address(&descriptor, branch, index)?;
+            let address = acp_address_for_standard(&owner).map_err(|error| error.to_string())?;
+            let source = IndexerAddressSource::connect(&node_url, descriptor.network().into(), 10)
+                .map_err(|error| error.to_string())?;
+            let inventory = source
+                .address_inventory(&address, max_cells)
+                .map_err(|error| error.to_string())?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "owner": owner,
+                    "address": address,
+                    "inventory": inventory,
+                }))
+                .map_err(|error| error.to_string())?
+            );
         }
         Command::DescriptorScan {
             path,
