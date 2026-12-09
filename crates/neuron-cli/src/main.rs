@@ -29,6 +29,9 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use zeroize::Zeroizing;
 
+mod journal;
+use journal::{Journal, Submission};
+
 #[derive(Parser)]
 #[command(about = "Neuron Rust development tools")]
 struct Cli {
@@ -64,6 +67,8 @@ enum Command {
         #[arg(long)]
         tx_hash: String,
     },
+    /// List locally submitted hashes and their last checked chain status.
+    TransactionJournal,
     /// Build a portable unsigned plain-CKB package using a public descriptor.
     OfflinePlan(OfflinePlanArgs),
     /// Validate and summarize a portable unsigned or signed package offline.
@@ -558,11 +563,38 @@ fn run() -> Result<(), String> {
         } => {
             let hash = H256::from_str(tx_hash.trim_start_matches("0x"))
                 .map_err(|_| "Invalid transaction hash".to_string())?;
+            let journal = Journal::default()?;
+            if let Some(record) = journal.get(&hash)? {
+                let requested_network = match network {
+                    Network::Mainnet => "mainnet",
+                    Network::Testnet => "testnet",
+                };
+                if record.network != requested_network {
+                    return Err("Tracked transaction belongs to a different network".into());
+                }
+            }
             let report = transaction_status(&node_url, network.into(), hash)
                 .map_err(|error| error.to_string())?;
+            journal.update_status(
+                &report.tx_hash,
+                report.status.clone(),
+                report.rejection_reason.clone(),
+            )?;
             println!(
                 "{}",
                 serde_json::to_string_pretty(&report).map_err(|error| error.to_string())?
+            );
+        }
+        Command::TransactionJournal => {
+            let journal = Journal::default()?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "location": journal.root(),
+                    "statuses_are_cached": true,
+                    "transactions": journal.list()?,
+                }))
+                .map_err(|error| error.to_string())?
             );
         }
         Command::OfflinePlan(args) => run_offline_plan(args)?,
@@ -1384,8 +1416,11 @@ fn submit_validated_transaction(
     cycles: u64,
 ) -> Result<(), String> {
     let expected_hash = transaction.hash.clone();
+    let journal = Journal::default()?;
+    journal.record_submission("testnet", expected_hash.clone())?;
     println!("Script cycles: {cycles}");
     println!("Expected transaction hash: {expected_hash:#x}");
+    println!("Transaction journal: {}", journal.root().display());
     println!("Submitting to the selected testnet node...");
     let returned_hash = node
         .send_transaction(transaction.inner, None)
@@ -1397,6 +1432,7 @@ fn submit_validated_transaction(
             "Node returned a different hash after submission; check {expected_hash:#x} and {returned_hash:#x} on the selected node"
         ));
     }
+    journal.update_submission(&expected_hash, Submission::Accepted)?;
     println!("Submitted transaction: {returned_hash:#x}");
     Ok(())
 }
@@ -1845,21 +1881,7 @@ fn run_transfer(args: TransferArgs, action: TransferAction) -> Result<(), String
         let cycles = node
             .estimate_cycles(signed.transaction.inner.clone())
             .map_err(|error| format!("Signed transaction failed script validation: {error}"))?;
-        let expected_hash = signed.transaction.hash.clone();
-        println!("Script cycles: {}", cycles.cycles.value());
-        println!("Expected transaction hash: {expected_hash:#x}");
-        println!("Submitting to the selected testnet node...");
-        let returned_hash = node
-            .send_transaction(signed.transaction.inner, None)
-            .map_err(|error| {
-                format!("Submission result is uncertain for {expected_hash:#x}: {error}")
-            })?;
-        if returned_hash != expected_hash {
-            return Err(format!(
-                "Node returned a different hash after submission; check {expected_hash:#x} and {returned_hash:#x} on the selected node"
-            ));
-        }
-        println!("Submitted transaction: {returned_hash:#x}");
+        submit_validated_transaction(&node, signed.transaction, cycles.cycles.value())?;
     } else {
         println!(
             "{}",
@@ -1948,22 +1970,7 @@ fn run_post_quantum_transfer(args: PqTransferArgs, action: TransferAction) -> Re
             format!("Signed post-quantum transaction failed script validation: {error}")
         })?;
     if action == TransferAction::Send {
-        let expected_hash = signed.transaction.hash.clone();
-        println!("Script cycles: {}", cycles.cycles.value());
-        println!("Expected transaction hash: {expected_hash:#x}");
-        println!("Submitting to the selected testnet node...");
-        let returned_hash = node
-            .send_transaction(signed.transaction.inner, None)
-            .map_err(|error| {
-                format!("Submission result is uncertain for {expected_hash:#x}: {error}")
-            })?;
-        if returned_hash != expected_hash {
-            return Err(format!(
-                "Node returned a different hash after submission; check {expected_hash:#x} and {returned_hash:#x} on the selected node"
-            ));
-        }
-        println!("Submitted transaction: {returned_hash:#x}");
-        return Ok(());
+        return submit_validated_transaction(&node, signed.transaction, cycles.cycles.value());
     }
     println!(
         "{}",
