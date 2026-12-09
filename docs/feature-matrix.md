@@ -27,7 +27,7 @@ gate passes. Offline CLI fixtures are marked as partial.
 | NFT and Spore | `components/NFTSend`, `components/SpecialAssetList` | Unknown typed cells only | Standard-specific inventory and transfer fixtures |
 | Cell management | `services/live-cell-service.ts`, `components/CellManagement` | Read-only per-cell list; no manual selection | Cell selection and protection rules |
 | Full node and indexer | `services/node.ts`, `services/ckb-runner.ts` | Custom synced full-node RPC adapter | Bundled lifecycle and rescan |
-| Light client | `services/light-runner.ts`, `services/sync-progress.ts` | Guarded read adapter and registration | Batch discovery and live sync recovery |
+| Light client | `services/light-runner.ts`, `services/sync-progress.ts` | Guarded read adapter, bounded batch registration of both Neuron HD branches, and discovery that refuses unregistered or still-syncing scripts | Bundled lifecycle, live sync recovery and desktop flow |
 | Network and data settings | `services/settings.ts`, `components/Settings`, `components/DataSetting` | Desktop RPC and network controls with persisted per-network node URLs | Safe reset and desktop acceptance |
 | Localization and themes | `locales`, `components/LanguageDialog`, `components/Settings` | English only | Translations, theme, accessibility checks |
 | Updates and packages | `electron-builder.yml`, `scripts/notarize.js` | Local macOS compile and CI matrix | All CI runners, signed installers, update channel |
