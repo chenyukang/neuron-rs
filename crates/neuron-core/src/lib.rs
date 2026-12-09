@@ -46,7 +46,10 @@ pub use account_inventory::{
     AccountInventoryError, AccountInventorySummary, merge_account_inventories,
 };
 pub use acp::{AcpError, acp_address_for_standard};
-pub use acp_token_tx::{AcpSudtDepositError, AcpSudtDepositRequest, prepare_acp_sudt_deposit};
+pub use acp_token_tx::{
+    AcpSudtDepositError, AcpSudtDepositRequest, AcpSudtWithdrawError, AcpSudtWithdrawRequest,
+    prepare_acp_sudt_deposit, prepare_acp_sudt_withdrawal,
+};
 pub use acp_tx::{
     prepare_acp_deposit, prepare_acp_withdrawal, sign_prepared_acp_deposit,
     sign_prepared_acp_deposit_from_master, sign_prepared_acp_withdrawal,
