@@ -35,8 +35,8 @@ use offline_sign::{read_plain_package, sign_plain_package};
 use offline_submit::{read_signed_package, submit_signed_package};
 use recovery::verify_recovery;
 use wallet_import::{
-    generate_testnet_post_quantum_key, import_testnet_legacy_keystore, import_testnet_mnemonic,
-    import_testnet_post_quantum_key,
+    generate_testnet_mnemonic, generate_testnet_post_quantum_key, import_testnet_legacy_keystore,
+    import_testnet_mnemonic, import_testnet_post_quantum_key,
 };
 use watch_store::{WatchPortfolio, WatchStore};
 
@@ -897,6 +897,58 @@ impl AppView {
                         }
                     }
                     Err(error) => view.status = format!("Could not import account: {error}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn generate_mnemonic(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.wallet_import_busy {
+            return;
+        }
+        let path = self.import_vault_path.read(cx).value().to_string();
+        let password = Zeroizing::new(self.import_password.read(cx).value().to_string());
+        let confirmation =
+            Zeroizing::new(self.import_password_confirm.read(cx).value().to_string());
+        for field in [
+            &self.import_phrase,
+            &self.import_password,
+            &self.import_password_confirm,
+        ] {
+            field.update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        if !std::path::Path::new(&path).is_absolute() || password.len() > 1024 {
+            self.status =
+                "Enter an absolute path for the new vault and a password of at most 1024 bytes."
+                    .into();
+            cx.notify();
+            return;
+        }
+        if password != confirmation {
+            self.status = "Vault passwords do not match. Enter both passwords again.".into();
+            cx.notify();
+            return;
+        }
+        self.wallet_import_busy = true;
+        self.status =
+            "Generating a new Neuron-compatible testnet wallet and encrypted vault...".into();
+        cx.notify();
+        let work = cx.background_executor().spawn(async move {
+            let descriptor = generate_testnet_mnemonic(std::path::Path::new(&path), &password)?;
+            Ok::<_, String>((descriptor, path))
+        });
+        cx.spawn_in(window, async move |view, cx| {
+            let result = work.await;
+            let _ = view.update_in(cx, |view, window, cx| {
+                view.wallet_import_busy = false;
+                match result {
+                    Ok((descriptor, vault_path)) => match view.select_imported_account(descriptor, window, cx) {
+                        Ok(()) => view.status = format!("New testnet wallet created at {vault_path}. Before funding it, reveal the phrase in a private terminal with the CLI `wallet phrase-export` command, write it down offline, and check a copied vault backup against this account."),
+                        Err(error) => view.status = format!("Encrypted wallet created at {vault_path}, but the public account could not be saved: {error}. Keep the vault and password; use the CLI to export the recovery phrase."),
+                    },
+                    Err(error) => view.status = format!("Could not create testnet wallet: {error}"),
                 }
                 cx.notify();
             });
@@ -2261,11 +2313,11 @@ impl Render for AppView {
             .child(Label::new(format!("Saved public accounts ({})", self.portfolio.accounts().len())))
             .children(account_buttons)
             .children(post_quantum_receiver_buttons)
-            .child(Label::new("Import a disposable testnet wallet (development preview)"))
+            .child(Label::new("Create or import a disposable testnet wallet (development preview)"))
             .child(Label::new("The phrase and password are entered in masked fields. Desktop input memory handling has not had an independent security review."))
             .child(Label::new("New encrypted vault file path (absolute path; parent folder must exist)"))
             .child(Input::new(&self.import_vault_path).id("import-vault-path"))
-            .child(Label::new("English BIP-39 recovery phrase"))
+            .child(Label::new("English BIP-39 recovery phrase (only for import)"))
             .child(Input::new(&self.import_phrase).id("import-phrase"))
             .child(Label::new("New vault password (at least 12 characters)"))
             .child(Input::new(&self.import_password).id("import-password"))
@@ -2276,6 +2328,12 @@ impl Render for AppView {
                     .label("Import testnet wallet")
                     .on_click(cx.listener(|view, _, window, cx| view.import_mnemonic(window, cx))),
             )
+            .child(
+                Button::new("generate-mnemonic")
+                    .label("Create new testnet wallet")
+                    .on_click(cx.listener(|view, _, window, cx| view.generate_mnemonic(window, cx))),
+            )
+            .child(Label::new("For a newly created wallet, export the phrase privately with CLI `wallet phrase-export` and verify a separate vault backup before funding."))
             .child(Label::new("Import a Neuron/Lumos v3 keystore (testnet preview)"))
             .child(Label::new("The original keystore stays in place. The new encrypted vault contains its master key, not a recovery phrase."))
             .child(Label::new("Original keystore file (absolute path)"))
