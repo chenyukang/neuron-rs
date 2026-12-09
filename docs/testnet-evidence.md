@@ -37,6 +37,13 @@ committed in block 23,325,534 with a 606-shannon fee. Its output holds
 1,000,000 token units in a 146 CKB cell, and the exact-type inventory reported
 that same amount after commitment. The type script has zero extension flags.
 
+The same xUDT then transferred 250,000 units from receiving index 0 to
+receiving index 3. Transaction
+`0x4ca8663a3806cd7892f54bb5cd2d53308f35de4d5972eab103408f54cb23844c`
+committed in block 23,325,598 with an 872-shannon fee and 1,622,689 script
+cycles. The exact-type inventory at indexer block 23,325,604 showed 750,000
+units at index 0 and 250,000 at index 3, preserving the 1,000,000-unit total.
+
 The DAO claim plan calculated a maximum withdrawal of 50,000,002,733 shannons
 and a 468 shannon transaction fee. At inspection, the chain was in epoch
 14,332 and the unlock was epoch 14,512. `dao-claim-send` exited with an
