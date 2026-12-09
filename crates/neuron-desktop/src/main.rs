@@ -16,11 +16,13 @@ use neuron_core::{
 use neuron_journal::{Journal, JournalRecord};
 use zeroize::Zeroizing;
 
+mod message_actions;
 mod offline_plan;
 mod offline_sign;
 mod offline_submit;
 mod wallet_import;
 mod watch_store;
+use message_actions::{sign_testnet_message, verify_message};
 use offline_plan::{PlainPlanRequest, create_plain_plan};
 use offline_sign::{read_plain_package, sign_plain_package};
 use offline_submit::{read_signed_package, submit_signed_package};
@@ -86,6 +88,16 @@ struct AppView {
     loaded_signed: Option<(OfflineSignedPlainTransfer, OfflinePlainReview)>,
     submit_busy: bool,
     submitted_hash: Option<String>,
+    message_address: Entity<InputState>,
+    message_text: Entity<InputState>,
+    message_signature: Entity<InputState>,
+    message_vault_path: Entity<InputState>,
+    message_password: Entity<InputState>,
+    message_confirm: Entity<InputState>,
+    message_index: Entity<InputState>,
+    message_branch: Branch,
+    message_busy: bool,
+    message_result: Option<String>,
     portfolio: WatchPortfolio,
     descriptor: Option<AccountDescriptor>,
     network: ckb_sdk::types::NetworkType,
@@ -106,6 +118,101 @@ struct AppView {
 }
 
 impl AppView {
+    fn verify_personal_message(&mut self, cx: &mut Context<Self>) {
+        let address = self.message_address.read(cx).value().to_string();
+        let text = self.message_text.read(cx).value().to_string();
+        let signature = self.message_signature.read(cx).value().to_string();
+        if text.len() > 64 * 1024 || signature.len() > 256 {
+            self.status = "Message or signature exceeds the supported limit.".into();
+            cx.notify();
+            return;
+        }
+        match verify_message(&address, &text, &signature) {
+            Ok(result) => {
+                self.message_result = Some(result.clone());
+                self.status = result;
+            }
+            Err(error) => self.status = format!("Could not verify message: {error}"),
+        }
+        cx.notify();
+    }
+
+    fn sign_personal_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.message_busy {
+            return;
+        }
+        let password = Zeroizing::new(self.message_password.read(cx).value().to_string());
+        let confirmation = self.message_confirm.read(cx).value().to_string();
+        self.message_password
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.message_confirm
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        let Some(descriptor) = self.descriptor.clone() else {
+            self.status = "Select a saved testnet account before signing a message.".into();
+            cx.notify();
+            return;
+        };
+        let index = match self.message_index.read(cx).value().parse::<u32>() {
+            Ok(index) => index,
+            Err(_) => {
+                self.status = "Enter a whole-number sender index.".into();
+                cx.notify();
+                return;
+            }
+        };
+        let text = self.message_text.read(cx).value().to_string();
+        let vault = self.message_vault_path.read(cx).value().to_string();
+        if text.len() > 64 * 1024 || !std::path::Path::new(&vault).is_absolute() {
+            self.status = "Enter a message of at most 64 KiB and an absolute vault path.".into();
+            cx.notify();
+            return;
+        }
+        if confirmation != "SIGN" || password.is_empty() {
+            self.status = "Review the message and type SIGN with the vault password.".into();
+            cx.notify();
+            return;
+        }
+        let branch = self.message_branch;
+        let expected_account_json = descriptor.to_json().unwrap_or_default();
+        self.message_busy = true;
+        self.message_result = None;
+        self.status = "Signing the message with the selected testnet account...".into();
+        cx.notify();
+        let requested_text = text.clone();
+        let work = cx.background_executor().spawn(async move {
+            sign_testnet_message(
+                &descriptor,
+                std::path::Path::new(&vault),
+                &password,
+                branch,
+                index,
+                &text,
+            )
+        });
+        cx.spawn_in(window, async move |view, cx| {
+            let result = work.await;
+            let _ = view.update_in(cx, |view, window, cx| {
+                view.message_busy = false;
+                match result {
+                    Ok((address, signature)) => {
+                        let account_matches = view.descriptor.as_ref().and_then(|account| account.to_json().ok())
+                            .is_some_and(|json| json == expected_account_json);
+                        if !account_matches || view.message_text.read(cx).value().as_ref() != requested_text.as_str() {
+                            view.status = "Message or selected account changed while signing. Review and sign again.".into();
+                        } else {
+                            view.message_address.update(cx, |input, cx| input.set_value(address, window, cx));
+                            view.message_signature.update(cx, |input, cx| input.set_value(signature, window, cx));
+                            view.status = "Testnet message signed and locally verified. No transaction was created.".into();
+                        }
+                    }
+                    Err(error) => view.status = format!("Could not sign message: {error}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn load_signed_package(&mut self, cx: &mut Context<Self>) {
         if self.submit_busy {
             return;
@@ -1245,6 +1352,9 @@ impl Render for AppView {
         if let Some(hash) = &self.submitted_hash {
             lines.push(format!("Submitted testnet transaction: {hash}"));
         }
+        if let Some(result) = &self.message_result {
+            lines.push(format!("Message check: {result}"));
+        }
         if let Some(assets) = &self.assets {
             lines.push(format!(
                 "Recognized token types: {} · unknown typed cells: {} · live cells: {}",
@@ -1598,6 +1708,43 @@ impl Render for AppView {
                     .label("Submit reviewed testnet transaction")
                     .on_click(cx.listener(|view, _, window, cx| view.submit_loaded_package(window, cx))),
             )
+            .child(Label::new("Neuron personal messages (single line)"))
+            .child(Label::new("Message text"))
+            .child(Input::new(&self.message_text).id("message-text"))
+            .child(Label::new("Address"))
+            .child(Input::new(&self.message_address).id("message-address"))
+            .child(Label::new("Signature"))
+            .child(Input::new(&self.message_signature).id("message-signature"))
+            .child(
+                Button::new("verify-message")
+                    .label("Verify message signature")
+                    .on_click(cx.listener(|view, _, _, cx| view.verify_personal_message(cx))),
+            )
+            .child(Label::new(format!("Signing branch: {:?}", self.message_branch)))
+            .child(
+                Button::new("message-branch")
+                    .label("Switch message signing branch")
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.message_branch = match view.message_branch {
+                            Branch::Receiving => Branch::Change,
+                            Branch::Change => Branch::Receiving,
+                        };
+                        cx.notify();
+                    })),
+            )
+            .child(Label::new("Signing address index"))
+            .child(Input::new(&self.message_index).id("message-index"))
+            .child(Label::new("Signer vault file"))
+            .child(Input::new(&self.message_vault_path).id("message-vault-path"))
+            .child(Label::new("Vault password"))
+            .child(Input::new(&self.message_password).id("message-password"))
+            .child(Label::new("Type SIGN after reviewing the message"))
+            .child(Input::new(&self.message_confirm).id("message-confirm"))
+            .child(
+                Button::new("sign-message")
+                    .label("Sign testnet message")
+                    .on_click(cx.listener(|view, _, window, cx| view.sign_personal_message(window, cx))),
+            )
             .child(
                 Button::new("check-balance")
                     .primary()
@@ -1738,6 +1885,24 @@ fn main() {
                     });
                     let submit_confirm =
                         cx.new(|cx| InputState::new(window, cx).placeholder("SEND"));
+                    let message_address =
+                        cx.new(|cx| InputState::new(window, cx).placeholder("ckt1... or ckb1..."));
+                    let message_text =
+                        cx.new(|cx| InputState::new(window, cx).placeholder("Message"));
+                    let message_signature = cx.new(|cx| {
+                        InputState::new(window, cx).placeholder("0x... or legacy base64")
+                    });
+                    let message_vault_path = cx.new(|cx| {
+                        InputState::new(window, cx).placeholder("/path/to/encrypted-vault.json")
+                    });
+                    let message_password = cx.new(|cx| {
+                        InputState::new(window, cx)
+                            .placeholder("Vault password")
+                            .masked(true)
+                    });
+                    let message_confirm =
+                        cx.new(|cx| InputState::new(window, cx).placeholder("SIGN"));
+                    let message_index = cx.new(|cx| InputState::new(window, cx).default_value("0"));
                     let on_node_change =
                         |view: &mut AppView,
                          _: Entity<InputState>,
@@ -1808,6 +1973,16 @@ fn main() {
                         loaded_signed: None,
                         submit_busy: false,
                         submitted_hash: None,
+                        message_address,
+                        message_text,
+                        message_signature,
+                        message_vault_path,
+                        message_password,
+                        message_confirm,
+                        message_index,
+                        message_branch: Branch::Receiving,
+                        message_busy: false,
+                        message_result: None,
                         portfolio,
                         descriptor,
                         network,
