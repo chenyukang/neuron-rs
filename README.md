@@ -14,7 +14,7 @@ testnet vault file. The phrase and password fields are masked and cleared after
 submission. Back up the encrypted vault and its password separately before
 funding the address. The desktop input widget's internal text storage has not
 been independently reviewed for secret erasure; do not use this import flow
-for a wallet holding real funds. Desktop signing remains pending.
+for a wallet holding real funds. Desktop transaction submission remains pending.
 
 The desktop preview can also save a plain CKB testnet transfer as an unsigned,
 portable JSON package. It derives the chosen receiving or change address from
@@ -23,6 +23,14 @@ transactions, and shows the exact amount, fee, and output count. The package is
 created exclusively with mode `0600` on Unix. Sign and submit it using the
 `offline-sign` and `offline-submit` CLI commands after separate review; the
 desktop does not broadcast it.
+
+The desktop preview can load that unsigned package, verify its inputs and
+outputs, match its sender to the selected public account, and sign it with a
+mnemonic or imported master-key vault after the user types `SIGN`. The password
+field is masked and cleared after submission. The signed package is written
+exclusively; submission still requires the separate CLI command and its
+transaction review. Desktop secret input has not passed an independent memory
+handling review, so this route is for disposable testnet wallets only.
 
 ## Build and run
 

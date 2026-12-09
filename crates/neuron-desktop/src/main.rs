@@ -10,16 +10,18 @@ use neuron_core::{
     AccountDaoPositions, AccountDescriptor, AccountHistory, AccountInventorySummary,
     AddressBalance, AddressHistory, AddressInventory, Branch, DaoPhase, DaoPositions,
     DiscoveryOptions, DiscoveryReport, FeeQuote, IndexerAddressSource, OfflinePlainReview,
-    RecoveryRequirement, fee_quote, merge_account_dao, merge_account_history,
-    merge_account_inventories, transaction_status,
+    OfflinePlainTransferPackage, RecoveryRequirement, fee_quote, merge_account_dao,
+    merge_account_history, merge_account_inventories, transaction_status,
 };
 use neuron_journal::{Journal, JournalRecord};
 use zeroize::Zeroizing;
 
 mod offline_plan;
+mod offline_sign;
 mod wallet_import;
 mod watch_store;
 use offline_plan::{PlainPlanRequest, create_plain_plan};
+use offline_sign::{read_plain_package, sign_plain_package};
 use wallet_import::import_testnet_mnemonic;
 use watch_store::{WatchPortfolio, WatchStore};
 
@@ -69,6 +71,14 @@ struct AppView {
     send_branch: Branch,
     plan_busy: bool,
     plan_review: Option<(OfflinePlainReview, String)>,
+    offline_unsigned_path: Entity<InputState>,
+    offline_vault_path: Entity<InputState>,
+    offline_signed_path: Entity<InputState>,
+    offline_password: Entity<InputState>,
+    offline_confirm: Entity<InputState>,
+    loaded_package: Option<(OfflinePlainTransferPackage, OfflinePlainReview)>,
+    offline_busy: bool,
+    signed_result: Option<(String, String)>,
     portfolio: WatchPortfolio,
     descriptor: Option<AccountDescriptor>,
     network: ckb_sdk::types::NetworkType,
@@ -89,6 +99,123 @@ struct AppView {
 }
 
 impl AppView {
+    fn load_unsigned_package(&mut self, cx: &mut Context<Self>) {
+        if self.offline_busy {
+            return;
+        }
+        let path = self.offline_unsigned_path.read(cx).value().to_string();
+        if !std::path::Path::new(&path).is_absolute() {
+            self.status = "Choose an absolute unsigned package path.".into();
+            cx.notify();
+            return;
+        }
+        self.loaded_package = None;
+        self.signed_result = None;
+        self.offline_busy = true;
+        self.status = "Verifying the unsigned package and its parent transactions...".into();
+        cx.notify();
+        let work = cx
+            .background_executor()
+            .spawn(async move { read_plain_package(std::path::Path::new(&path)) });
+        cx.spawn(async move |view, cx| {
+            let result = work.await;
+            let _ = view.update(cx, |view, cx| {
+                view.offline_busy = false;
+                match result {
+                    Ok((package, review)) => {
+                        let account_matches = view.descriptor.as_ref().and_then(|descriptor| {
+                            descriptor.address(review.sender_branch, review.sender_index).ok()
+                        }).is_some_and(|address| address == review.sender);
+                        if account_matches {
+                            view.loaded_package = Some((package, review));
+                            view.status = "Unsigned package verified for the selected account. Inspect the full package before signing.".into();
+                        } else {
+                            view.status = "The unsigned package sender does not match the selected account.".into();
+                        }
+                    }
+                    Err(error) => view.status = format!("Could not load unsigned package: {error}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn sign_loaded_package(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.offline_busy {
+            return;
+        }
+        let password = Zeroizing::new(self.offline_password.read(cx).value().to_string());
+        let confirmation = self.offline_confirm.read(cx).value().to_string();
+        self.offline_password
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.offline_confirm
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        let Some((package, review)) = self.loaded_package.clone() else {
+            self.status = "Load and verify an unsigned package first.".into();
+            cx.notify();
+            return;
+        };
+        let account_matches = self
+            .descriptor
+            .as_ref()
+            .and_then(|descriptor| {
+                descriptor
+                    .address(review.sender_branch, review.sender_index)
+                    .ok()
+            })
+            .is_some_and(|address| address == review.sender);
+        if !account_matches {
+            self.loaded_package = None;
+            self.status = "The selected account changed. Load the package again.".into();
+            cx.notify();
+            return;
+        }
+        if confirmation != "SIGN" || password.is_empty() {
+            self.status =
+                "Review the package, enter the vault password, and type SIGN to confirm.".into();
+            cx.notify();
+            return;
+        }
+        let vault = self.offline_vault_path.read(cx).value().to_string();
+        let output = self.offline_signed_path.read(cx).value().to_string();
+        if !std::path::Path::new(&vault).is_absolute()
+            || !std::path::Path::new(&output).is_absolute()
+        {
+            self.status = "Choose absolute vault and signed package paths.".into();
+            cx.notify();
+            return;
+        }
+        self.offline_busy = true;
+        self.signed_result = None;
+        self.status = "Unlocking the vault and signing the reviewed testnet package...".into();
+        cx.notify();
+        let work = cx.background_executor().spawn(async move {
+            sign_plain_package(
+                &package,
+                std::path::Path::new(&vault),
+                &password,
+                std::path::Path::new(&output),
+            )
+            .map(|hash| (hash, output))
+        });
+        cx.spawn(async move |view, cx| {
+            let result = work.await;
+            let _ = view.update(cx, |view, cx| {
+                view.offline_busy = false;
+                match result {
+                    Ok((hash, path)) => {
+                        view.signed_result = Some((hash, path));
+                        view.status = "Signed package saved. Review and submit it separately; no transaction was broadcast.".into();
+                    }
+                    Err(error) => view.status = format!("Could not sign package: {error}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn plan_plain_send(&mut self, cx: &mut Context<Self>) {
         if self.plan_busy {
             return;
@@ -322,6 +449,8 @@ impl AppView {
     fn clear_results(&mut self) {
         self.request_id = self.request_id.wrapping_add(1);
         self.plan_review = None;
+        self.loaded_package = None;
+        self.signed_result = None;
         self.balance = None;
         self.assets = None;
         self.account_inventory = None;
@@ -966,6 +1095,23 @@ impl Render for AppView {
                 review.input_count, review.output_count, review.transaction_hash
             ));
         }
+        if let Some((_, review)) = &self.loaded_package {
+            lines.push(format!(
+                "Loaded package: {} → {}",
+                review.sender, review.receiver
+            ));
+            lines.push(format!(
+                "Review: {} shannons, fee {} shannons, {} inputs, {} outputs, hash {:#x}",
+                review.amount_shannons,
+                review.fee_shannons,
+                review.input_count,
+                review.output_count,
+                review.transaction_hash
+            ));
+        }
+        if let Some((hash, path)) = &self.signed_result {
+            lines.push(format!("Signed package: {path} · transaction hash {hash}"));
+        }
         if let Some(assets) = &self.assets {
             lines.push(format!(
                 "Recognized token types: {} · unknown typed cells: {} · live cells: {}",
@@ -1281,6 +1427,28 @@ impl Render for AppView {
                     .label("Save unsigned transfer package")
                     .on_click(cx.listener(|view, _, _, cx| view.plan_plain_send(cx))),
             )
+            .child(Label::new("Review and sign a plain CKB testnet package"))
+            .child(Label::new("Inspect the full package with the CLI offline-inspect command before signing."))
+            .child(Label::new("Unsigned package file"))
+            .child(Input::new(&self.offline_unsigned_path).id("offline-unsigned-path"))
+            .child(
+                Button::new("load-unsigned-package")
+                    .label("Verify unsigned package")
+                    .on_click(cx.listener(|view, _, _, cx| view.load_unsigned_package(cx))),
+            )
+            .child(Label::new("Signer vault file"))
+            .child(Input::new(&self.offline_vault_path).id("offline-vault-path"))
+            .child(Label::new("New signed package file"))
+            .child(Input::new(&self.offline_signed_path).id("offline-signed-path"))
+            .child(Label::new("Vault password"))
+            .child(Input::new(&self.offline_password).id("offline-password"))
+            .child(Label::new("Type SIGN after reviewing the package"))
+            .child(Input::new(&self.offline_confirm).id("offline-confirm"))
+            .child(
+                Button::new("sign-loaded-package")
+                    .label("Sign reviewed package")
+                    .on_click(cx.listener(|view, _, window, cx| view.sign_loaded_package(window, cx))),
+            )
             .child(
                 Button::new("check-balance")
                     .primary()
@@ -1400,6 +1568,22 @@ fn main() {
                     let send_package_path = cx.new(|cx| {
                         InputState::new(window, cx).placeholder("/path/to/unsigned-package.json")
                     });
+                    let offline_unsigned_path = cx.new(|cx| {
+                        InputState::new(window, cx).placeholder("/path/to/unsigned-package.json")
+                    });
+                    let offline_vault_path = cx.new(|cx| {
+                        InputState::new(window, cx).placeholder("/path/to/encrypted-vault.json")
+                    });
+                    let offline_signed_path = cx.new(|cx| {
+                        InputState::new(window, cx).placeholder("/path/to/signed-package.json")
+                    });
+                    let offline_password = cx.new(|cx| {
+                        InputState::new(window, cx)
+                            .placeholder("Vault password")
+                            .masked(true)
+                    });
+                    let offline_confirm =
+                        cx.new(|cx| InputState::new(window, cx).placeholder("SIGN"));
                     let on_node_change =
                         |view: &mut AppView,
                          _: Entity<InputState>,
@@ -1457,6 +1641,14 @@ fn main() {
                         send_branch: Branch::Receiving,
                         plan_busy: false,
                         plan_review: None,
+                        offline_unsigned_path,
+                        offline_vault_path,
+                        offline_signed_path,
+                        offline_password,
+                        offline_confirm,
+                        loaded_package: None,
+                        offline_busy: false,
+                        signed_result: None,
                         portfolio,
                         descriptor,
                         network,
