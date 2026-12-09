@@ -22,6 +22,9 @@ fn watch_address(descriptor: &AccountDescriptor) -> Result<String, String> {
         RecoveryRequirement::SeparatePostQuantumSecretKey => descriptor
             .post_quantum_address()
             .map_err(|error| error.to_string()),
+        RecoveryRequirement::MultisigSignerKeysAndPolicy => descriptor
+            .multisig_address()
+            .map_err(|error| error.to_string()),
     }
 }
 
@@ -73,7 +76,7 @@ impl AppView {
                     input.set_value(address, window, cx);
                 });
                 self.clear_results();
-                self.status = "Public account saved. Showing its first receiving address.".into();
+                self.status = "Public account saved. Showing its address.".into();
             }
             Err(error) => self.status = format!("Could not load public account: {error}"),
         }
@@ -101,7 +104,7 @@ impl AppView {
                     input.set_value(address, window, cx);
                 });
                 self.clear_results();
-                self.status = "Showing the saved account's first receiving address.".into();
+                self.status = "Showing the saved account address.".into();
             }
             Err(error) => self.status = error,
         }
@@ -210,8 +213,7 @@ impl AppView {
         let account = match descriptor.neuron_account() {
             Ok(Some(account)) => account,
             Ok(None) => {
-                self.status =
-                    "This post-quantum account has one address. Use Check balance.".into();
+                self.status = "This account has one address. Use Check balance.".into();
                 cx.notify();
                 return;
             }
@@ -277,6 +279,7 @@ impl Render for AppView {
             let kind = match descriptor.recovery_requirement() {
                 RecoveryRequirement::NeuronMnemonicOrMasterKey => "Neuron account",
                 RecoveryRequirement::SeparatePostQuantumSecretKey => "Post-quantum account",
+                RecoveryRequirement::MultisigSignerKeysAndPolicy => "Multisig account",
             };
             lines.push(format!("Saved public account: {kind}"));
         }

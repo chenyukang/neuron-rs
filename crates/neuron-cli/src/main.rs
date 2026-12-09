@@ -7,11 +7,11 @@ use ckb_types::prelude::*;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use neuron_core::{
     AccountDescriptor, AddressActivitySource, AddressInventory, Branch, DaoClaimRequest,
-    DaoDepositRequest, DaoPrepareRequest, DescriptorError, DescriptorNetwork, DiscoveryOptions,
-    DiscoveryReport, IndexerAddressSource, LightClientAddressSource, MessageSignatureFormat,
+    DaoDepositRequest, DaoPrepareRequest, DescriptorNetwork, DiscoveryOptions, DiscoveryReport,
+    IndexerAddressSource, LightClientAddressSource, MessageSignatureFormat, MultisigPolicy,
     NeuronAccount, OfflinePlainTransferPackage, OfflineSignedPlainTransfer, PostQuantumKey,
-    SendAllRequest, TokenBalance, TransferRequest, XudtIssueRequest, XudtTransferRequest,
-    create_offline_plain_package, discover_account, prepare_basic_sudt_issue,
+    RecoveryRequirement, SendAllRequest, TokenBalance, TransferRequest, XudtIssueRequest,
+    XudtTransferRequest, create_offline_plain_package, discover_account, prepare_basic_sudt_issue,
     prepare_basic_sudt_transfer, prepare_basic_xudt_issue, prepare_basic_xudt_transfer,
     prepare_dao_claim, prepare_dao_deposit, prepare_dao_withdrawal, prepare_post_quantum_transfer,
     prepare_send_all, prepare_transfer, sign_neuron_message, sign_neuron_message_from_master,
@@ -47,6 +47,12 @@ enum Command {
     Inspect { path: PathBuf },
     /// Derive a watch-only account from a Neuron/Lumos keystore.
     LegacyKeystoreDescriptor {
+        path: PathBuf,
+        #[arg(long, value_enum)]
+        network: Network,
+    },
+    /// Convert a public Neuron multisig configuration to a watch-only descriptor.
+    MultisigDescriptor {
         path: PathBuf,
         #[arg(long, value_enum)]
         network: Network,
@@ -628,6 +634,28 @@ fn run() -> Result<(), String> {
                 "Watch-only descriptor created. Keep the original keystore and its password backed up; a mnemonic cannot be reconstructed from this file."
             );
         }
+        Command::MultisigDescriptor { path, network } => {
+            let file = std::fs::File::open(&path)
+                .map_err(|error| format!("Could not read multisig configuration: {error}"))?;
+            let mut json = String::new();
+            file.take(64 * 1024 + 1)
+                .read_to_string(&mut json)
+                .map_err(|error| format!("Could not read multisig configuration: {error}"))?;
+            if json.len() > 64 * 1024 {
+                return Err("Multisig configuration exceeds 64 KiB".into());
+            }
+            let policy =
+                MultisigPolicy::from_neuron_json(&json).map_err(|error| error.to_string())?;
+            let descriptor = AccountDescriptor::multisig(policy, network.into())
+                .map_err(|error| error.to_string())?;
+            println!(
+                "{}",
+                descriptor.to_json().map_err(|error| error.to_string())?
+            );
+            eprintln!(
+                "Keep the original signer keys and multisig policy backed up before receiving funds."
+            );
+        }
         Command::MessageVerify {
             address,
             signature,
@@ -754,13 +782,11 @@ fn run() -> Result<(), String> {
                 .map_err(|error| error.to_string())?;
                 print_discovery_report(&source, &report)?;
             } else {
-                let address = descriptor
-                    .post_quantum_address()
-                    .map_err(|error| error.to_string())?;
+                let address = descriptor_address(&descriptor, BranchArg::Receiving, 0)?;
                 let activity = source
                     .activity(&address)
                     .map_err(|error| error.to_string())?;
-                println!("Post-quantum address: {address}");
+                println!("Single-address account: {address}");
                 println!("History found: {}", activity.has_history);
                 println!(
                     "Live capacity: {} shannons",
@@ -904,9 +930,7 @@ fn run() -> Result<(), String> {
                     inventories.push(inventory);
                 }
             } else {
-                let address = descriptor
-                    .post_quantum_address()
-                    .map_err(|error| error.to_string())?;
+                let address = descriptor_address(&descriptor, BranchArg::Receiving, 0)?;
                 let inventory = source
                     .address_inventory(&address, max_cells_per_address)
                     .map_err(|error| error.to_string())?;
@@ -995,19 +1019,22 @@ fn descriptor_address(
     branch: BranchArg,
     index: u32,
 ) -> Result<String, String> {
-    match descriptor.post_quantum_address() {
-        Ok(address) => {
-            if index != 0 || !matches!(branch, BranchArg::Receiving) {
-                return Err(
-                    "Post-quantum descriptors do not support HD branches or indexes".into(),
-                );
-            }
-            Ok(address)
-        }
-        Err(DescriptorError::NotPostQuantum) => descriptor
+    let requirement = descriptor.recovery_requirement();
+    if !matches!(requirement, RecoveryRequirement::NeuronMnemonicOrMasterKey)
+        && (index != 0 || !matches!(branch, BranchArg::Receiving))
+    {
+        return Err("Single-address descriptors do not support HD branches or indexes".into());
+    }
+    match requirement {
+        RecoveryRequirement::NeuronMnemonicOrMasterKey => descriptor
             .address(branch.into(), index)
             .map_err(|error| error.to_string()),
-        Err(error) => Err(error.to_string()),
+        RecoveryRequirement::SeparatePostQuantumSecretKey => descriptor
+            .post_quantum_address()
+            .map_err(|error| error.to_string()),
+        RecoveryRequirement::MultisigSignerKeysAndPolicy => descriptor
+            .multisig_address()
+            .map_err(|error| error.to_string()),
     }
 }
 
@@ -2502,6 +2529,24 @@ fn aggregate_inventories(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn multisig_descriptor_address_uses_single_address_without_hd_fallback() {
+        let policy = MultisigPolicy::new(
+            neuron_core::MultisigVersion::Legacy,
+            0,
+            1,
+            vec!["00112233445566778899aabbccddeeff00112233".into()],
+        )
+        .unwrap();
+        let descriptor = AccountDescriptor::multisig(policy, DescriptorNetwork::Testnet).unwrap();
+        assert_eq!(
+            descriptor_address(&descriptor, BranchArg::Receiving, 0).unwrap(),
+            descriptor.multisig_address().unwrap()
+        );
+        assert!(descriptor_address(&descriptor, BranchArg::Change, 0).is_err());
+        assert!(descriptor_address(&descriptor, BranchArg::Receiving, 1).is_err());
+    }
 
     #[test]
     fn transfer_cli_requires_exactly_one_amount_mode() {

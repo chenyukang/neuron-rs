@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 use thiserror::Error;
 
-use crate::{Branch, NeuronAccount};
+use crate::{Branch, MultisigError, MultisigPolicy, NeuronAccount};
 
 const VERSION: u8 = 1;
 pub(crate) const MAINNET_PQ_CODE_HASH: &str =
@@ -39,6 +39,7 @@ impl From<DescriptorNetwork> for NetworkType {
 pub enum RecoveryRequirement {
     NeuronMnemonicOrMasterKey,
     SeparatePostQuantumSecretKey,
+    MultisigSignerKeysAndPolicy,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -59,6 +60,9 @@ enum AccountIdentity {
         parameter_id: u8,
         public_key: String,
     },
+    Secp256k1Multisig {
+        policy: MultisigPolicy,
+    },
 }
 
 #[derive(Debug, Error)]
@@ -75,6 +79,12 @@ pub enum DescriptorError {
     NoHdBranch,
     #[error("Account is not post-quantum")]
     NotPostQuantum,
+    #[error("Multisig policy is invalid: {0}")]
+    Multisig(#[from] MultisigError),
+    #[error("Multisig accounts have one address and no HD branches")]
+    NoMultisigHdBranch,
+    #[error("Account is not multisig")]
+    NotMultisig,
     #[error("Could not derive a public address: {0}")]
     Derivation(#[from] crate::DeriveError),
     #[error("Could not decode account descriptor: {0}")]
@@ -110,6 +120,18 @@ impl AccountDescriptor {
         })
     }
 
+    pub fn multisig(
+        policy: MultisigPolicy,
+        network: DescriptorNetwork,
+    ) -> Result<Self, DescriptorError> {
+        policy.validate()?;
+        Ok(Self {
+            version: VERSION,
+            network,
+            account: AccountIdentity::Secp256k1Multisig { policy },
+        })
+    }
+
     pub fn from_json(json: &str) -> Result<Self, DescriptorError> {
         let descriptor: Self = serde_json::from_str(json)?;
         descriptor.validate()?;
@@ -132,6 +154,9 @@ impl AccountDescriptor {
             AccountIdentity::SphincsPlusSingle { .. } => {
                 RecoveryRequirement::SeparatePostQuantumSecretKey
             }
+            AccountIdentity::Secp256k1Multisig { .. } => {
+                RecoveryRequirement::MultisigSignerKeysAndPolicy
+            }
         }
     }
 
@@ -144,6 +169,7 @@ impl AccountDescriptor {
                 Ok(Some(NeuronAccount::from_xpub(public)))
             }
             AccountIdentity::SphincsPlusSingle { .. } => Ok(None),
+            AccountIdentity::Secp256k1Multisig { .. } => Ok(None),
         }
     }
 
@@ -156,6 +182,7 @@ impl AccountDescriptor {
                 Ok(NeuronAccount::from_xpub(public).address(branch, index, self.network.into())?)
             }
             AccountIdentity::SphincsPlusSingle { .. } => Err(DescriptorError::NoHdBranch),
+            AccountIdentity::Secp256k1Multisig { .. } => Err(DescriptorError::NoMultisigHdBranch),
         }
     }
 
@@ -187,6 +214,14 @@ impl AccountDescriptor {
         Ok(Address::new(self.network.into(), payload, true).to_string())
     }
 
+    pub fn multisig_address(&self) -> Result<String, DescriptorError> {
+        self.validate()?;
+        let AccountIdentity::Secp256k1Multisig { policy } = &self.account else {
+            return Err(DescriptorError::NotMultisig);
+        };
+        Ok(policy.address(self.network.into())?)
+    }
+
     fn validate(&self) -> Result<(), DescriptorError> {
         if self.version != VERSION {
             return Err(DescriptorError::UnsupportedVersion);
@@ -209,6 +244,7 @@ impl AccountDescriptor {
                     .map_err(|_| DescriptorError::InvalidPostQuantumPublicKey)?;
                 validate_pq_key(*parameter_id, &bytes)?;
             }
+            AccountIdentity::Secp256k1Multisig { policy } => policy.validate()?,
         }
         Ok(())
     }
@@ -230,8 +266,42 @@ fn validate_pq_key(parameter_id: u8, public_key: &[u8]) -> Result<(), Descriptor
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::MultisigVersion;
 
     const PHRASE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+    #[test]
+    fn multisig_descriptor_round_trip_keeps_policy_and_network() {
+        let policy = MultisigPolicy::new(
+            MultisigVersion::V2,
+            1,
+            2,
+            vec![
+                "00112233445566778899aabbccddeeff00112233".into(),
+                "112233445566778899aabbccddeeff0011223344".into(),
+            ],
+        )
+        .unwrap();
+        let expected = policy.address(NetworkType::Testnet).unwrap();
+        let descriptor = AccountDescriptor::multisig(policy, DescriptorNetwork::Testnet).unwrap();
+        let json = descriptor.to_json().unwrap();
+        let restored = AccountDescriptor::from_json(&json).unwrap();
+        assert_eq!(restored.multisig_address().unwrap(), expected);
+        assert_eq!(
+            restored.recovery_requirement(),
+            RecoveryRequirement::MultisigSignerKeysAndPolicy
+        );
+        assert!(restored.neuron_account().unwrap().is_none());
+        assert!(matches!(
+            restored.address(Branch::Receiving, 0),
+            Err(DescriptorError::NoMultisigHdBranch)
+        ));
+        let tampered = json.replace("\"threshold\": 2", "\"threshold\": 0");
+        assert!(matches!(
+            AccountDescriptor::from_json(&tampered),
+            Err(DescriptorError::Multisig(_))
+        ));
+    }
 
     #[test]
     fn neuron_descriptor_round_trip_and_recovery() {
