@@ -109,6 +109,8 @@ Every testnet send command writes the signed transaction hash to the local trans
 
 `descriptor-account-dao PUBLIC_DESCRIPTOR --node-url URL` scans the complete HD account and merges live DAO positions across used addresses, including their source addresses. It rejects duplicate cells and reports nominal capacity and the non-atomic tip range. The desktop preview has the same read-only account DAO view; final compensation and claim remain separate actions.
 
+`descriptor-account-inventory PUBLIC_DESCRIPTOR --node-url URL` and the desktop's saved-account asset view share the same checked capacity and exact-type token aggregation across discovered addresses. Both report the indexer-tip range and mark the result non-atomic. The desktop view is read-only and has not been manually verified.
+
 `fee-quote --node-url URL --network testnet` reads the selected node's pool minimum and recent 21-block median fee rate. The desktop preview has a read-only fee button too. The baseline is the larger of these values and 1,000 shannons per kilo. It is context for choosing a manual rate, not a promise of confirmation or an automatic setting in transaction plans.
 
 `descriptor-dao` lists live DAO deposit cells and phase-one withdrawal cells at one address. It reads phase-one cells' original deposit block number from the 8-byte cell data. Reported capacity is nominal cell capacity; `wallet dao-claim-plan` calculates compensation and unlock epoch for a selected position.

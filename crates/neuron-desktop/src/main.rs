@@ -7,9 +7,10 @@ use gpui_kit::component::{
 };
 use gpui_kit::*;
 use neuron_core::{
-    AccountDaoPositions, AccountDescriptor, AccountHistory, AddressBalance, AddressHistory,
-    AddressInventory, Branch, DaoPhase, DaoPositions, DiscoveryOptions, DiscoveryReport, FeeQuote,
-    IndexerAddressSource, RecoveryRequirement, fee_quote, merge_account_dao, merge_account_history,
+    AccountDaoPositions, AccountDescriptor, AccountHistory, AccountInventorySummary,
+    AddressBalance, AddressHistory, AddressInventory, Branch, DaoPhase, DaoPositions,
+    DiscoveryOptions, DiscoveryReport, FeeQuote, IndexerAddressSource, RecoveryRequirement,
+    fee_quote, merge_account_dao, merge_account_history, merge_account_inventories,
     transaction_status,
 };
 use neuron_journal::{Journal, JournalRecord};
@@ -56,6 +57,7 @@ struct AppView {
     status: String,
     balance: Option<AddressBalance>,
     assets: Option<AddressInventory>,
+    account_inventory: Option<AccountInventorySummary>,
     history: Option<AddressHistory>,
     account_history: Option<AccountHistory>,
     fee_quote: Option<FeeQuote>,
@@ -158,6 +160,7 @@ impl AppView {
         self.request_id = self.request_id.wrapping_add(1);
         self.balance = None;
         self.assets = None;
+        self.account_inventory = None;
         self.history = None;
         self.account_history = None;
         self.fee_quote = None;
@@ -680,6 +683,71 @@ impl AppView {
         })
         .detach();
     }
+
+    fn check_account_assets(&mut self, cx: &mut Context<Self>) {
+        let Some(report) = &self.discovery else {
+            self.status = "Scan the saved account before checking account assets.".into();
+            cx.notify();
+            return;
+        };
+        if !report.complete() {
+            self.status = "Complete the account scan before checking account assets.".into();
+            cx.notify();
+            return;
+        }
+        let addresses = report
+            .receiving
+            .used
+            .iter()
+            .chain(&report.change.used)
+            .map(|used| used.address.clone())
+            .collect::<Vec<_>>();
+        if addresses.len() > 100 {
+            self.status = "Account asset preview supports up to 100 discovered addresses.".into();
+            cx.notify();
+            return;
+        }
+        let node_url = self.node_url.read(cx).value().to_string();
+        let network = self.network;
+        self.request_id = self.request_id.wrapping_add(1);
+        let request_id = self.request_id;
+        self.status = "Checking assets across discovered account addresses...".into();
+        cx.notify();
+        let requested_url = node_url.clone();
+        let work = cx.background_executor().spawn(async move {
+            let source = IndexerAddressSource::connect(&node_url, network, 10)
+                .map_err(|error| error.to_string())?;
+            let inventories = addresses
+                .iter()
+                .map(|address| {
+                    source
+                        .address_inventory(address, 100)
+                        .map_err(|error| error.to_string())
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            merge_account_inventories(&inventories).map_err(|error| error.to_string())
+        });
+        cx.spawn(async move |view, cx| {
+            let result = work.await;
+            let _ = view.update(cx, |view, cx| {
+                if view.request_id != request_id
+                    || view.network != network
+                    || view.node_url.read(cx).value().as_ref() != requested_url.as_str()
+                {
+                    return;
+                }
+                match result {
+                    Ok(inventory) => {
+                        view.account_inventory = Some(inventory);
+                        view.status = "Account assets loaded; indexer tips are non-atomic.".into();
+                    }
+                    Err(error) => view.status = format!("Could not load account assets: {error}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
 }
 
 impl Render for AppView {
@@ -746,6 +814,19 @@ impl Render for AppView {
                 "Asset indexer block: {}",
                 assets.balance.indexer_tip
             ));
+        }
+        if let Some(assets) = &self.account_inventory {
+            lines.push(format!(
+                "Account assets: {} shannons across {} used addresses · {} token types (tips {:?}–{:?}; non-atomic)",
+                assets.live_capacity_shannons, assets.queried_addresses, assets.tokens.len(),
+                assets.indexer_tip_min, assets.indexer_tip_max,
+            ));
+            for token in &assets.tokens {
+                lines.push(format!(
+                    "{:?}: {} units in {} cells · type args {:?}",
+                    token.kind, token.amount, token.live_cells, token.type_script.args,
+                ));
+            }
         }
         if let Some(history) = &self.history {
             lines.push(format!(
@@ -978,6 +1059,11 @@ impl Render for AppView {
                     .on_click(cx.listener(|view, _, _, cx| view.check(ReadMode::Assets, cx))),
             )
             .child(
+                Button::new("check-account-assets")
+                    .label("Check saved account assets")
+                    .on_click(cx.listener(|view, _, _, cx| view.check_account_assets(cx))),
+            )
+            .child(
                 Button::new("check-dao")
                     .label("Check DAO positions")
                     .on_click(cx.listener(|view, _, _, cx| view.check(ReadMode::Dao, cx))),
@@ -1051,6 +1137,7 @@ fn main() {
                                 view.request_id = view.request_id.wrapping_add(1);
                                 view.balance = None;
                                 view.assets = None;
+                                view.account_inventory = None;
                                 view.history = None;
                                 view.account_history = None;
                                 view.fee_quote = None;
@@ -1091,6 +1178,7 @@ fn main() {
                         status,
                         balance: None,
                         assets: None,
+                        account_inventory: None,
                         history: None,
                         account_history: None,
                         fee_quote: None,
