@@ -68,7 +68,7 @@ This flow has package fixtures and a prior funded CLI testnet round trip;
 live desktop interaction remains unverified.
 
 The desktop preview verifies Neuron's current hex and legacy base64 personal
-message signatures. It can sign a single-line message from a selected testnet
+message signatures. It can sign a multiline message from a selected testnet
 Neuron account after a separate `SIGN` confirmation and vault unlock. It checks
 the generated signature locally. Signing a message does not create a CKB
 transaction; desktop secret-input limitations still apply.

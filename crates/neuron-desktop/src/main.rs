@@ -2,7 +2,7 @@ use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::*;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
-    input::{Input, InputEvent, InputState},
+    input::{Input, InputEvent, InputState, Textarea, TextareaState},
     label::Label,
 };
 use gpui_kit::*;
@@ -119,7 +119,7 @@ struct AppView {
     submit_busy: bool,
     submitted_hash: Option<String>,
     message_address: Entity<InputState>,
-    message_text: Entity<InputState>,
+    message_text: Entity<TextareaState>,
     message_signature: Entity<InputState>,
     message_vault_path: Entity<InputState>,
     message_password: Entity<InputState>,
@@ -2520,9 +2520,9 @@ impl Render for AppView {
                     .label("Submit reviewed post-quantum transaction")
                     .on_click(cx.listener(|view, _, window, cx| view.submit_loaded_post_quantum(window, cx))),
             )
-            .child(Label::new("Neuron personal messages (single line)"))
+            .child(Label::new("Neuron personal messages"))
             .child(Label::new("Message text"))
-            .child(Input::new(&self.message_text).id("message-text"))
+            .child(Textarea::new(&self.message_text).h(px(110.0)).aria_label("Message text"))
             .child(Label::new("Address"))
             .child(Input::new(&self.message_address).id("message-address"))
             .child(Label::new("Signature"))
@@ -2753,8 +2753,11 @@ fn main() {
                         cx.new(|cx| InputState::new(window, cx).placeholder("SEND"));
                     let message_address =
                         cx.new(|cx| InputState::new(window, cx).placeholder("ckt1... or ckb1..."));
-                    let message_text =
-                        cx.new(|cx| InputState::new(window, cx).placeholder("Message"));
+                    let message_text = cx.new(|cx| {
+                        TextareaState::new(window, cx)
+                            .placeholder("Message")
+                            .auto_grow(3, 8)
+                    });
                     let message_signature = cx.new(|cx| {
                         InputState::new(window, cx).placeholder("0x... or legacy base64")
                     });
