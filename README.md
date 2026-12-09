@@ -50,9 +50,9 @@ Neuron account after a separate `SIGN` confirmation and vault unlock. It checks
 the generated signature locally. Signing a message does not create a CKB
 transaction; desktop secret-input limitations still apply.
 
-The desktop preview can restore a post-quantum testnet account from its
-separately backed-up 128-character recovery key. It validates the key, creates
-an exclusive encrypted vault, and stores only the public account in the
+The desktop preview can generate a new post-quantum testnet key into an
+exclusive encrypted vault or restore an account from its separately backed-up
+128-character recovery key. It stores only the public account in the
 portfolio. A saved post-quantum account can be copied into the plain CKB
 transfer planner as the receiver. A Neuron mnemonic cannot recover this key.
 The desktop can check a separately copied mnemonic, imported master-key, or

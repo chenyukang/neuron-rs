@@ -34,6 +34,20 @@ pub fn import_testnet_post_quantum_key(
     Ok(descriptor)
 }
 
+/// Generate an independent key and store it in a new encrypted testnet vault.
+pub fn generate_testnet_post_quantum_key(
+    path: &Path,
+    password: &str,
+) -> Result<AccountDescriptor, String> {
+    let key = PostQuantumKey::generate().map_err(|error| error.to_string())?;
+    let descriptor = key
+        .descriptor(DescriptorNetwork::Testnet)
+        .map_err(|error| error.to_string())?;
+    neuron_vault::create_post_quantum_key(path, &key.secret_bytes(), password)
+        .map_err(|error| error.to_string())?;
+    Ok(descriptor)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -95,5 +109,25 @@ mod tests {
                 .unwrap(),
             expected
         );
+    }
+
+    #[test]
+    fn generated_post_quantum_vault_recovers_without_replacing_existing_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("post-quantum.json");
+        let descriptor = generate_testnet_post_quantum_key(&path, "long test password").unwrap();
+        let secret = neuron_vault::unlock_post_quantum_key(&path, "long test password").unwrap();
+        let recovered = PostQuantumKey::from_secret_bytes(&secret).unwrap();
+        assert_eq!(
+            recovered
+                .descriptor(DescriptorNetwork::Testnet)
+                .unwrap()
+                .to_json()
+                .unwrap(),
+            descriptor.to_json().unwrap()
+        );
+        let saved = std::fs::read(&path).unwrap();
+        assert!(generate_testnet_post_quantum_key(&path, "long test password").is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
     }
 }

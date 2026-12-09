@@ -29,7 +29,9 @@ use offline_plan::{PlainPlanRequest, create_plain_plan};
 use offline_sign::{read_plain_package, sign_plain_package};
 use offline_submit::{read_signed_package, submit_signed_package};
 use recovery::verify_recovery;
-use wallet_import::{import_testnet_mnemonic, import_testnet_post_quantum_key};
+use wallet_import::{
+    generate_testnet_post_quantum_key, import_testnet_mnemonic, import_testnet_post_quantum_key,
+};
 use watch_store::{WatchPortfolio, WatchStore};
 
 fn watch_address(descriptor: &AccountDescriptor) -> Result<String, String> {
@@ -661,6 +663,58 @@ impl AppView {
                         Err(error) => view.status = format!("Encrypted post-quantum vault created at {vault_path}, but the public account could not be saved: {error}. Keep the recovery key and vault file."),
                     },
                     Err(error) => view.status = format!("Could not restore post-quantum account: {error}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn generate_post_quantum_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.wallet_import_busy {
+            return;
+        }
+        let path = self.pq_vault_path.read(cx).value().to_string();
+        let password = Zeroizing::new(self.pq_password.read(cx).value().to_string());
+        let confirmation = Zeroizing::new(self.pq_password_confirm.read(cx).value().to_string());
+        for field in [
+            &self.pq_recovery_key,
+            &self.pq_password,
+            &self.pq_password_confirm,
+        ] {
+            field.update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        if !std::path::Path::new(&path).is_absolute() || password.len() > 1024 {
+            self.status =
+                "Enter an absolute path for the new vault and a password of at most 1024 bytes."
+                    .into();
+            cx.notify();
+            return;
+        }
+        if password != confirmation {
+            self.status = "Vault passwords do not match. Enter both passwords again.".into();
+            cx.notify();
+            return;
+        }
+        self.wallet_import_busy = true;
+        self.status =
+            "Generating a separate post-quantum testnet key and encrypted vault...".into();
+        cx.notify();
+        let work = cx.background_executor().spawn(async move {
+            let descriptor =
+                generate_testnet_post_quantum_key(std::path::Path::new(&path), &password)?;
+            Ok::<_, String>((descriptor, path))
+        });
+        cx.spawn_in(window, async move |view, cx| {
+            let result = work.await;
+            let _ = view.update_in(cx, |view, window, cx| {
+                view.wallet_import_busy = false;
+                match result {
+                    Ok((descriptor, vault_path)) => match view.select_imported_account(descriptor, window, cx) {
+                        Ok(()) => view.status = format!("Post-quantum testnet account created. Copy the encrypted vault at {vault_path} to an independent safe place, keep its password separately, and check the backup before funding."),
+                        Err(error) => view.status = format!("Encrypted post-quantum vault created at {vault_path}, but the public account could not be saved: {error}. Keep the vault file and its password."),
+                    },
+                    Err(error) => view.status = format!("Could not create post-quantum account: {error}"),
                 }
                 cx.notify();
             });
@@ -1819,8 +1873,8 @@ impl Render for AppView {
                     .label("Import testnet wallet")
                     .on_click(cx.listener(|view, _, window, cx| view.import_mnemonic(window, cx))),
             )
-            .child(Label::new("Restore a post-quantum testnet account from an offline recovery key"))
-            .child(Label::new("This key is separate from a Neuron mnemonic. Back it up before transferring funds."))
+            .child(Label::new("Create or restore a post-quantum testnet account"))
+            .child(Label::new("This key is separate from a Neuron mnemonic. Back up its encrypted vault and password before transferring funds."))
             .child(Label::new("Development preview: desktop input memory handling has not had an independent security review."))
             .child(Label::new("New encrypted post-quantum vault file (absolute path)"))
             .child(Input::new(&self.pq_vault_path).id("pq-vault-path"))
@@ -1834,6 +1888,11 @@ impl Render for AppView {
                 Button::new("import-pq-key")
                     .label("Restore post-quantum testnet account")
                     .on_click(cx.listener(|view, _, window, cx| view.import_post_quantum_key(window, cx))),
+            )
+            .child(
+                Button::new("generate-pq-key")
+                    .label("Create new post-quantum testnet account")
+                    .on_click(cx.listener(|view, _, window, cx| view.generate_post_quantum_key(window, cx))),
             )
             .child(Label::new("Check an independent encrypted vault backup"))
             .child(Label::new("Select its public account first. This check unlocks the supplied backup and compares the recovered identity without changing the selected account."))
