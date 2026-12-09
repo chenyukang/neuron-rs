@@ -13,7 +13,7 @@ use ckb_sdk::traits::OffchainTransactionDependencyProvider;
 use ckb_sdk::types::{Address, NetworkType};
 use ckb_types::H256;
 use ckb_types::core::{Capacity, DepType, TransactionView};
-use ckb_types::packed::{Byte32, Script, WitnessArgs};
+use ckb_types::packed::{Byte32, CellDep, OutPoint, Script, WitnessArgs};
 use ckb_types::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -22,7 +22,7 @@ use std::time::Duration;
 use thiserror::Error;
 
 const VERSION: u8 = 1;
-const TESTNET_SIGHASH_DEP_TX: &str =
+pub(crate) const TESTNET_SIGHASH_DEP_TX: &str =
     "f8de3bb47d055cdf460d93a2a6e1b05f7432f9777c8c474abf4eec1d4aee5d37";
 const MAX_INPUTS: usize = 100;
 const MAX_FEE_SHANNONS: u64 = 100_000_000;
@@ -43,6 +43,8 @@ pub enum OfflineError {
     UnsafeTransaction,
     #[error("The package's amount or fee does not match its transaction")]
     AmountMismatch,
+    #[error("The package's token standard, type, or amount does not match its transaction")]
+    TokenMismatch,
     #[error("Could not configure the CKB RPC client")]
     ClientConfiguration,
     #[error("Could not resolve a committed input transaction: {0}")]
@@ -192,18 +194,8 @@ impl OfflinePlainTransferPackage {
             return Err(OfflineError::UnsafeTransaction);
         }
         let deps = transaction.cell_deps();
-        let expected_dep_hash = Byte32::from_slice(
-            &hex::decode(TESTNET_SIGHASH_DEP_TX).expect("fixed testnet dep hash"),
-        )
-        .expect("fixed testnet dep hash length");
-        if deps.len() != 1
-            || deps.get(0).is_none_or(|dep| {
-                let dep_index: u32 = dep.out_point().index().unpack();
-                dep.dep_type() != DepType::DepGroup.into()
-                    || dep.out_point().tx_hash() != expected_dep_hash
-                    || dep_index != 0
-            })
-        {
+        let expected_dep = testnet_sighash_dep_group();
+        if deps.len() != 1 || deps.get(0).is_none_or(|dep| dep != expected_dep) {
             return Err(OfflineError::UnsafeTransaction);
         }
         if transaction.outputs_data().len() != outputs.len()
@@ -391,7 +383,23 @@ impl OfflineSignedPlainTransfer {
     }
 }
 
-fn parse_address(address: &str) -> Result<Address, OfflineError> {
+/// The testnet secp256k1 sighash dependency group used by plain/token plans.
+pub(crate) fn testnet_sighash_dep_group() -> CellDep {
+    let dep_hash =
+        Byte32::from_slice(&hex::decode(TESTNET_SIGHASH_DEP_TX).expect("fixed testnet dep hash"))
+            .expect("fixed testnet dep hash length");
+    CellDep::new_builder()
+        .out_point(
+            OutPoint::new_builder()
+                .tx_hash(dep_hash)
+                .index(0u32)
+                .build(),
+        )
+        .dep_type(DepType::DepGroup)
+        .build()
+}
+
+pub(crate) fn parse_address(address: &str) -> Result<Address, OfflineError> {
     let address = Address::from_str(address).map_err(|_| OfflineError::InvalidPackage)?;
     if address.network() != NetworkType::Testnet {
         return Err(OfflineError::MainnetDisabled);

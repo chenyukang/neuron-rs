@@ -32,6 +32,14 @@ and [testnet evidence](testnet-evidence.md) for the full scope and results.
   live partial owner withdrawals with an ACP remainder. xUDT also completed
   a full create/deposit/withdraw round trip; sUDT direct deposit and full
   withdrawal completed earlier.
+- Added portable testnet-only basic sUDT and xUDT packages with
+  `offline-token-plan`, `offline-token-inspect`, `offline-token-sign`, and
+  `offline-token-submit`. Offline verification pins the token code hash,
+  xUDT zero-extension args, token totals, outputs, the exact two
+  dependencies, witness placeholders, and the fee. Live unsigned sUDT and
+  xUDT packages were reviewed but not signed or broadcast; a tampered
+  amount was rejected, and that check fixed an unchecked subtraction in the
+  shared token transfer validator.
 - On public testnet, a duplicate first xUDT ACP cell creation plan and a
   withdrawal larger than the ACP token balance failed before signing.
 - Latest observed indexer tip `23,330,854`: receiving index 4's ACP lock held
