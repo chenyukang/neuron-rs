@@ -1184,6 +1184,22 @@ impl Render for AppView {
                     .label("Check node fee rates")
                     .on_click(cx.listener(|view, _, _, cx| view.check_fee_quote(cx))),
             )
+            .child(
+                Button::new("apply-fee-baseline")
+                    .label("Use checked fee baseline for transfer")
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        let Some(quote) = &view.fee_quote else {
+                            view.status = "Check this node's fee rates first.".into();
+                            cx.notify();
+                            return;
+                        };
+                        view.send_fee_rate.update(cx, |input, cx| {
+                            input.set_value(quote.baseline_shannons_per_kilo.to_string(), window, cx);
+                        });
+                        view.status = "Checked fee baseline copied into the unsigned transfer planner.".into();
+                        cx.notify();
+                    })),
+            )
             .child(Label::new(format!("Saved public accounts ({})", self.portfolio.accounts().len())))
             .children(account_buttons)
             .child(Label::new("Import a disposable testnet wallet (development preview)"))
