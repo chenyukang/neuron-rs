@@ -29,6 +29,11 @@ paid a 355-shannon fee. At indexer tips 23,328,781 and 23,328,782, the ACP
 lock held no live cells and the standard lock held the recovered output.
 Token deposits and withdrawals were not tested.
 
+On 2026-12-09, a public sender/receiver pair from receiving indexes 0 and 3
+derived the pinned testnet Cheque lock. An exact-lock indexer query at tip
+23,328,840 found no live cells. This verifies address derivation and read-only
+querying only; no Cheque transaction was created or claimed.
+
 | Step | Transaction hash | Block | Observed result |
 | --- | --- | ---: | --- |
 | Faucet funding | `0xfda9b52fc70b44b7bcc1e8dd1ccb4ff75e2e1cd561a47004e65d6cf6ff85ffc5` | 23317600 | Address 0 held 10,000 CKB |

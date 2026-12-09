@@ -17,6 +17,7 @@ mod account_history;
 mod account_inventory;
 mod acp;
 mod acp_tx;
+mod cheque;
 mod dao;
 mod descriptor;
 mod discovery;
@@ -48,6 +49,7 @@ pub use acp_tx::{
     sign_prepared_acp_deposit_from_master, sign_prepared_acp_withdrawal,
     sign_prepared_acp_withdrawal_from_master,
 };
+pub use cheque::{ChequeError, cheque_address};
 pub use dao::{
     DaoClaimError, DaoClaimRequest, DaoDepositError, DaoDepositRequest, DaoPrepareError,
     DaoPrepareRequest, PreparedDaoClaim, PreparedDaoDeposit, PreparedDaoWithdrawal,
