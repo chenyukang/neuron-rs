@@ -16,6 +16,14 @@ funding the address. The desktop input widget's internal text storage has not
 been independently reviewed for secret erasure; do not use this import flow
 for a wallet holding real funds. Live desktop acceptance remains pending.
 
+The desktop preview can also import a Neuron/Lumos v3 keystore into a separate
+testnet master-key vault. It leaves the original keystore untouched, stores
+the recovered public account, and asks for distinct old and new passwords.
+The new vault can be checked against its public identity using the backup
+recovery control. Keep the original keystore and its password until a copied
+new vault has passed an independent recovery drill. A master key cannot
+reconstruct the original mnemonic.
+
 The desktop preview can also save a plain CKB testnet transfer as an unsigned,
 portable JSON package. It derives the chosen receiving or change address from
 the selected public account, verifies the package against its parent

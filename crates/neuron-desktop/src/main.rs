@@ -30,7 +30,8 @@ use offline_sign::{read_plain_package, sign_plain_package};
 use offline_submit::{read_signed_package, submit_signed_package};
 use recovery::verify_recovery;
 use wallet_import::{
-    generate_testnet_post_quantum_key, import_testnet_mnemonic, import_testnet_post_quantum_key,
+    generate_testnet_post_quantum_key, import_testnet_legacy_keystore, import_testnet_mnemonic,
+    import_testnet_post_quantum_key,
 };
 use watch_store::{WatchPortfolio, WatchStore};
 
@@ -74,6 +75,11 @@ struct AppView {
     import_phrase: Entity<InputState>,
     import_password: Entity<InputState>,
     import_password_confirm: Entity<InputState>,
+    legacy_source_path: Entity<InputState>,
+    legacy_source_password: Entity<InputState>,
+    legacy_vault_path: Entity<InputState>,
+    legacy_new_password: Entity<InputState>,
+    legacy_new_password_confirm: Entity<InputState>,
     pq_vault_path: Entity<InputState>,
     pq_recovery_key: Entity<InputState>,
     pq_password: Entity<InputState>,
@@ -604,6 +610,73 @@ impl AppView {
                         }
                     }
                     Err(error) => view.status = format!("Could not import account: {error}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn import_legacy_keystore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.wallet_import_busy {
+            return;
+        }
+        let source = self.legacy_source_path.read(cx).value().to_string();
+        let destination = self.legacy_vault_path.read(cx).value().to_string();
+        let source_password =
+            Zeroizing::new(self.legacy_source_password.read(cx).value().to_string());
+        let new_password = Zeroizing::new(self.legacy_new_password.read(cx).value().to_string());
+        let confirmation = Zeroizing::new(
+            self.legacy_new_password_confirm
+                .read(cx)
+                .value()
+                .to_string(),
+        );
+        for field in [
+            &self.legacy_source_password,
+            &self.legacy_new_password,
+            &self.legacy_new_password_confirm,
+        ] {
+            field.update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        if !std::path::Path::new(&source).is_absolute()
+            || !std::path::Path::new(&destination).is_absolute()
+            || source == destination
+            || source_password.len() > 1024
+            || new_password.len() > 1024
+        {
+            self.status = "Enter distinct absolute source and new vault paths, with passwords of at most 1024 bytes.".into();
+            cx.notify();
+            return;
+        }
+        if new_password != confirmation {
+            self.status = "New vault passwords do not match. Enter all passwords again.".into();
+            cx.notify();
+            return;
+        }
+        self.wallet_import_busy = true;
+        self.status =
+            "Importing the Neuron keystore into a separate encrypted testnet vault...".into();
+        cx.notify();
+        let work = cx.background_executor().spawn(async move {
+            let descriptor = import_testnet_legacy_keystore(
+                std::path::Path::new(&source),
+                std::path::Path::new(&destination),
+                &source_password,
+                &new_password,
+            )?;
+            Ok::<_, String>((descriptor, destination))
+        });
+        cx.spawn_in(window, async move |view, cx| {
+            let result = work.await;
+            let _ = view.update_in(cx, |view, window, cx| {
+                view.wallet_import_busy = false;
+                match result {
+                    Ok((descriptor, vault_path)) => match view.select_imported_account(descriptor, window, cx) {
+                        Ok(()) => view.status = format!("Neuron keystore imported into {vault_path}. Keep the original keystore and password until an independent backup of the new vault passes recovery check. A mnemonic cannot be reconstructed from this key."),
+                        Err(error) => view.status = format!("Encrypted master-key vault created at {vault_path}, but the public account could not be saved: {error}. Keep the new vault and the original keystore."),
+                    },
+                    Err(error) => view.status = format!("Could not import Neuron keystore: {error}"),
                 }
                 cx.notify();
             });
@@ -1873,6 +1946,23 @@ impl Render for AppView {
                     .label("Import testnet wallet")
                     .on_click(cx.listener(|view, _, window, cx| view.import_mnemonic(window, cx))),
             )
+            .child(Label::new("Import a Neuron/Lumos v3 keystore (testnet preview)"))
+            .child(Label::new("The original keystore stays in place. The new encrypted vault contains its master key, not a recovery phrase."))
+            .child(Label::new("Original keystore file (absolute path)"))
+            .child(Input::new(&self.legacy_source_path).id("legacy-source-path"))
+            .child(Label::new("Original keystore password"))
+            .child(Input::new(&self.legacy_source_password).id("legacy-source-password"))
+            .child(Label::new("New encrypted vault file (absolute path)"))
+            .child(Input::new(&self.legacy_vault_path).id("legacy-vault-path"))
+            .child(Label::new("New vault password"))
+            .child(Input::new(&self.legacy_new_password).id("legacy-new-password"))
+            .child(Label::new("Confirm new vault password"))
+            .child(Input::new(&self.legacy_new_password_confirm).id("legacy-new-password-confirm"))
+            .child(
+                Button::new("import-legacy-keystore")
+                    .label("Import Neuron keystore")
+                    .on_click(cx.listener(|view, _, window, cx| view.import_legacy_keystore(window, cx))),
+            )
             .child(Label::new("Create or restore a post-quantum testnet account"))
             .child(Label::new("This key is separate from a Neuron mnemonic. Back up its encrypted vault and password before transferring funds."))
             .child(Label::new("Development preview: desktop input memory handling has not had an independent security review."))
@@ -2168,6 +2258,28 @@ fn main() {
                             .placeholder("Confirm password")
                             .masked(true)
                     });
+                    let legacy_source_path = cx.new(|cx| {
+                        InputState::new(window, cx).placeholder("/path/to/original-keystore.json")
+                    });
+                    let legacy_source_password = cx.new(|cx| {
+                        InputState::new(window, cx)
+                            .placeholder("Original keystore password")
+                            .masked(true)
+                    });
+                    let legacy_vault_path = cx.new(|cx| {
+                        InputState::new(window, cx)
+                            .placeholder("/path/to/new-master-key-vault.json")
+                    });
+                    let legacy_new_password = cx.new(|cx| {
+                        InputState::new(window, cx)
+                            .placeholder("New vault password")
+                            .masked(true)
+                    });
+                    let legacy_new_password_confirm = cx.new(|cx| {
+                        InputState::new(window, cx)
+                            .placeholder("Confirm new vault password")
+                            .masked(true)
+                    });
                     let pq_vault_path = cx.new(|cx| {
                         InputState::new(window, cx)
                             .placeholder("/path/to/new-post-quantum-vault.json")
@@ -2292,6 +2404,11 @@ fn main() {
                         import_phrase,
                         import_password,
                         import_password_confirm,
+                        legacy_source_path,
+                        legacy_source_password,
+                        legacy_vault_path,
+                        legacy_new_password,
+                        legacy_new_password_confirm,
                         pq_vault_path,
                         pq_recovery_key,
                         pq_password,
