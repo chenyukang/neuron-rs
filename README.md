@@ -20,9 +20,9 @@ The desktop preview can also save a plain CKB testnet transfer as an unsigned,
 portable JSON package. It derives the chosen receiving or change address from
 the selected public account, verifies the package against its parent
 transactions, and shows the exact amount, fee, and output count. The package is
-created exclusively with mode `0600` on Unix. Sign and submit it using the
-`offline-sign` and `offline-submit` CLI commands after separate review; the
-desktop does not broadcast it.
+created exclusively with mode `0600` on Unix. It can be signed and submitted
+through either the desktop preview or the `offline-sign` and `offline-submit`
+CLI commands after separate review.
 The planner also has a send-all mode for one selected address. It sweeps only
 mature plain CKB cells and records the resulting exact amount and fee in the
 same portable package. It does not sweep other HD addresses or asset and DAO
@@ -32,8 +32,7 @@ The desktop preview can load that unsigned package, verify its inputs and
 outputs, match its sender to the selected public account, and sign it with a
 mnemonic or imported master-key vault after the user types `SIGN`. The password
 field is masked and cleared after submission. The signed package is written
-exclusively; submission still requires the separate CLI command and its
-transaction review. Desktop secret input has not passed an independent memory
+exclusively. Desktop secret input has not passed an independent memory
 handling review, so this route is for disposable testnet wallets only.
 
 The desktop can also load the signed package, match its sender to the selected
@@ -56,7 +55,11 @@ separately backed-up 128-character recovery key. It validates the key, creates
 an exclusive encrypted vault, and stores only the public account in the
 portfolio. A saved post-quantum account can be copied into the plain CKB
 transfer planner as the receiver. A Neuron mnemonic cannot recover this key.
-Confirm the recovery backup independently before funding the address.
+The desktop can check a separately copied mnemonic, imported master-key, or
+post-quantum vault against the selected public account after a password unlock.
+It does not change the account or send a transaction. A test removes the
+original vault and verifies the copied backup. Keep the backup and password
+in separate safe places before funding the address.
 
 ## Build and run
 

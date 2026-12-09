@@ -21,12 +21,14 @@ mod message_actions;
 mod offline_plan;
 mod offline_sign;
 mod offline_submit;
+mod recovery;
 mod wallet_import;
 mod watch_store;
 use message_actions::{sign_testnet_message, verify_message};
 use offline_plan::{PlainPlanRequest, create_plain_plan};
 use offline_sign::{read_plain_package, sign_plain_package};
 use offline_submit::{read_signed_package, submit_signed_package};
+use recovery::verify_recovery;
 use wallet_import::{import_testnet_mnemonic, import_testnet_post_quantum_key};
 use watch_store::{WatchPortfolio, WatchStore};
 
@@ -75,6 +77,9 @@ struct AppView {
     pq_password: Entity<InputState>,
     pq_password_confirm: Entity<InputState>,
     wallet_import_busy: bool,
+    recovery_vault_path: Entity<InputState>,
+    recovery_password: Entity<InputState>,
+    recovery_busy: bool,
     send_receiver: Entity<InputState>,
     send_amount: Entity<InputState>,
     send_index: Entity<InputState>,
@@ -657,6 +662,48 @@ impl AppView {
                     },
                     Err(error) => view.status = format!("Could not restore post-quantum account: {error}"),
                 }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn check_backup_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.recovery_busy {
+            return;
+        }
+        let Some(descriptor) = self.descriptor.clone() else {
+            self.status = "Select the public account whose backup you want to check.".into();
+            cx.notify();
+            return;
+        };
+        let path = self.recovery_vault_path.read(cx).value().to_string();
+        let password = Zeroizing::new(self.recovery_password.read(cx).value().to_string());
+        self.recovery_password
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        if !std::path::Path::new(&path).is_absolute()
+            || password.is_empty()
+            || password.len() > 1024
+        {
+            self.status =
+                "Enter an absolute backup vault path and its password (at most 1024 bytes).".into();
+            cx.notify();
+            return;
+        }
+        self.recovery_busy = true;
+        self.status = "Checking the backup against the selected public account...".into();
+        cx.notify();
+        let work = cx.background_executor().spawn(async move {
+            verify_recovery(std::path::Path::new(&path), &password, &descriptor)
+        });
+        cx.spawn_in(window, async move |view, cx| {
+            let result = work.await;
+            let _ = view.update_in(cx, |view, _, cx| {
+                view.recovery_busy = false;
+                view.status = match result {
+                    Ok(()) => "Backup recovery check passed: this vault unlocks to the selected public account. Keep an independent offline copy of the backup and password.".into(),
+                    Err(error) => format!("Backup recovery check failed: {error}"),
+                };
                 cx.notify();
             });
         })
@@ -1788,6 +1835,17 @@ impl Render for AppView {
                     .label("Restore post-quantum testnet account")
                     .on_click(cx.listener(|view, _, window, cx| view.import_post_quantum_key(window, cx))),
             )
+            .child(Label::new("Check an independent encrypted vault backup"))
+            .child(Label::new("Select its public account first. This check unlocks the supplied backup and compares the recovered identity without changing the selected account."))
+            .child(Label::new("Backup vault file path (absolute path)"))
+            .child(Input::new(&self.recovery_vault_path).id("recovery-vault-path"))
+            .child(Label::new("Backup vault password"))
+            .child(Input::new(&self.recovery_password).id("recovery-password"))
+            .child(
+                Button::new("check-backup-recovery")
+                    .label("Check backup recovery")
+                    .on_click(cx.listener(|view, _, window, cx| view.check_backup_recovery(window, cx))),
+            )
             .child(Label::new("Public account descriptor file"))
             .child(Input::new(&self.descriptor_path).id("descriptor-path"))
             .child(
@@ -2070,6 +2128,14 @@ fn main() {
                             .placeholder("Confirm password")
                             .masked(true)
                     });
+                    let recovery_vault_path = cx.new(|cx| {
+                        InputState::new(window, cx).placeholder("/path/to/independent-backup.json")
+                    });
+                    let recovery_password = cx.new(|cx| {
+                        InputState::new(window, cx)
+                            .placeholder("Backup password")
+                            .masked(true)
+                    });
                     let send_receiver =
                         cx.new(|cx| InputState::new(window, cx).placeholder("ckt1..."));
                     let send_amount =
@@ -2172,6 +2238,9 @@ fn main() {
                         pq_password,
                         pq_password_confirm,
                         wallet_import_busy: false,
+                        recovery_vault_path,
+                        recovery_password,
+                        recovery_busy: false,
                         send_receiver,
                         send_amount,
                         send_index,
