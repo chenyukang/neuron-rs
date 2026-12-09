@@ -38,9 +38,9 @@ pub use discovery::{
     DiscoveryReport, UsedAddress, discover_account,
 };
 pub use indexer::{
-    AddressBalance, AddressHistory, AddressHistoryEntry, AddressInventory, CellKind, CellSummary,
-    DaoPhase, DaoPosition, DaoPositions, IndexerAddressSource, IndexerError, TokenBalance,
-    TokenKind,
+    AddressBalance, AddressHistory, AddressHistoryDetail, AddressHistoryDetails,
+    AddressHistoryEntry, AddressInventory, CapacityDirection, CellKind, CellSummary, DaoPhase,
+    DaoPosition, DaoPositions, IndexerAddressSource, IndexerError, TokenBalance, TokenKind,
 };
 pub use light::{LightClientAddressSource, LightClientError};
 pub use message::{

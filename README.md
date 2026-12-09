@@ -26,6 +26,7 @@ cargo run -p neuron-cli -- wallet descriptor /path/to/new-wallet.json --network 
 cargo run -p neuron-cli -- descriptor-address /path/to/public-account.json --index 0
 cargo run -p neuron-cli -- descriptor-scan /path/to/public-account.json --node-url http://127.0.0.1:8114
 cargo run -p neuron-cli -- descriptor-history /path/to/public-account.json --node-url http://127.0.0.1:8114 --index 0
+cargo run -p neuron-cli -- descriptor-history /path/to/public-account.json --node-url http://127.0.0.1:8114 --index 0 --max-entries 20 --details
 cargo run -p neuron-cli -- descriptor-dao /path/to/public-account.json --node-url http://127.0.0.1:8114 --index 0
 cargo run -p neuron-cli -- descriptor-inventory /path/to/public-account.json --node-url http://127.0.0.1:8114 --index 0
 cargo run -p neuron-cli -- descriptor-account-inventory /path/to/public-account.json --node-url http://127.0.0.1:8114
@@ -74,7 +75,7 @@ All wallet commands and `discover` are unreviewed development previews. **Use on
 
 `descriptor-account-inventory` discovers both Neuron HD branches, then sums the live capacity and recognized token balances across used addresses. It refuses an incomplete gap scan. The report includes each address's inventory and the minimum and maximum indexer tips seen. These sequential queries are **not an atomic chain snapshot**; a new block can arrive between addresses. It supports a single-address post-quantum descriptor as well.
 
-`descriptor-history` lists committed transactions matching one exact lock address, newest first, with the input and output indexes involving that lock. It does not include mempool transactions or calculate transferred amounts. The result reports whether the configured entry cap truncated the history. The query is bounded to the indexer's starting block height and checks that block's hash after scanning; normal new blocks can arrive without invalidating the result.
+`descriptor-history` lists committed transactions matching one exact lock address, newest first, with the input and output indexes involving that lock. With `--details`, it resolves up to 100 transactions and reports each lock's nominal CKB input, output, and signed net capacity delta. These are capacity movements, not token amounts or DAO compensation. It does not include mempool transactions. The result reports whether the configured entry cap truncated the history. The query is bounded to the indexer's starting block height and checks that block's hash after scanning; normal new blocks can arrive without invalidating the result.
 
 `transaction-status` checks one hash on a synced full node and reports pending, proposed, committed, rejected, or unknown. It preserves the node's rejection reason and checks the canonical block hash for a committed result. Unknown only means the selected node cannot currently find the transaction; it is not proof that a submission never reached the network.
 

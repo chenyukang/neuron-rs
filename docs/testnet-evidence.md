@@ -27,6 +27,10 @@ and a 468 shannon transaction fee. At inspection, the chain was in epoch
 immaturity error before signing or submission. The 180-epoch waiting period
 prevents a live claim test from completing on the same day.
 
+The detailed history query reconciled address 1's 100 CKB inflow and outflow,
+the post-quantum address's 1,000 CKB inflow and 50,000,008,304 shannon
+outflow, and the DAO preparation's 646 shannon net capacity decrease.
+
 This proves one funded testnet path for each submitted operation. It does not
 cover a mature DAO claim, mainnet signing, recovery from an independent
 backup, a second RPC implementation, desktop interaction, or a security

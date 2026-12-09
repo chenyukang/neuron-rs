@@ -1,5 +1,5 @@
 use crate::{AddressActivity, AddressActivitySource};
-use ckb_jsonrpc_types::{JsonBytes, OutPoint, ScriptHashType};
+use ckb_jsonrpc_types::{Either, JsonBytes, OutPoint, ScriptHashType, Status, TransactionView};
 use ckb_sdk::constants::DAO_TYPE_HASH;
 use ckb_sdk::rpc::ckb_indexer::{
     CellType, Order, ScriptType, SearchKey, SearchKeyFilter, SearchMode, Tx,
@@ -8,6 +8,7 @@ use ckb_sdk::rpc::{CkbRpcClient, IndexerRpcClient, RpcError};
 use ckb_sdk::types::{Address, NetworkType};
 use ckb_types::H256;
 use serde::Serialize;
+use std::collections::HashMap;
 use std::str::FromStr;
 use std::time::Duration;
 use thiserror::Error;
@@ -69,6 +70,22 @@ pub enum IndexerError {
     HistoryNotGrouped,
     #[error("Indexed history snapshot is no longer canonical; retry")]
     HistorySnapshotInvalidated,
+    #[error("Detailed history is limited to 100 transactions per query")]
+    DetailedHistoryLimit,
+    #[error("A committed history transaction or its parent output is unavailable")]
+    HistoryTransactionMissing,
+    #[error("The node and indexer disagree on a history transaction")]
+    HistoryTransactionMismatch,
+    #[error("A history transaction references an invalid input or output index")]
+    HistoryIndexOutOfRange,
+    #[error("History capacity arithmetic overflowed")]
+    HistoryCapacityOverflow,
+    #[error("CKB history RPC failed during {step}: {source}")]
+    HistoryRpc {
+        step: &'static str,
+        #[source]
+        source: Box<RpcError>,
+    },
     #[error("CKB RPC request failed: {0}")]
     Rpc(#[from] RpcError),
 }
@@ -241,7 +258,35 @@ pub struct AddressHistoryEntry {
 pub struct AddressHistory {
     pub entries: Vec<AddressHistoryEntry>,
     pub indexer_tip: u64,
+    pub indexer_tip_hash: H256,
     /// False means at least one more grouped transaction matched the lock.
+    pub complete: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CapacityDirection {
+    Inflow,
+    Outflow,
+    Neutral,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AddressHistoryDetail {
+    #[serde(flatten)]
+    pub entry: AddressHistoryEntry,
+    pub input_capacity_shannons: u64,
+    pub output_capacity_shannons: u64,
+    /// Signed nominal-capacity delta for this exact lock, including change.
+    pub net_capacity_delta_shannons: i128,
+    pub capacity_direction: CapacityDirection,
+    pub transaction_fee_shannons: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AddressHistoryDetails {
+    pub entries: Vec<AddressHistoryDetail>,
+    pub indexer_tip: u64,
     pub complete: bool,
 }
 
@@ -499,7 +544,11 @@ impl IndexerAddressSource {
         }
         let before = self
             .indexer
-            .get_indexer_tip()?
+            .get_indexer_tip()
+            .map_err(|source| IndexerError::HistoryRpc {
+                step: "indexer tip",
+                source: Box::new(source),
+            })?
             .ok_or(IndexerError::IndexerNotReady)?;
         let script: ckb_jsonrpc_types::Script = ckb_types::packed::Script::from(&address).into();
         let mut search = exact_lock_search(script);
@@ -521,12 +570,13 @@ impl IndexerAddressSource {
                 .saturating_sub(entries.len() as u32)
                 .saturating_add(1)
                 .min(100);
-            let page = self.indexer.get_transactions(
-                search.clone(),
-                Order::Desc,
-                limit.into(),
-                cursor.clone(),
-            )?;
+            let page = self
+                .indexer
+                .get_transactions(search.clone(), Order::Desc, limit.into(), cursor.clone())
+                .map_err(|source| IndexerError::HistoryRpc {
+                    step: "grouped transactions",
+                    source: Box::new(source),
+                })?;
             if page.objects.is_empty() {
                 break;
             }
@@ -545,15 +595,110 @@ impl IndexerAddressSource {
             }
             cursor = Some(page.last_cursor);
         }
-        let canonical_hash = self.node.get_block_hash(before.block_number)?;
+        let canonical_hash = self
+            .node
+            .get_block_hash(before.block_number)
+            .map_err(|source| IndexerError::HistoryRpc {
+                step: "canonical block check",
+                source: Box::new(source),
+            })?;
         if canonical_hash.as_ref() != Some(&before.block_hash) {
             return Err(IndexerError::HistorySnapshotInvalidated);
         }
         Ok(AddressHistory {
             entries,
             indexer_tip: before.block_number.value(),
+            indexer_tip_hash: before.block_hash,
             complete,
         })
+    }
+
+    /// Resolve nominal CKB capacity deltas for at most 100 committed
+    /// transactions at one exact lock. DAO compensation and token amounts are
+    /// not part of the delta; callers should label it as nominal capacity.
+    pub fn address_history_details(
+        &self,
+        address: &str,
+        max_entries: u32,
+    ) -> Result<AddressHistoryDetails, IndexerError> {
+        if max_entries > 100 {
+            return Err(IndexerError::DetailedHistoryLimit);
+        }
+        let history = self.address_history(address, max_entries)?;
+        let address = Address::from_str(address).map_err(|_| IndexerError::InvalidAddress)?;
+        let lock: ckb_jsonrpc_types::Script = ckb_types::packed::Script::from(&address).into();
+        let mut cache = HashMap::new();
+        let mut entries = Vec::with_capacity(history.entries.len());
+        for entry in history.entries {
+            let (tx, block_number, fee) =
+                self.committed_history_transaction(&mut cache, &entry.tx_hash)?;
+            if block_number != entry.block_number {
+                return Err(IndexerError::HistoryTransactionMismatch);
+            }
+            entries.push(history_detail_from_transaction(
+                entry,
+                &tx,
+                &lock,
+                fee,
+                |previous| {
+                    let (parent, _, _) =
+                        self.committed_history_transaction(&mut cache, &previous.tx_hash)?;
+                    parent
+                        .inner
+                        .outputs
+                        .get(previous.index.value() as usize)
+                        .cloned()
+                        .ok_or(IndexerError::HistoryIndexOutOfRange)
+                },
+            )?);
+        }
+        if self
+            .node
+            .get_block_hash(history.indexer_tip.into())?
+            .as_ref()
+            != Some(&history.indexer_tip_hash)
+        {
+            return Err(IndexerError::HistorySnapshotInvalidated);
+        }
+        Ok(AddressHistoryDetails {
+            entries,
+            indexer_tip: history.indexer_tip,
+            complete: history.complete,
+        })
+    }
+
+    fn committed_history_transaction(
+        &self,
+        cache: &mut HashMap<H256, (TransactionView, u64, Option<u64>)>,
+        hash: &H256,
+    ) -> Result<(TransactionView, u64, Option<u64>), IndexerError> {
+        if let Some(cached) = cache.get(hash) {
+            return Ok(cached.clone());
+        }
+        let response = self
+            .node
+            .get_transaction(hash.clone())?
+            .ok_or(IndexerError::HistoryTransactionMissing)?;
+        if response.tx_status.status != Status::Committed {
+            return Err(IndexerError::HistoryTransactionMismatch);
+        }
+        let number = response
+            .tx_status
+            .block_number
+            .ok_or(IndexerError::HistoryTransactionMissing)?
+            .value();
+        let transaction = response
+            .transaction
+            .ok_or(IndexerError::HistoryTransactionMissing)?;
+        let Either::Left(transaction) = transaction.inner else {
+            return Err(IndexerError::HistoryTransactionMissing);
+        };
+        if &transaction.hash != hash {
+            return Err(IndexerError::HistoryTransactionMismatch);
+        }
+        let resolved = (transaction, number, response.fee.map(|fee| fee.value()));
+        cache.insert(hash.clone(), resolved.clone());
+        Ok(resolved)
     }
 
     /// List live Nervos DAO cells under one exact lock script.
@@ -691,6 +836,61 @@ fn grouped_history_entry(transaction: Tx) -> Result<AddressHistoryEntry, Indexer
         block_number: transaction.block_number.value(),
         input_indices,
         output_indices,
+    })
+}
+
+fn history_detail_from_transaction(
+    entry: AddressHistoryEntry,
+    transaction: &TransactionView,
+    lock: &ckb_jsonrpc_types::Script,
+    fee: Option<u64>,
+    mut parent_output: impl FnMut(&OutPoint) -> Result<ckb_jsonrpc_types::CellOutput, IndexerError>,
+) -> Result<AddressHistoryDetail, IndexerError> {
+    let mut inputs = 0u64;
+    let mut outputs = 0u64;
+    for &index in &entry.input_indices {
+        let previous = &transaction
+            .inner
+            .inputs
+            .get(index as usize)
+            .ok_or(IndexerError::HistoryIndexOutOfRange)?
+            .previous_output;
+        let output = parent_output(previous)?;
+        if output.lock != *lock {
+            return Err(IndexerError::HistoryTransactionMismatch);
+        }
+        inputs = inputs
+            .checked_add(output.capacity.value())
+            .ok_or(IndexerError::HistoryCapacityOverflow)?;
+    }
+    for &index in &entry.output_indices {
+        let output = transaction
+            .inner
+            .outputs
+            .get(index as usize)
+            .ok_or(IndexerError::HistoryIndexOutOfRange)?;
+        if output.lock != *lock {
+            return Err(IndexerError::HistoryTransactionMismatch);
+        }
+        outputs = outputs
+            .checked_add(output.capacity.value())
+            .ok_or(IndexerError::HistoryCapacityOverflow)?;
+    }
+    let delta = i128::from(outputs) - i128::from(inputs);
+    let capacity_direction = if delta > 0 {
+        CapacityDirection::Inflow
+    } else if delta < 0 {
+        CapacityDirection::Outflow
+    } else {
+        CapacityDirection::Neutral
+    };
+    Ok(AddressHistoryDetail {
+        entry,
+        input_capacity_shannons: inputs,
+        output_capacity_shannons: outputs,
+        net_capacity_delta_shannons: delta,
+        capacity_direction,
+        transaction_fee_shannons: fee,
     })
 }
 
@@ -997,6 +1197,67 @@ mod tests {
         assert!(matches!(
             grouped_history_entry(ungrouped),
             Err(IndexerError::HistoryNotGrouped)
+        ));
+    }
+
+    #[test]
+    fn detailed_history_counts_change_and_rejects_mismatched_inputs() {
+        use ckb_types::prelude::*;
+
+        let address = "ckb1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqgedakp7g0hm0cdlq298xuyqpvl4ja0cfqhp5jft";
+        let lock: ckb_jsonrpc_types::Script =
+            ckb_types::packed::Script::from(&Address::from_str(address).unwrap()).into();
+        let out_point = ckb_types::packed::OutPoint::new_builder()
+            .tx_hash(ckb_types::packed::Byte32::zero())
+            .index(0u32)
+            .build();
+        let output = ckb_types::packed::CellOutput::new_builder()
+            .capacity(39u64)
+            .lock(ckb_types::packed::Script::from(
+                &Address::from_str(address).unwrap(),
+            ))
+            .build();
+        let tx = ckb_types::core::TransactionBuilder::default()
+            .input(ckb_types::packed::CellInput::new(out_point, 0))
+            .output(output)
+            .output_data(ckb_types::bytes::Bytes::new().pack())
+            .build();
+        let tx = TransactionView::from(tx);
+        let entry = AddressHistoryEntry {
+            tx_hash: tx.hash.clone(),
+            block_number: 1,
+            input_indices: vec![0],
+            output_indices: vec![0],
+        };
+        let previous = ckb_jsonrpc_types::CellOutput {
+            capacity: 100u64.into(),
+            lock: lock.clone(),
+            type_: None,
+        };
+        let detail = history_detail_from_transaction(entry.clone(), &tx, &lock, None, |_| {
+            Ok(previous.clone())
+        })
+        .unwrap();
+        assert_eq!(detail.net_capacity_delta_shannons, -61);
+        assert_eq!(detail.capacity_direction, CapacityDirection::Outflow);
+        assert!(matches!(
+            history_detail_from_transaction(
+                AddressHistoryEntry {
+                    input_indices: vec![1],
+                    ..entry.clone()
+                },
+                &tx,
+                &lock,
+                None,
+                |_| Ok(previous.clone()),
+            ),
+            Err(IndexerError::HistoryIndexOutOfRange)
+        ));
+        let mut wrong = previous;
+        wrong.lock.args = JsonBytes::from_vec(vec![1; 20]);
+        assert!(matches!(
+            history_detail_from_transaction(entry, &tx, &lock, None, |_| Ok(wrong.clone())),
+            Err(IndexerError::HistoryTransactionMismatch)
         ));
     }
 
