@@ -1,7 +1,8 @@
+use ckb_types::packed::OutPoint;
 use neuron_core::{
     AccountDescriptor, Branch, DescriptorNetwork, OfflinePlainReview, SendAllRequest,
-    TransferRequest, create_offline_plain_package, prepare_send_all_excluding,
-    prepare_transfer_excluding,
+    TransferRequest, create_offline_plain_package, prepare_send_all_selected,
+    prepare_transfer_selected,
 };
 use neuron_journal::CellProtection;
 use std::io::Write;
@@ -14,6 +15,7 @@ pub struct PlainPlanRequest<'a> {
     pub branch: Branch,
     pub index: u32,
     pub amount_shannons: Option<u64>,
+    pub selected_cells: &'a [OutPoint],
     pub fee_rate: u64,
     pub output: &'a Path,
 }
@@ -26,6 +28,7 @@ pub fn create_plain_plan(request: PlainPlanRequest<'_>) -> Result<OfflinePlainRe
         branch,
         index,
         amount_shannons,
+        selected_cells,
         fee_rate,
         output,
     } = request;
@@ -40,7 +43,7 @@ pub fn create_plain_plan(request: PlainPlanRequest<'_>) -> Result<OfflinePlainRe
         .map_err(|error| error.to_string())?;
     let excluded = CellProtection::open_local()?.excluded_outpoints("testnet")?;
     let prepared = match amount_shannons {
-        Some(amount_shannons) => prepare_transfer_excluding(
+        Some(amount_shannons) => prepare_transfer_selected(
             &TransferRequest {
                 node_url,
                 network: ckb_sdk::types::NetworkType::Testnet,
@@ -51,8 +54,9 @@ pub fn create_plain_plan(request: PlainPlanRequest<'_>) -> Result<OfflinePlainRe
                 max_fee_shannons: 100_000_000,
             },
             &excluded,
+            selected_cells,
         ),
-        None => prepare_send_all_excluding(
+        None => prepare_send_all_selected(
             &SendAllRequest {
                 node_url,
                 network: ckb_sdk::types::NetworkType::Testnet,
@@ -63,6 +67,7 @@ pub fn create_plain_plan(request: PlainPlanRequest<'_>) -> Result<OfflinePlainRe
                 max_cells: 100,
             },
             &excluded,
+            selected_cells,
         ),
     }
     .map_err(|error| error.to_string())?;

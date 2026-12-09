@@ -1,4 +1,5 @@
-use ckb_types::H256;
+use ckb_types::prelude::Pack;
+use ckb_types::{H256, packed::OutPoint};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::*;
 use gpui_kit::component::{
@@ -138,6 +139,7 @@ struct AppView {
     protected_cells: Vec<ProtectedCell>,
     cell_note: Entity<InputState>,
     cell_busy: bool,
+    selected_cells: Vec<OutPoint>,
     account_inventory: Option<AccountInventorySummary>,
     history: Option<AddressHistory>,
     account_history: Option<AccountHistory>,
@@ -534,7 +536,22 @@ impl AppView {
             return;
         }
         let branch = self.send_branch;
+        let selected_cells = self.selected_cells.clone();
+        if !selected_cells.is_empty()
+            && descriptor
+                .address(branch, index)
+                .ok()
+                .is_none_or(|sender| sender != self.address.read(cx).value().as_ref())
+        {
+            self.status = "Selected cells belong to a different address. Check that sender address and index again.".into();
+            cx.notify();
+            return;
+        }
         let node_url = self.node_url.read(cx).value().to_string();
+        let requested_url = node_url.clone();
+        let requested_address = self.address.read(cx).value().to_string();
+        let requested_descriptor = descriptor.to_json().unwrap_or_default();
+        let requested_selection = selected_cells.clone();
         self.plan_busy = true;
         self.plan_review = None;
         self.status = "Building a verifiable unsigned testnet transaction package...".into();
@@ -547,6 +564,7 @@ impl AppView {
                 branch,
                 index,
                 amount_shannons: amount,
+                selected_cells: &selected_cells,
                 fee_rate,
                 output: std::path::Path::new(&output),
             })
@@ -558,8 +576,17 @@ impl AppView {
                 view.plan_busy = false;
                 match result {
                     Ok((review, path)) => {
-                        view.plan_review = Some((review, path));
-                        view.status = "Unsigned plain CKB package saved. Review its full transaction before signing; no transaction was broadcast.".into();
+                        if view.node_url.read(cx).value().as_ref() != requested_url
+                            || view.address.read(cx).value().as_ref() != requested_address
+                            || view.descriptor.as_ref().and_then(|account| account.to_json().ok()).as_deref() != Some(requested_descriptor.as_str())
+                            || view.selected_cells != requested_selection
+                        {
+                            view.status = format!("Inputs changed while planning. Inspect the saved package at {path} before using it.");
+                        } else {
+                            view.plan_review = Some((review, path));
+                            view.selected_cells.clear();
+                            view.status = "Unsigned plain CKB package saved. Review its full transaction before signing; no transaction was broadcast.".into();
+                        }
                     }
                     Err(error) => view.status = format!("Could not plan transfer: {error}"),
                 }
@@ -1297,6 +1324,7 @@ impl AppView {
         self.balance = None;
         self.assets = None;
         self.protected_cells.clear();
+        self.selected_cells.clear();
         self.account_inventory = None;
         self.history = None;
         self.account_history = None;
@@ -1357,6 +1385,7 @@ impl AppView {
         cx.notify();
         let requested_address = address.clone();
         let requested_url = node_url.clone();
+        let selected_point = OutPoint::new(hash.clone().pack(), index);
         let work = cx.background_executor().spawn(async move {
             let store = CellProtection::open_local()?;
             if protect {
@@ -1387,6 +1416,9 @@ impl AppView {
                             && view.node_url.read(cx).value().as_ref() == requested_url
                         {
                             view.protected_cells = protected;
+                            if protect {
+                                view.selected_cells.retain(|point| point != &selected_point);
+                            }
                             view.status = if protect {
                                 "Cell protected locally. Wallet planners will skip it."
                             } else {
@@ -1405,6 +1437,26 @@ impl AppView {
             });
         })
         .detach();
+    }
+
+    fn toggle_selected_cell(&mut self, point: OutPoint, cx: &mut Context<Self>) {
+        if self.plan_busy {
+            self.status =
+                "Wait for the current plan to finish before changing cell selection.".into();
+            cx.notify();
+            return;
+        }
+        if let Some(position) = self.selected_cells.iter().position(|item| item == &point) {
+            self.selected_cells.remove(position);
+        } else {
+            self.selected_cells.push(point);
+        }
+        self.plan_review = None;
+        self.status = format!(
+            "{} plain cells selected for the next transfer plan.",
+            self.selected_cells.len()
+        );
+        cx.notify();
     }
 
     fn load_journal(&mut self, cx: &mut Context<Self>) {
@@ -1670,6 +1722,9 @@ impl AppView {
         let node_url = self.node_url.read(cx).value().to_string();
         let address = self.address.read(cx).value().to_string();
         let network = self.network;
+        if matches!(mode, ReadMode::Assets) {
+            self.selected_cells.clear();
+        }
         self.request_id = self.request_id.wrapping_add(1);
         let request_id = self.request_id;
         let requested_url = node_url.clone();
@@ -1726,6 +1781,7 @@ impl AppView {
                     view.balance = None;
                     view.assets = None;
                     view.protected_cells.clear();
+                    view.selected_cells.clear();
                     view.history = None;
                     view.dao = None;
                     view.discovery = None;
@@ -2372,23 +2428,47 @@ impl Render for AppView {
                         .cells
                         .iter()
                         .enumerate()
-                        .map(|(position, cell)| {
+                        .flat_map(|(position, cell)| {
                             let hash = cell.out_point.tx_hash.clone();
                             let index = cell.out_point.index.value();
                             let protected = self
                                 .protected_cells
                                 .iter()
                                 .any(|entry| entry.tx_hash == hash && entry.index == index);
-                            Button::new(format!("cell-protection-{position}"))
-                                .label(format!(
-                                    "{} {:#x}:{}",
-                                    if protected { "Unprotect" } else { "Protect" },
-                                    hash,
-                                    index
-                                ))
-                                .on_click(cx.listener(move |view, _, _, cx| {
-                                    view.update_cell_protection(hash.clone(), index, !protected, cx)
-                                }))
+                            let mut actions = vec![
+                                Button::new(format!("cell-protection-{position}"))
+                                    .label(format!(
+                                        "{} {:#x}:{}",
+                                        if protected { "Unprotect" } else { "Protect" },
+                                        hash,
+                                        index
+                                    ))
+                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                        view.update_cell_protection(
+                                            hash.clone(),
+                                            index,
+                                            !protected,
+                                            cx,
+                                        )
+                                    })),
+                            ];
+                            if matches!(cell.category, neuron_core::CellKind::Plain) && !protected {
+                                let point = OutPoint::from(cell.out_point.clone());
+                                let selected = self.selected_cells.contains(&point);
+                                actions.push(
+                                    Button::new(format!("cell-selection-{position}"))
+                                        .label(format!(
+                                            "{} {:#x}:{} for next plan",
+                                            if selected { "Remove" } else { "Select" },
+                                            cell.out_point.tx_hash,
+                                            index
+                                        ))
+                                        .on_click(cx.listener(move |view, _, _, cx| {
+                                            view.toggle_selected_cell(point.clone(), cx)
+                                        })),
+                                );
+                            }
+                            actions
                         })
                         .collect::<Vec<_>>()
                 })
@@ -2771,6 +2851,7 @@ impl Render for AppView {
             )
             .child(Label::new("Cell note for local protection (first saved address only)"))
             .child(Input::new(&self.cell_note).id("cell-note"))
+            .child(Label::new(format!("Selected plain cells for next plan: {} (none means automatic selection)", self.selected_cells.len())))
             .children(cell_buttons)
             .child(
                 Button::new("check-account-assets")
@@ -2978,6 +3059,7 @@ fn main() {
                                 view.balance = None;
                                 view.assets = None;
                                 view.protected_cells.clear();
+                                view.selected_cells.clear();
                                 view.account_inventory = None;
                                 view.history = None;
                                 view.account_history = None;
@@ -3002,6 +3084,7 @@ fn main() {
                                     view.balance = None;
                                     view.assets = None;
                                     view.protected_cells.clear();
+                                    view.selected_cells.clear();
                                     view.history = None;
                                     view.dao = None;
                                     view.status = "Address changed. Run a new check.".into();
@@ -3075,6 +3158,7 @@ fn main() {
                         protected_cells: Vec::new(),
                         cell_note,
                         cell_busy: false,
+                        selected_cells: Vec::new(),
                         account_inventory: None,
                         history: None,
                         account_history: None,
