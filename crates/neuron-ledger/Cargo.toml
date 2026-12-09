@@ -11,8 +11,13 @@ hid = ["dep:ledger-transport", "dep:ledger-transport-hid"]
 
 [dependencies]
 ckb-sdk = "5"
+ckb-types = "1"
 hex = "0.4"
 ledger-transport = { version = "0.11", optional = true }
 ledger-transport-hid = { version = "0.11", optional = true }
 secp256k1 = "0.30"
 thiserror.workspace = true
+
+[dev-dependencies]
+ckb-jsonrpc-types = "1"
+serde_json.workspace = true

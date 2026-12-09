@@ -5459,11 +5459,14 @@ dependencies = [
 name = "neuron-ledger"
 version = "0.1.0"
 dependencies = [
+ "ckb-jsonrpc-types",
  "ckb-sdk",
+ "ckb-types",
  "hex",
  "ledger-transport",
  "ledger-transport-hid",
  "secp256k1 0.30.0",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 

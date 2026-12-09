@@ -1,7 +1,7 @@
 # Ledger integration status
 
-The Rust `neuron-ledger` crate implements the public-key and personal-message
-APDUs used by Neuron's CKB Ledger integration. It has a mockable transport and
+The Rust `neuron-ledger` crate implements the public-key, personal-message, and
+annotated-transaction APDU framing used by Neuron's CKB Ledger integration. It has a mockable transport and
 an optional USB HID adapter. The optional CLI commands can count devices, read
 the app version and wallet ID, and derive the public address at
 `m/44'/309'/0'`.
@@ -15,10 +15,12 @@ mnemonic descriptor would show the wrong address. The CLI also has a testnet-onl
 to sign, and verifies the returned signature locally before printing it.
 Physical-device acceptance is still pending.
 
-The APDU format follows the [Magickbase CKB Ledger bindings](https://github.com/Magickbase/hw-app-ckb/tree/develop/src)
+The APDU and annotated Molecule format follow the [Magickbase CKB Ledger bindings](https://github.com/Magickbase/hw-app-ckb/tree/develop/src)
 at commit `78fd71b48b4f33881e4f3c3170eb1ef780c69713`. Mock tests check path
-serialization, public-key compression, status handling, and the final message
-chunk marker. `ledger-transport-hid` supplies USB framing when the `hid`
+serialization, public-key compression, status handling, and final message and
+transaction chunk markers. An 830-byte annotated transaction fixture generated
+by that pinned JavaScript binding matches the Rust serializer byte for byte.
+`ledger-transport-hid` supplies USB framing when the `hid`
 feature is enabled.
 
 ## Acceptance still required
@@ -26,11 +28,12 @@ feature is enabled.
 - Read the address on an actual Ledger with the CKB app open and compare it
   with the trusted device screen and Neuron.
 - Confirm the descriptor's address and wallet ID against a physical device.
-- Implement and independently review the annotated transaction format, device
-  confirmation, signature verification, and multisig/DAO interactions.
+- Integrate annotated transaction creation with a Ledger-specific planner,
+  verify the device's returned signature against the reviewed transaction,
+  and independently review device confirmation and multisig/DAO interactions.
 - Run transaction and message signing fixtures on a physical device. No Ledger
   device is available in this development environment, so those tests have
   not been performed.
 
-The Ledger path is a development preview. It does not support transaction
-signing or a connected desktop hardware account yet.
+The Ledger path is a development preview. It does not yet expose transaction
+signing in the CLI or a connected desktop hardware account.
