@@ -17,13 +17,14 @@ use neuron_core::{
     create_offline_plain_package, create_offline_post_quantum_package, discover_account, fee_quote,
     merge_account_dao, merge_account_history, merge_account_inventories,
     prepare_acp_creation_selected, prepare_acp_deposit, prepare_acp_sudt_deposit,
-    prepare_acp_sudt_withdrawal, prepare_acp_withdrawal, prepare_basic_sudt_cheque_claim,
+    prepare_acp_sudt_withdrawal, prepare_acp_withdrawal, prepare_acp_xudt_deposit,
+    prepare_acp_xudt_withdrawal, prepare_basic_sudt_acp_create, prepare_basic_sudt_cheque_claim,
     prepare_basic_sudt_cheque_issue, prepare_basic_sudt_cheque_withdrawal,
-    prepare_basic_sudt_issue, prepare_basic_sudt_transfer, prepare_basic_xudt_issue,
-    prepare_basic_xudt_transfer, prepare_dao_claim, prepare_dao_deposit, prepare_dao_withdrawal,
-    prepare_multisig_funding, prepare_multisig_transfer, prepare_post_quantum_transfer_excluding,
-    prepare_send_all_selected, prepare_transfer_selected, sign_neuron_message,
-    sign_neuron_message_from_master, sign_prepared_acp_deposit,
+    prepare_basic_sudt_issue, prepare_basic_sudt_transfer, prepare_basic_xudt_acp_create,
+    prepare_basic_xudt_issue, prepare_basic_xudt_transfer, prepare_dao_claim, prepare_dao_deposit,
+    prepare_dao_withdrawal, prepare_multisig_funding, prepare_multisig_transfer,
+    prepare_post_quantum_transfer_excluding, prepare_send_all_selected, prepare_transfer_selected,
+    sign_neuron_message, sign_neuron_message_from_master, sign_prepared_acp_deposit,
     sign_prepared_acp_deposit_from_master, sign_prepared_acp_withdrawal,
     sign_prepared_acp_withdrawal_from_master, sign_prepared_cheque_claim,
     sign_prepared_cheque_claim_from_master, sign_prepared_cheque_withdrawal,
@@ -604,6 +605,12 @@ enum WalletCommand {
     XudtIssueSign(TokenIssueArgs),
     /// Review, sign, and submit basic xUDT issuance on testnet.
     XudtIssueSend(TokenIssueArgs),
+    /// Plan the first basic xUDT ACP cell for a standard recipient.
+    AcpXudtCreatePlan(TokenTransferArgs),
+    /// Review and sign creation of a basic xUDT ACP cell.
+    AcpXudtCreateSign(TokenTransferArgs),
+    /// Create a basic xUDT ACP cell on testnet.
+    AcpXudtCreateSend(TokenTransferArgs),
     /// Plan a basic xUDT transfer between standard locks.
     XudtTransferPlan(TokenTransferArgs),
     /// Review and sign a basic xUDT transfer; never submits.
@@ -616,6 +623,12 @@ enum WalletCommand {
     SudtIssueSign(TokenIssueArgs),
     /// Review, sign, and submit basic sUDT issuance on testnet.
     SudtIssueSend(TokenIssueArgs),
+    /// Plan the first sUDT ACP cell for a standard recipient.
+    AcpSudtCreatePlan(TokenTransferArgs),
+    /// Review and sign creation of an sUDT ACP cell.
+    AcpSudtCreateSign(TokenTransferArgs),
+    /// Create an sUDT ACP cell on testnet.
+    AcpSudtCreateSend(TokenTransferArgs),
     /// Plan a basic sUDT transfer between standard locks.
     SudtTransferPlan(TokenTransferArgs),
     /// Review and sign a basic sUDT transfer; never submits.
@@ -652,6 +665,18 @@ enum WalletCommand {
     AcpSudtWithdrawSign(AcpSudtWithdrawArgs),
     /// Withdraw one typed ACP sUDT cell on testnet.
     AcpSudtWithdrawSend(AcpSudtWithdrawArgs),
+    /// Plan an xUDT deposit into an existing ACP token cell.
+    AcpXudtDepositPlan(TokenTransferArgs),
+    /// Review and sign an ACP xUDT deposit without broadcasting.
+    AcpXudtDepositSign(TokenTransferArgs),
+    /// Deposit basic xUDT units into an existing ACP token cell on testnet.
+    AcpXudtDepositSend(TokenTransferArgs),
+    /// Plan owner withdrawal of one typed ACP xUDT cell.
+    AcpXudtWithdrawPlan(AcpSudtWithdrawArgs),
+    /// Review and sign typed ACP xUDT owner withdrawal without broadcasting.
+    AcpXudtWithdrawSign(AcpSudtWithdrawArgs),
+    /// Withdraw one typed ACP xUDT cell on testnet.
+    AcpXudtWithdrawSend(AcpSudtWithdrawArgs),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -673,6 +698,13 @@ enum PlainTransferKind {
 enum TokenStandard {
     Sudt,
     Xudt,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TokenReceiverMode {
+    Standard,
+    Cheque,
+    Acp,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -2444,15 +2476,42 @@ fn run_wallet(command: WalletCommand) -> Result<(), String> {
         WalletCommand::XudtIssueSend(args) => {
             run_token_issue(args, TransferAction::Send, TokenStandard::Xudt)?
         }
-        WalletCommand::XudtTransferPlan(args) => {
-            run_token_transfer(args, TransferAction::Plan, TokenStandard::Xudt, false)?
-        }
-        WalletCommand::XudtTransferSign(args) => {
-            run_token_transfer(args, TransferAction::Sign, TokenStandard::Xudt, false)?
-        }
-        WalletCommand::XudtTransferSend(args) => {
-            run_token_transfer(args, TransferAction::Send, TokenStandard::Xudt, false)?
-        }
+        WalletCommand::AcpXudtCreatePlan(args) => run_token_transfer(
+            args,
+            TransferAction::Plan,
+            TokenStandard::Xudt,
+            TokenReceiverMode::Acp,
+        )?,
+        WalletCommand::AcpXudtCreateSign(args) => run_token_transfer(
+            args,
+            TransferAction::Sign,
+            TokenStandard::Xudt,
+            TokenReceiverMode::Acp,
+        )?,
+        WalletCommand::AcpXudtCreateSend(args) => run_token_transfer(
+            args,
+            TransferAction::Send,
+            TokenStandard::Xudt,
+            TokenReceiverMode::Acp,
+        )?,
+        WalletCommand::XudtTransferPlan(args) => run_token_transfer(
+            args,
+            TransferAction::Plan,
+            TokenStandard::Xudt,
+            TokenReceiverMode::Standard,
+        )?,
+        WalletCommand::XudtTransferSign(args) => run_token_transfer(
+            args,
+            TransferAction::Sign,
+            TokenStandard::Xudt,
+            TokenReceiverMode::Standard,
+        )?,
+        WalletCommand::XudtTransferSend(args) => run_token_transfer(
+            args,
+            TransferAction::Send,
+            TokenStandard::Xudt,
+            TokenReceiverMode::Standard,
+        )?,
         WalletCommand::SudtIssuePlan(args) => {
             run_token_issue(args, TransferAction::Plan, TokenStandard::Sudt)?
         }
@@ -2462,24 +2521,60 @@ fn run_wallet(command: WalletCommand) -> Result<(), String> {
         WalletCommand::SudtIssueSend(args) => {
             run_token_issue(args, TransferAction::Send, TokenStandard::Sudt)?
         }
-        WalletCommand::SudtTransferPlan(args) => {
-            run_token_transfer(args, TransferAction::Plan, TokenStandard::Sudt, false)?
-        }
-        WalletCommand::SudtTransferSign(args) => {
-            run_token_transfer(args, TransferAction::Sign, TokenStandard::Sudt, false)?
-        }
-        WalletCommand::SudtTransferSend(args) => {
-            run_token_transfer(args, TransferAction::Send, TokenStandard::Sudt, false)?
-        }
-        WalletCommand::ChequeIssuePlan(args) => {
-            run_token_transfer(args, TransferAction::Plan, TokenStandard::Sudt, true)?
-        }
-        WalletCommand::ChequeIssueSign(args) => {
-            run_token_transfer(args, TransferAction::Sign, TokenStandard::Sudt, true)?
-        }
-        WalletCommand::ChequeIssueSend(args) => {
-            run_token_transfer(args, TransferAction::Send, TokenStandard::Sudt, true)?
-        }
+        WalletCommand::AcpSudtCreatePlan(args) => run_token_transfer(
+            args,
+            TransferAction::Plan,
+            TokenStandard::Sudt,
+            TokenReceiverMode::Acp,
+        )?,
+        WalletCommand::AcpSudtCreateSign(args) => run_token_transfer(
+            args,
+            TransferAction::Sign,
+            TokenStandard::Sudt,
+            TokenReceiverMode::Acp,
+        )?,
+        WalletCommand::AcpSudtCreateSend(args) => run_token_transfer(
+            args,
+            TransferAction::Send,
+            TokenStandard::Sudt,
+            TokenReceiverMode::Acp,
+        )?,
+        WalletCommand::SudtTransferPlan(args) => run_token_transfer(
+            args,
+            TransferAction::Plan,
+            TokenStandard::Sudt,
+            TokenReceiverMode::Standard,
+        )?,
+        WalletCommand::SudtTransferSign(args) => run_token_transfer(
+            args,
+            TransferAction::Sign,
+            TokenStandard::Sudt,
+            TokenReceiverMode::Standard,
+        )?,
+        WalletCommand::SudtTransferSend(args) => run_token_transfer(
+            args,
+            TransferAction::Send,
+            TokenStandard::Sudt,
+            TokenReceiverMode::Standard,
+        )?,
+        WalletCommand::ChequeIssuePlan(args) => run_token_transfer(
+            args,
+            TransferAction::Plan,
+            TokenStandard::Sudt,
+            TokenReceiverMode::Cheque,
+        )?,
+        WalletCommand::ChequeIssueSign(args) => run_token_transfer(
+            args,
+            TransferAction::Sign,
+            TokenStandard::Sudt,
+            TokenReceiverMode::Cheque,
+        )?,
+        WalletCommand::ChequeIssueSend(args) => run_token_transfer(
+            args,
+            TransferAction::Send,
+            TokenStandard::Sudt,
+            TokenReceiverMode::Cheque,
+        )?,
         WalletCommand::ChequeClaimPlan(args) => run_cheque_claim(args, TransferAction::Plan)?,
         WalletCommand::ChequeClaimSign(args) => run_cheque_claim(args, TransferAction::Sign)?,
         WalletCommand::ChequeClaimSend(args) => run_cheque_claim(args, TransferAction::Send)?,
@@ -2487,22 +2582,40 @@ fn run_wallet(command: WalletCommand) -> Result<(), String> {
         WalletCommand::ChequeWithdrawSign(args) => run_cheque_withdraw(args, TransferAction::Sign)?,
         WalletCommand::ChequeWithdrawSend(args) => run_cheque_withdraw(args, TransferAction::Send)?,
         WalletCommand::AcpSudtDepositPlan(args) => {
-            run_acp_sudt_deposit(args, TransferAction::Plan)?
+            run_acp_token_deposit(args, TransferAction::Plan, TokenStandard::Sudt)?
         }
         WalletCommand::AcpSudtDepositSign(args) => {
-            run_acp_sudt_deposit(args, TransferAction::Sign)?
+            run_acp_token_deposit(args, TransferAction::Sign, TokenStandard::Sudt)?
         }
         WalletCommand::AcpSudtDepositSend(args) => {
-            run_acp_sudt_deposit(args, TransferAction::Send)?
+            run_acp_token_deposit(args, TransferAction::Send, TokenStandard::Sudt)?
         }
         WalletCommand::AcpSudtWithdrawPlan(args) => {
-            run_acp_sudt_withdraw(args, TransferAction::Plan)?
+            run_acp_token_withdraw(args, TransferAction::Plan, TokenStandard::Sudt)?
         }
         WalletCommand::AcpSudtWithdrawSign(args) => {
-            run_acp_sudt_withdraw(args, TransferAction::Sign)?
+            run_acp_token_withdraw(args, TransferAction::Sign, TokenStandard::Sudt)?
         }
         WalletCommand::AcpSudtWithdrawSend(args) => {
-            run_acp_sudt_withdraw(args, TransferAction::Send)?
+            run_acp_token_withdraw(args, TransferAction::Send, TokenStandard::Sudt)?
+        }
+        WalletCommand::AcpXudtDepositPlan(args) => {
+            run_acp_token_deposit(args, TransferAction::Plan, TokenStandard::Xudt)?
+        }
+        WalletCommand::AcpXudtDepositSign(args) => {
+            run_acp_token_deposit(args, TransferAction::Sign, TokenStandard::Xudt)?
+        }
+        WalletCommand::AcpXudtDepositSend(args) => {
+            run_acp_token_deposit(args, TransferAction::Send, TokenStandard::Xudt)?
+        }
+        WalletCommand::AcpXudtWithdrawPlan(args) => {
+            run_acp_token_withdraw(args, TransferAction::Plan, TokenStandard::Xudt)?
+        }
+        WalletCommand::AcpXudtWithdrawSign(args) => {
+            run_acp_token_withdraw(args, TransferAction::Sign, TokenStandard::Xudt)?
+        }
+        WalletCommand::AcpXudtWithdrawSend(args) => {
+            run_acp_token_withdraw(args, TransferAction::Send, TokenStandard::Xudt)?
         }
     }
     Ok(())
@@ -3399,16 +3512,24 @@ fn run_token_issue(
     Ok(())
 }
 
-fn run_acp_sudt_withdraw(args: AcpSudtWithdrawArgs, action: TransferAction) -> Result<(), String> {
+fn run_acp_token_withdraw(
+    args: AcpSudtWithdrawArgs,
+    action: TransferAction,
+    standard: TokenStandard,
+) -> Result<(), String> {
     if action != TransferAction::Plan && matches!(args.network, Network::Mainnet) {
-        return Err(
-            "ACP sUDT withdrawal signing is limited to testnet until security review".into(),
-        );
+        return Err(format!(
+            "ACP {} withdrawal signing is limited to testnet until security review",
+            standard.label()
+        ));
     }
     if action != TransferAction::Plan
         && (!std::io::stdin().is_terminal() || !std::io::stdout().is_terminal())
     {
-        return Err("An interactive terminal is required to review an ACP sUDT withdrawal".into());
+        return Err(format!(
+            "An interactive terminal is required to review an ACP {} withdrawal",
+            standard.label()
+        ));
     }
     let network = args.network.into();
     let password = Zeroizing::new(
@@ -3422,7 +3543,7 @@ fn run_acp_sudt_withdraw(args: AcpSudtWithdrawArgs, action: TransferAction) -> R
         .address(args.owner_branch.into(), args.owner_index, network)
         .map_err(|error| error.to_string())?;
     let acp = acp_address_for_standard(&owner).map_err(|error| error.to_string())?;
-    let prepared = prepare_acp_sudt_withdrawal(&AcpSudtWithdrawRequest {
+    let request = AcpSudtWithdrawRequest {
         node_url: &args.node_url,
         network,
         owner: &owner,
@@ -3430,14 +3551,18 @@ fn run_acp_sudt_withdraw(args: AcpSudtWithdrawArgs, action: TransferAction) -> R
         fee_rate: args.fee_rate,
         max_fee_shannons: args.max_fee_shannons,
         max_cells: args.max_cells,
-    })
+    };
+    let prepared = match standard {
+        TokenStandard::Sudt => prepare_acp_sudt_withdrawal(&request),
+        TokenStandard::Xudt => prepare_acp_xudt_withdrawal(&request),
+    }
     .map_err(|error| error.to_string())?;
     CellProtection::open_local()?
         .ensure_unprotected(network_name(args.network), &prepared.transaction())?;
     println!(
         "{}",
         serde_json::to_string_pretty(&serde_json::json!({
-            "action": "acp_withdraw_sudt",
+            "action": format!("acp_withdraw_{}", standard.label().to_lowercase()),
             "network": network_name(args.network),
             "owner": owner,
             "acp_address": acp,
@@ -3454,7 +3579,7 @@ fn run_acp_sudt_withdraw(args: AcpSudtWithdrawArgs, action: TransferAction) -> R
     if action == TransferAction::Plan {
         return Ok(());
     }
-    confirm_dao_action(action, "ACP sUDT withdrawal")?;
+    confirm_dao_action(action, &format!("ACP {} withdrawal", standard.label()))?;
     let signed = match secret {
         NeuronSecret::Mnemonic(phrase) => sign_prepared_acp_withdrawal(
             prepared,
@@ -3483,7 +3608,12 @@ fn run_acp_sudt_withdraw(args: AcpSudtWithdrawArgs, action: TransferAction) -> R
     .map_err(|error| error.to_string())?;
     let cycles = node
         .estimate_cycles(signed.transaction.inner.clone())
-        .map_err(|error| format!("Signed ACP sUDT withdrawal failed script validation: {error}"))?;
+        .map_err(|error| {
+            format!(
+                "Signed ACP {} withdrawal failed script validation: {error}",
+                standard.label()
+            )
+        })?;
     if action == TransferAction::Send {
         CellProtection::open_local()?
             .ensure_unprotected(network_name(args.network), &signed.transaction)?;
@@ -3503,14 +3633,24 @@ fn run_acp_sudt_withdraw(args: AcpSudtWithdrawArgs, action: TransferAction) -> R
     Ok(())
 }
 
-fn run_acp_sudt_deposit(args: TokenTransferArgs, action: TransferAction) -> Result<(), String> {
+fn run_acp_token_deposit(
+    args: TokenTransferArgs,
+    action: TransferAction,
+    standard: TokenStandard,
+) -> Result<(), String> {
     if action != TransferAction::Plan && matches!(args.network, Network::Mainnet) {
-        return Err("ACP sUDT deposit signing is limited to testnet until security review".into());
+        return Err(format!(
+            "ACP {} deposit signing is limited to testnet until security review",
+            standard.label()
+        ));
     }
     if action != TransferAction::Plan
         && (!std::io::stdin().is_terminal() || !std::io::stdout().is_terminal())
     {
-        return Err("An interactive terminal is required to review an ACP sUDT deposit".into());
+        return Err(format!(
+            "An interactive terminal is required to review an ACP {} deposit",
+            standard.label()
+        ));
     }
     let network = args.network.into();
     let password = Zeroizing::new(
@@ -3524,7 +3664,7 @@ fn run_acp_sudt_deposit(args: TokenTransferArgs, action: TransferAction) -> Resu
         .address(args.sender_branch.into(), args.sender_index, network)
         .map_err(|error| error.to_string())?;
     let acp = acp_address_for_standard(&args.receiver).map_err(|error| error.to_string())?;
-    let prepared = prepare_acp_sudt_deposit(&AcpSudtDepositRequest {
+    let request = AcpSudtDepositRequest {
         node_url: &args.node_url,
         network,
         sender: &sender,
@@ -3534,14 +3674,18 @@ fn run_acp_sudt_deposit(args: TokenTransferArgs, action: TransferAction) -> Resu
         fee_rate: args.fee_rate,
         max_fee_shannons: args.max_fee_shannons,
         max_cells: args.max_cells,
-    })
+    };
+    let prepared = match standard {
+        TokenStandard::Sudt => prepare_acp_sudt_deposit(&request),
+        TokenStandard::Xudt => prepare_acp_xudt_deposit(&request),
+    }
     .map_err(|error| error.to_string())?;
     CellProtection::open_local()?
         .ensure_unprotected(network_name(args.network), &prepared.transaction())?;
     println!(
         "{}",
         serde_json::to_string_pretty(&serde_json::json!({
-            "action": "acp_deposit_sudt",
+            "action": format!("acp_deposit_{}", standard.label().to_lowercase()),
             "network": network_name(args.network),
             "sender": sender,
             "recipient": args.receiver,
@@ -3560,7 +3704,7 @@ fn run_acp_sudt_deposit(args: TokenTransferArgs, action: TransferAction) -> Resu
     if action == TransferAction::Plan {
         return Ok(());
     }
-    confirm_dao_action(action, "ACP sUDT deposit")?;
+    confirm_dao_action(action, &format!("ACP {} deposit", standard.label()))?;
     let signed = match secret {
         NeuronSecret::Mnemonic(phrase) => sign_prepared_acp_deposit(
             prepared,
@@ -3589,7 +3733,12 @@ fn run_acp_sudt_deposit(args: TokenTransferArgs, action: TransferAction) -> Resu
     .map_err(|error| error.to_string())?;
     let cycles = node
         .estimate_cycles(signed.transaction.inner.clone())
-        .map_err(|error| format!("Signed ACP sUDT deposit failed script validation: {error}"))?;
+        .map_err(|error| {
+            format!(
+                "Signed ACP {} deposit failed script validation: {error}",
+                standard.label()
+            )
+        })?;
     if action == TransferAction::Send {
         CellProtection::open_local()?
             .ensure_unprotected(network_name(args.network), &signed.transaction)?;
@@ -3837,7 +3986,7 @@ fn run_token_transfer(
     args: TokenTransferArgs,
     action: TransferAction,
     standard: TokenStandard,
-    cheque_issue: bool,
+    mode: TokenReceiverMode,
 ) -> Result<(), String> {
     if action != TransferAction::Plan && matches!(args.network, Network::Mainnet) {
         return Err(format!(
@@ -3864,10 +4013,14 @@ fn run_token_transfer(
     let sender = account
         .address(args.sender_branch.into(), args.sender_index, network)
         .map_err(|error| error.to_string())?;
-    let receiver = if cheque_issue {
-        cheque_address(&sender, &args.receiver).map_err(|error| error.to_string())?
-    } else {
-        args.receiver.clone()
+    let receiver = match mode {
+        TokenReceiverMode::Standard => args.receiver.clone(),
+        TokenReceiverMode::Cheque => {
+            cheque_address(&sender, &args.receiver).map_err(|error| error.to_string())?
+        }
+        TokenReceiverMode::Acp => {
+            acp_address_for_standard(&args.receiver).map_err(|error| error.to_string())?
+        }
     };
     let request = XudtTransferRequest {
         node_url: &args.node_url,
@@ -3880,11 +4033,21 @@ fn run_token_transfer(
         max_fee_shannons: args.max_fee_shannons,
         max_cells: args.max_cells,
     };
-    let prepared = match (standard, cheque_issue) {
-        (TokenStandard::Sudt, true) => prepare_basic_sudt_cheque_issue(&request, &args.receiver),
-        (TokenStandard::Sudt, false) => prepare_basic_sudt_transfer(&request),
-        (TokenStandard::Xudt, false) => prepare_basic_xudt_transfer(&request),
-        (TokenStandard::Xudt, true) => unreachable!("only sUDT Cheque commands use this mode"),
+    let prepared = match (standard, mode) {
+        (TokenStandard::Sudt, TokenReceiverMode::Cheque) => {
+            prepare_basic_sudt_cheque_issue(&request, &args.receiver)
+        }
+        (TokenStandard::Sudt, TokenReceiverMode::Acp) => {
+            prepare_basic_sudt_acp_create(&request, &args.receiver)
+        }
+        (TokenStandard::Xudt, TokenReceiverMode::Acp) => {
+            prepare_basic_xudt_acp_create(&request, &args.receiver)
+        }
+        (TokenStandard::Sudt, TokenReceiverMode::Standard) => prepare_basic_sudt_transfer(&request),
+        (TokenStandard::Xudt, TokenReceiverMode::Standard) => prepare_basic_xudt_transfer(&request),
+        (TokenStandard::Xudt, TokenReceiverMode::Cheque) => {
+            unreachable!("only sUDT Cheque commands use this mode")
+        }
     }
     .map_err(|error| error.to_string())?;
     CellProtection::open_local()?
@@ -3892,11 +4055,16 @@ fn run_token_transfer(
     println!(
         "{}",
         serde_json::to_string_pretty(&serde_json::json!({
-            "action": if cheque_issue { "cheque_issue_sudt".to_owned() } else { standard.action("transfer_basic") },
+            "action": match mode {
+                TokenReceiverMode::Standard => standard.action("transfer_basic"),
+                TokenReceiverMode::Cheque => "cheque_issue_sudt".to_owned(),
+                TokenReceiverMode::Acp => format!("acp_{}_create", standard.label().to_ascii_lowercase()),
+            },
             "network": match args.network { Network::Mainnet => "mainnet", Network::Testnet => "testnet" },
             "sender": sender,
             "receiver": receiver,
-            "cheque_recipient": if cheque_issue { Some(&args.receiver) } else { None },
+            "cheque_recipient": if mode == TokenReceiverMode::Cheque { Some(&args.receiver) } else { None },
+            "standard_recipient": if mode == TokenReceiverMode::Standard { None } else { Some(&args.receiver) },
             "amount": args.amount.to_string(),
             "type_args": args.type_args,
             "fee_shannons": prepared.fee_shannons,
@@ -3913,10 +4081,10 @@ fn run_token_transfer(
     }
     confirm_dao_action(
         action,
-        if cheque_issue {
-            "sUDT Cheque issue"
-        } else {
-            "token transfer"
+        match mode {
+            TokenReceiverMode::Standard => "token transfer",
+            TokenReceiverMode::Cheque => "sUDT Cheque issue",
+            TokenReceiverMode::Acp => "ACP token cell creation",
         },
     )?;
     let signed = match secret {

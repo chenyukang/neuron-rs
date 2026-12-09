@@ -117,6 +117,26 @@ plain CKB input. At indexer tip 23,330,335, the ACP lock held no live cells
 and receiving index 4 held one fifteen-unit standard sUDT cell. The typed
 cell kept its 142 CKB capacity; its token amount was unchanged.
 
+The same disposable wallet exercised the basic xUDT ACP path on 2026-12-09.
+Creation of a first typed ACP cell transferred 100 units from receiving
+index 0 to the derived ACP lock of index 4. Transaction
+`0xfe17c90755b9d67a2154d41a0ea8882c13f9690824c7935834487ccb52cdc327`
+committed in block 23,330,450 with a 872-shannon fee after node validation
+at 1,671,205 cycles. The new ACP cell occupied 146 CKB. A direct deposit of
+10 more units consumed and recreated that cell at the same capacity;
+transaction
+`0x5a1fd507e9fa0da06f55b091290fca4da62dd6e6c8642d2fdd367a29bcd862fe`
+committed in block 23,330,484 with a 961-shannon fee and 1,687,793
+validated script cycles. Full owner withdrawal moved 110 units and the
+146 CKB typed cell to index 4's standard lock. Transaction
+`0xa44b859626c40e11ea56ea2a3b19df87b2f6e7a52860111593a3efa85ef132c2`
+committed in block 23,330,515 with a 780-shannon fee and 3,297,538
+validated script cycles. At indexer tip 23,330,520, the ACP lock was empty,
+index 4 held 110 xUDT units, and index 0 held 749,890. Together with the
+unchanged 250,000 units at index 3, this preserves the issued 1,000,000
+units. The temporary public RPC failed once before the deposit review was
+shown; a fresh plan then succeeded without a duplicate submission.
+
 | Step | Transaction hash | Block | Observed result |
 | --- | --- | ---: | --- |
 | Faucet funding | `0xfda9b52fc70b44b7bcc1e8dd1ccb4ff75e2e1cd561a47004e65d6cf6ff85ffc5` | 23317600 | Address 0 held 10,000 CKB |

@@ -48,7 +48,8 @@ pub use account_inventory::{
 pub use acp::{AcpError, acp_address_for_standard};
 pub use acp_token_tx::{
     AcpSudtDepositError, AcpSudtDepositRequest, AcpSudtWithdrawError, AcpSudtWithdrawRequest,
-    prepare_acp_sudt_deposit, prepare_acp_sudt_withdrawal,
+    prepare_acp_sudt_deposit, prepare_acp_sudt_withdrawal, prepare_acp_xudt_deposit,
+    prepare_acp_xudt_withdrawal,
 };
 pub use acp_tx::{
     prepare_acp_deposit, prepare_acp_withdrawal, sign_prepared_acp_deposit,
@@ -125,9 +126,9 @@ pub use transfer::{
 };
 pub use xudt::{
     XudtError, XudtIssueRequest, XudtTransferRequest, basic_sudt_type, basic_sudt_type_from_args,
-    basic_xudt_type, basic_xudt_type_from_args, prepare_basic_sudt_cheque_issue,
-    prepare_basic_sudt_issue, prepare_basic_sudt_transfer, prepare_basic_xudt_issue,
-    prepare_basic_xudt_transfer,
+    basic_xudt_type, basic_xudt_type_from_args, prepare_basic_sudt_acp_create,
+    prepare_basic_sudt_cheque_issue, prepare_basic_sudt_issue, prepare_basic_sudt_transfer,
+    prepare_basic_xudt_acp_create, prepare_basic_xudt_issue, prepare_basic_xudt_transfer,
 };
 
 pub const NEURON_ACCOUNT_PATH: &str = "m/44'/309'/0'";
