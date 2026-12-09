@@ -21,6 +21,8 @@ pub enum LightClientError {
     WrongNetwork,
     #[error("Address is invalid or belongs to a different network")]
     InvalidAddress,
+    #[error("At most 2,000 light-client scripts can be registered in one batch")]
+    TooManyScripts,
     #[error("Address script has not been registered with the light client")]
     ScriptNotRegistered,
     #[error("Address script was registered after genesis; recovery history may be incomplete")]
@@ -63,24 +65,48 @@ impl LightClientAddressSource {
     /// This can trigger a long historical filter sync; `activity` will report
     /// `ScriptSyncing` until coverage reaches the current tip.
     pub fn register_address(&self, address: &str) -> Result<(), LightClientError> {
-        let script = self.script_for(address)?;
-        let existing = self.client.get_scripts()?;
-        if existing.iter().any(|status| {
-            matches!(status.script_type, ScriptType::Lock)
-                && status.script == script
-                && status.block_number.value() == 0
-        }) {
-            return Ok(());
+        self.register_addresses(&[address.to_owned()]).map(|_| ())
+    }
+
+    /// Register a bounded recovery window in one partial update. Existing
+    /// unrelated filters remain intact; already registered genesis scripts
+    /// are skipped, and late-start scripts are reset to genesis.
+    pub fn register_addresses(&self, addresses: &[String]) -> Result<usize, LightClientError> {
+        if addresses.len() > 2_000 {
+            return Err(LightClientError::TooManyScripts);
         }
-        self.client.set_scripts(
-            vec![ScriptStatus {
+        let mut scripts = Vec::with_capacity(addresses.len());
+        for address in addresses {
+            let script = self.script_for(address)?;
+            if !scripts.contains(&script) {
+                scripts.push(script);
+            }
+        }
+        if scripts.is_empty() {
+            return Ok(0);
+        }
+        let existing = self.client.get_scripts()?;
+        let mut pending = Vec::new();
+        for script in scripts {
+            if existing.iter().any(|status| {
+                matches!(status.script_type, ScriptType::Lock)
+                    && status.script == script
+                    && status.block_number.value() == 0
+            }) {
+                continue;
+            }
+            pending.push(ScriptStatus {
                 script,
                 script_type: ScriptType::Lock,
                 block_number: 0u64.into(),
-            }],
-            Some(SetScriptsCommand::Partial),
-        )?;
-        Ok(())
+            });
+        }
+        let count = pending.len();
+        if count != 0 {
+            self.client
+                .set_scripts(pending, Some(SetScriptsCommand::Partial))?;
+        }
+        Ok(count)
     }
 
     fn script_for(&self, value: &str) -> Result<ckb_jsonrpc_types::Script, LightClientError> {
@@ -141,6 +167,7 @@ impl AddressActivitySource for LightClientAddressSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Branch, NeuronAccount};
     use serde_json::json;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
@@ -207,6 +234,84 @@ mod tests {
             source.activity(ADDRESS),
             Err(LightClientError::ScriptStartTooLate)
         ));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn batch_registration_preserves_existing_filters_and_rejects_bad_input_before_rpc() {
+        let account = NeuronAccount::from_mnemonic("abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about").unwrap();
+        let first = account
+            .address(Branch::Receiving, 0, NetworkType::Testnet)
+            .unwrap();
+        let second = account
+            .address(Branch::Change, 0, NetworkType::Testnet)
+            .unwrap();
+        let first_script: ckb_jsonrpc_types::Script =
+            ckb_types::packed::Script::from(&Address::from_str(&first).unwrap()).into();
+        let second_script: ckb_jsonrpc_types::Script =
+            ckb_types::packed::Script::from(&Address::from_str(&second).unwrap()).into();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            for index in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let request = {
+                    let mut reader = BufReader::new(&mut stream);
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    let mut length = 0;
+                    loop {
+                        line.clear();
+                        reader.read_line(&mut line).unwrap();
+                        if line == "\r\n" {
+                            break;
+                        }
+                        if let Some(value) =
+                            line.to_ascii_lowercase().strip_prefix("content-length:")
+                        {
+                            length = value.trim().parse().unwrap();
+                        }
+                    }
+                    let mut body = vec![0; length];
+                    reader.read_exact(&mut body).unwrap();
+                    serde_json::from_slice::<serde_json::Value>(&body).unwrap()
+                };
+                let result = if index == 0 {
+                    assert_eq!(request["method"], "get_scripts");
+                    json!([{"script": first_script, "script_type": "lock", "block_number": "0x0"}])
+                } else {
+                    assert_eq!(request["method"], "set_scripts");
+                    assert_eq!(request["params"][1], "partial");
+                    assert_eq!(request["params"][0].as_array().unwrap().len(), 1);
+                    assert_eq!(request["params"][0][0]["script"], json!(second_script));
+                    assert_eq!(request["params"][0][0]["block_number"], "0x0");
+                    serde_json::Value::Null
+                };
+                let response =
+                    json!({"jsonrpc": "2.0", "id": request["id"], "result": result}).to_string();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    response.len(),
+                    response
+                )
+                .unwrap();
+            }
+        });
+        let source = LightClientAddressSource {
+            client: LightClientRpcClient::new(&url),
+            network: NetworkType::Testnet,
+        };
+        assert!(matches!(
+            source.register_addresses(&[first.clone(), "not an address".into()]),
+            Err(LightClientError::InvalidAddress)
+        ));
+        assert_eq!(
+            source
+                .register_addresses(&[first, second.clone(), second])
+                .unwrap(),
+            1
+        );
         server.join().unwrap();
     }
 }

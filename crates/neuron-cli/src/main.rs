@@ -322,6 +322,24 @@ enum LightCommand {
         #[arg(long)]
         address: String,
     },
+    /// Register both HD branches of a public Neuron account from genesis.
+    RegisterAccount {
+        descriptor: PathBuf,
+        #[arg(long)]
+        node_url: String,
+        #[arg(long, default_value_t = 20)]
+        addresses_per_branch: u32,
+    },
+    /// Discover a previously registered, fully indexed Neuron account.
+    DiscoverAccount {
+        descriptor: PathBuf,
+        #[arg(long)]
+        node_url: String,
+        #[arg(long, default_value_t = 20)]
+        gap_limit: u32,
+        #[arg(long, default_value_t = 20)]
+        max_addresses_per_branch: u32,
+    },
     /// Read activity only after the address is registered and fully indexed.
     Activity {
         #[arg(long)]
@@ -1567,6 +1585,93 @@ fn run_light(command: LightCommand) -> Result<(), String> {
                 }))
                 .map_err(|error| error.to_string())?
             );
+        }
+        LightCommand::RegisterAccount {
+            descriptor,
+            node_url,
+            addresses_per_branch,
+        } => {
+            if !(1..=1_000).contains(&addresses_per_branch) {
+                return Err("Register between 1 and 1,000 addresses per branch".into());
+            }
+            let descriptor = load_descriptor(&descriptor)?;
+            if descriptor
+                .neuron_account()
+                .map_err(|error| error.to_string())?
+                .is_none()
+            {
+                return Err(
+                    "Light-client account registration requires a Neuron HD descriptor".into(),
+                );
+            }
+            let mut addresses = Vec::with_capacity(addresses_per_branch as usize * 2);
+            for branch in [Branch::Receiving, Branch::Change] {
+                for index in 0..addresses_per_branch {
+                    addresses.push(
+                        descriptor
+                            .address(branch, index)
+                            .map_err(|error| error.to_string())?,
+                    );
+                }
+            }
+            let source = LightClientAddressSource::connect(&node_url, descriptor.network().into())
+                .map_err(|error| error.to_string())?;
+            let updated = source
+                .register_addresses(&addresses)
+                .map_err(|error| error.to_string())?;
+            println!(
+                "Registered or checked {} addresses across both branches; {} new or late-start scripts were set from genesis. Wait for light-client indexing before discovery.",
+                addresses.len(),
+                updated
+            );
+        }
+        LightCommand::DiscoverAccount {
+            descriptor,
+            node_url,
+            gap_limit,
+            max_addresses_per_branch,
+        } => {
+            if gap_limit == 0 || !(1..=1_000).contains(&max_addresses_per_branch) {
+                return Err(
+                    "Use a positive gap limit and an address cap of 1 to 1,000 per branch".into(),
+                );
+            }
+            let descriptor = load_descriptor(&descriptor)?;
+            let account = descriptor
+                .neuron_account()
+                .map_err(|error| error.to_string())?
+                .ok_or("Light-client account discovery requires a Neuron HD descriptor")?;
+            let source = LightClientAddressSource::connect(&node_url, descriptor.network().into())
+                .map_err(|error| error.to_string())?;
+            let report = discover_account(
+                &account,
+                &source,
+                descriptor.network().into(),
+                DiscoveryOptions {
+                    gap_limit,
+                    max_addresses_per_branch,
+                },
+            )
+            .map_err(|error| error.to_string())?;
+            for branch in [&report.receiving, &report.change] {
+                println!(
+                    "{:?}: {} addresses checked; complete: {}",
+                    branch.branch, branch.scanned_addresses, branch.complete
+                );
+                for used in &branch.used {
+                    println!(
+                        "  {}: {} (live capacity: {} shannons)",
+                        used.index, used.address, used.live_capacity_shannons
+                    );
+                }
+            }
+            println!(
+                "Total live capacity: {} shannons",
+                report.live_capacity_shannons
+            );
+            if !report.complete() {
+                return Err("Light-client discovery reached the address cap before the unused gap. Register and scan a wider range.".into());
+            }
         }
     }
     Ok(())
