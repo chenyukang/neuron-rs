@@ -10,15 +10,16 @@ use neuron_core::{
     AccountDaoPositions, AccountDescriptor, AccountHistory, AccountInventorySummary,
     AddressBalance, AddressHistory, AddressInventory, Branch, DaoPhase, DaoPositions,
     DiscoveryOptions, DiscoveryReport, FeeQuote, IndexerAddressSource, OfflinePlainReview,
-    OfflinePlainTransferPackage, OfflineSignedPlainTransfer, RecoveryRequirement,
-    TransactionStatusSource, fee_quote, merge_account_dao, merge_account_history,
-    merge_account_inventories, transaction_status,
+    OfflinePlainTransferPackage, OfflinePostQuantumPackage, OfflinePostQuantumReview,
+    OfflineSignedPlainTransfer, RecoveryRequirement, TransactionStatusSource, fee_quote,
+    merge_account_dao, merge_account_history, merge_account_inventories, transaction_status,
 };
 use neuron_journal::{Journal, JournalRecord};
 use zeroize::Zeroizing;
 
 mod message_actions;
 mod offline_plan;
+mod offline_pq;
 mod offline_sign;
 mod offline_submit;
 mod recovery;
@@ -26,6 +27,10 @@ mod wallet_import;
 mod watch_store;
 use message_actions::{sign_testnet_message, verify_message};
 use offline_plan::{PlainPlanRequest, create_plain_plan};
+use offline_pq::{
+    create_post_quantum_plan, read_post_quantum_package, sign_post_quantum_package,
+    submit_post_quantum_package,
+};
 use offline_sign::{read_plain_package, sign_plain_package};
 use offline_submit::{read_signed_package, submit_signed_package};
 use recovery::verify_recovery;
@@ -97,17 +102,20 @@ struct AppView {
     send_all: bool,
     plan_busy: bool,
     plan_review: Option<(OfflinePlainReview, String)>,
+    pq_plan_review: Option<(OfflinePostQuantumReview, String)>,
     offline_unsigned_path: Entity<InputState>,
     offline_vault_path: Entity<InputState>,
     offline_signed_path: Entity<InputState>,
     offline_password: Entity<InputState>,
     offline_confirm: Entity<InputState>,
     loaded_package: Option<(OfflinePlainTransferPackage, OfflinePlainReview)>,
+    loaded_pq_unsigned: Option<(OfflinePostQuantumPackage, OfflinePostQuantumReview)>,
     offline_busy: bool,
     signed_result: Option<(String, String)>,
     submit_signed_path: Entity<InputState>,
     submit_confirm: Entity<InputState>,
     loaded_signed: Option<(OfflineSignedPlainTransfer, OfflinePlainReview)>,
+    loaded_pq_signed: Option<(OfflinePostQuantumPackage, OfflinePostQuantumReview)>,
     submit_busy: bool,
     submitted_hash: Option<String>,
     message_address: Entity<InputState>,
@@ -547,9 +555,288 @@ impl AppView {
                 match result {
                     Ok((review, path)) => {
                         view.plan_review = Some((review, path));
-                        view.status = "Unsigned package saved. Review it before signing in an offline terminal; no transaction was broadcast.".into();
+                        view.status = "Unsigned plain CKB package saved. Review its full transaction before signing; no transaction was broadcast.".into();
                     }
                     Err(error) => view.status = format!("Could not plan transfer: {error}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn plan_post_quantum_send(&mut self, cx: &mut Context<Self>) {
+        if self.plan_busy {
+            return;
+        }
+        if self.send_all {
+            self.status = "Turn off send all before planning an exact post-quantum amount.".into();
+            cx.notify();
+            return;
+        }
+        let Some(descriptor) = self.descriptor.clone() else {
+            self.status = "Select a saved post-quantum testnet account first.".into();
+            cx.notify();
+            return;
+        };
+        let Ok(sender) = descriptor.post_quantum_address() else {
+            self.status = "The selected account is not a post-quantum account.".into();
+            cx.notify();
+            return;
+        };
+        let receiver = self.send_receiver.read(cx).value().to_string();
+        let amount = self.send_amount.read(cx).value().parse::<u64>();
+        let fee_rate = self.send_fee_rate.read(cx).value().parse::<u64>();
+        let output = self.send_package_path.read(cx).value().to_string();
+        let (Ok(amount), Ok(fee_rate)) = (amount, fee_rate) else {
+            self.status =
+                "Enter a whole-number amount and fee rate for the post-quantum transfer.".into();
+            cx.notify();
+            return;
+        };
+        if amount == 0 || fee_rate == 0 || !std::path::Path::new(&output).is_absolute() {
+            self.status =
+                "Amount and fee rate must be positive; choose an absolute package path.".into();
+            cx.notify();
+            return;
+        }
+        let node_url = self.node_url.read(cx).value().to_string();
+        self.plan_busy = true;
+        self.pq_plan_review = None;
+        self.status = "Building a verifiable unsigned post-quantum testnet package...".into();
+        cx.notify();
+        let work = cx.background_executor().spawn(async move {
+            create_post_quantum_plan(
+                &descriptor,
+                &node_url,
+                &receiver,
+                amount,
+                fee_rate,
+                std::path::Path::new(&output),
+            )
+            .map(|review| (review, output))
+        });
+        cx.spawn(async move |view, cx| {
+            let result = work.await;
+            let _ = view.update(cx, |view, cx| {
+                view.plan_busy = false;
+                match result {
+                    Ok((review, path)) => {
+                        if view.descriptor.as_ref().and_then(|account| account.post_quantum_address().ok()).as_deref() == Some(sender.as_str()) {
+                            view.pq_plan_review = Some((review, path));
+                            view.status = "Unsigned post-quantum package saved. Review its full transaction before signing; no transaction was broadcast.".into();
+                        } else {
+                            view.status = format!("Unsigned post-quantum package saved at {path}, but the selected account changed. Select the sender before reviewing it.");
+                        }
+                    }
+                    Err(error) => view.status = format!("Could not plan post-quantum transfer: {error}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn load_post_quantum_unsigned(&mut self, cx: &mut Context<Self>) {
+        if self.offline_busy {
+            return;
+        }
+        let path = self.offline_unsigned_path.read(cx).value().to_string();
+        if !std::path::Path::new(&path).is_absolute() {
+            self.status = "Choose an absolute unsigned package path.".into();
+            cx.notify();
+            return;
+        }
+        self.loaded_pq_unsigned = None;
+        self.offline_busy = true;
+        self.status =
+            "Verifying the unsigned post-quantum package and parent transactions...".into();
+        cx.notify();
+        let work = cx
+            .background_executor()
+            .spawn(async move { read_post_quantum_package(std::path::Path::new(&path), false) });
+        cx.spawn(async move |view, cx| {
+            let result = work.await;
+            let _ = view.update(cx, |view, cx| {
+                view.offline_busy = false;
+                match result {
+                    Ok((package, review)) => {
+                        if view.descriptor.as_ref().and_then(|account| account.post_quantum_address().ok()).as_deref() == Some(review.sender.as_str()) {
+                            view.loaded_pq_unsigned = Some((package, review));
+                            view.status = "Unsigned post-quantum package verified for the selected account. Inspect the full package before signing.".into();
+                        } else {
+                            view.status = "The post-quantum package sender does not match the selected account.".into();
+                        }
+                    }
+                    Err(error) => view.status = format!("Could not load post-quantum package: {error}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn sign_loaded_post_quantum(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.offline_busy {
+            return;
+        }
+        let password = Zeroizing::new(self.offline_password.read(cx).value().to_string());
+        let confirmation = self.offline_confirm.read(cx).value().to_string();
+        self.offline_password
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.offline_confirm
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        let Some((package, review)) = self.loaded_pq_unsigned.clone() else {
+            self.status = "Load and verify an unsigned post-quantum package first.".into();
+            cx.notify();
+            return;
+        };
+        if self
+            .descriptor
+            .as_ref()
+            .and_then(|account| account.post_quantum_address().ok())
+            .as_deref()
+            != Some(review.sender.as_str())
+        {
+            self.loaded_pq_unsigned = None;
+            self.status =
+                "The selected account changed. Load the post-quantum package again.".into();
+            cx.notify();
+            return;
+        }
+        if confirmation != "SIGN" || password.is_empty() || password.len() > 1024 {
+            self.status =
+                "Review the full package, enter the vault password, and type SIGN.".into();
+            cx.notify();
+            return;
+        }
+        let vault = self.offline_vault_path.read(cx).value().to_string();
+        let output = self.offline_signed_path.read(cx).value().to_string();
+        if !std::path::Path::new(&vault).is_absolute()
+            || !std::path::Path::new(&output).is_absolute()
+        {
+            self.status = "Choose absolute vault and signed package paths.".into();
+            cx.notify();
+            return;
+        }
+        self.offline_busy = true;
+        self.status = "Unlocking the post-quantum vault and signing the reviewed package...".into();
+        cx.notify();
+        let work = cx.background_executor().spawn(async move {
+            sign_post_quantum_package(
+                &package,
+                std::path::Path::new(&vault),
+                &password,
+                std::path::Path::new(&output),
+            )
+            .map(|hash| (hash, output))
+        });
+        cx.spawn(async move |view, cx| {
+            let result = work.await;
+            let _ = view.update(cx, |view, cx| {
+                view.offline_busy = false;
+                match result {
+                    Ok((hash, path)) => {
+                        view.signed_result = Some((hash, path));
+                        view.status = "Signed post-quantum package saved. Review and submit it separately; no transaction was broadcast.".into();
+                    }
+                    Err(error) => view.status = format!("Could not sign post-quantum package: {error}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn load_post_quantum_signed(&mut self, cx: &mut Context<Self>) {
+        if self.submit_busy {
+            return;
+        }
+        let path = self.submit_signed_path.read(cx).value().to_string();
+        if !std::path::Path::new(&path).is_absolute() {
+            self.status = "Choose an absolute signed package path.".into();
+            cx.notify();
+            return;
+        }
+        self.loaded_pq_signed = None;
+        self.submitted_hash = None;
+        self.submit_busy = true;
+        self.status = "Verifying the signed post-quantum package...".into();
+        cx.notify();
+        let work = cx
+            .background_executor()
+            .spawn(async move { read_post_quantum_package(std::path::Path::new(&path), true) });
+        cx.spawn(async move |view, cx| {
+            let result = work.await;
+            let _ = view.update(cx, |view, cx| {
+                view.submit_busy = false;
+                match result {
+                    Ok((package, review)) => {
+                        if view.descriptor.as_ref().and_then(|account| account.post_quantum_address().ok()).as_deref() == Some(review.sender.as_str()) {
+                            view.loaded_pq_signed = Some((package, review));
+                            view.status = "Signed post-quantum package verified. Inspect the full signed transaction and type SEND to submit.".into();
+                        } else {
+                            view.status = "The signed post-quantum package sender does not match the selected account.".into();
+                        }
+                    }
+                    Err(error) => view.status = format!("Could not load signed post-quantum package: {error}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn submit_loaded_post_quantum(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.submit_busy {
+            return;
+        }
+        let confirmation = self.submit_confirm.read(cx).value().to_string();
+        self.submit_confirm
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        let Some((package, review)) = self.loaded_pq_signed.clone() else {
+            self.status = "Load and verify a signed post-quantum package first.".into();
+            cx.notify();
+            return;
+        };
+        if self
+            .descriptor
+            .as_ref()
+            .and_then(|account| account.post_quantum_address().ok())
+            .as_deref()
+            != Some(review.sender.as_str())
+        {
+            self.loaded_pq_signed = None;
+            self.status =
+                "The selected account changed. Load the post-quantum package again.".into();
+            cx.notify();
+            return;
+        }
+        if self.submitted_hash.is_some() || confirmation != "SEND" {
+            self.status = "Review the full signed transaction and type SEND to confirm. Check the journal before retrying a prior submission.".into();
+            cx.notify();
+            return;
+        }
+        let node_url = self.node_url.read(cx).value().to_string();
+        self.submit_busy = true;
+        self.status = format!(
+            "Validating and submitting post-quantum transaction {:#x}...",
+            review.transaction_hash
+        );
+        cx.notify();
+        let work = cx
+            .background_executor()
+            .spawn(async move { submit_post_quantum_package(&package, &node_url) });
+        cx.spawn(async move |view, cx| {
+            let result = work.await;
+            let _ = view.update(cx, |view, cx| {
+                view.submit_busy = false;
+                match result {
+                    Ok(hash) => {
+                        view.submitted_hash = Some(hash);
+                        view.status = "Post-quantum testnet transaction submitted and recorded in the local journal. Refresh its status after a block is mined.".into();
+                    }
+                    Err(error) => view.status = format!("Could not confirm post-quantum submission: {error}"),
                 }
                 cx.notify();
             });
@@ -925,9 +1212,12 @@ impl AppView {
     fn clear_results(&mut self) {
         self.request_id = self.request_id.wrapping_add(1);
         self.plan_review = None;
+        self.pq_plan_review = None;
         self.loaded_package = None;
+        self.loaded_pq_unsigned = None;
         self.signed_result = None;
         self.loaded_signed = None;
+        self.loaded_pq_signed = None;
         self.submitted_hash = None;
         self.balance = None;
         self.assets = None;
@@ -1636,6 +1926,20 @@ impl Render for AppView {
                 review.input_count, review.output_count, review.transaction_hash
             ));
         }
+        if let Some((review, path)) = &self.pq_plan_review {
+            lines.push(format!("Unsigned post-quantum package: {path}"));
+            lines.push(format!(
+                "Sender: {} · receiver: {}",
+                review.sender, review.receiver
+            ));
+            lines.push(format!(
+                "Amount: {} shannons · fee: {} shannons · inputs: {} · hash: {:#x}",
+                review.amount_shannons,
+                review.fee_shannons,
+                review.input_count,
+                review.transaction_hash
+            ));
+        }
         if let Some((_, review)) = &self.loaded_package {
             lines.push(format!(
                 "Loaded package: {} → {}",
@@ -1647,6 +1951,19 @@ impl Render for AppView {
                 review.fee_shannons,
                 review.input_count,
                 review.output_count,
+                review.transaction_hash
+            ));
+        }
+        if let Some((_, review)) = &self.loaded_pq_unsigned {
+            lines.push(format!(
+                "Loaded unsigned post-quantum package: {} → {}",
+                review.sender, review.receiver
+            ));
+            lines.push(format!(
+                "Amount {} shannons · fee {} shannons · {} inputs · hash {:#x}",
+                review.amount_shannons,
+                review.fee_shannons,
+                review.input_count,
                 review.transaction_hash
             ));
         }
@@ -1664,6 +1981,19 @@ impl Render for AppView {
                 review.fee_shannons,
                 review.input_count,
                 review.output_count,
+                review.transaction_hash
+            ));
+        }
+        if let Some((_, review)) = &self.loaded_pq_signed {
+            lines.push(format!(
+                "Ready to submit post-quantum package: {} → {}",
+                review.sender, review.receiver
+            ));
+            lines.push(format!(
+                "Amount {} shannons · fee {} shannons · {} inputs · hash {:#x}",
+                review.amount_shannons,
+                review.fee_shannons,
+                review.input_count,
                 review.transaction_hash
             ));
         }
@@ -2066,17 +2396,27 @@ impl Render for AppView {
             .child(Input::new(&self.send_package_path).id("send-package-path"))
             .child(
                 Button::new("plan-plain-send")
-                    .label("Save unsigned transfer package")
+                    .label("Save unsigned plain CKB package")
                     .on_click(cx.listener(|view, _, _, cx| view.plan_plain_send(cx))),
             )
-            .child(Label::new("Review and sign a plain CKB testnet package"))
-            .child(Label::new("Inspect the full package with the CLI offline-inspect command before signing."))
+            .child(
+                Button::new("plan-pq-send")
+                    .label("Save unsigned post-quantum transfer package")
+                    .on_click(cx.listener(|view, _, _, cx| view.plan_post_quantum_send(cx))),
+            )
+            .child(Label::new("Review and sign a testnet transfer package"))
+            .child(Label::new("Inspect the full package with CLI offline-inspect or offline-pq-inspect before signing."))
             .child(Label::new("Unsigned package file"))
             .child(Input::new(&self.offline_unsigned_path).id("offline-unsigned-path"))
             .child(
                 Button::new("load-unsigned-package")
-                    .label("Verify unsigned package")
+                    .label("Verify unsigned plain CKB package")
                     .on_click(cx.listener(|view, _, _, cx| view.load_unsigned_package(cx))),
+            )
+            .child(
+                Button::new("load-pq-unsigned-package")
+                    .label("Verify unsigned post-quantum package")
+                    .on_click(cx.listener(|view, _, _, cx| view.load_post_quantum_unsigned(cx))),
             )
             .child(Label::new("Signer vault file"))
             .child(Input::new(&self.offline_vault_path).id("offline-vault-path"))
@@ -2088,24 +2428,39 @@ impl Render for AppView {
             .child(Input::new(&self.offline_confirm).id("offline-confirm"))
             .child(
                 Button::new("sign-loaded-package")
-                    .label("Sign reviewed package")
+                    .label("Sign reviewed plain CKB package")
                     .on_click(cx.listener(|view, _, window, cx| view.sign_loaded_package(window, cx))),
             )
+            .child(
+                Button::new("sign-loaded-pq-package")
+                    .label("Sign reviewed post-quantum package")
+                    .on_click(cx.listener(|view, _, window, cx| view.sign_loaded_post_quantum(window, cx))),
+            )
             .child(Label::new("Submit a signed testnet package"))
-            .child(Label::new("Inspect the full signed transaction with CLI offline-inspect --signed before submission."))
+            .child(Label::new("Inspect the full signed transaction with CLI offline-inspect --signed or offline-pq-inspect before submission."))
             .child(Label::new("Signed package file"))
             .child(Input::new(&self.submit_signed_path).id("submit-signed-path"))
             .child(
                 Button::new("load-signed-package")
-                    .label("Verify signed package")
+                    .label("Verify signed plain CKB package")
                     .on_click(cx.listener(|view, _, _, cx| view.load_signed_package(cx))),
+            )
+            .child(
+                Button::new("load-signed-pq-package")
+                    .label("Verify signed post-quantum package")
+                    .on_click(cx.listener(|view, _, _, cx| view.load_post_quantum_signed(cx))),
             )
             .child(Label::new("Type SEND to submit to the selected testnet node"))
             .child(Input::new(&self.submit_confirm).id("submit-confirm"))
             .child(
                 Button::new("submit-loaded-package")
-                    .label("Submit reviewed testnet transaction")
+                    .label("Submit reviewed plain CKB transaction")
                     .on_click(cx.listener(|view, _, window, cx| view.submit_loaded_package(window, cx))),
+            )
+            .child(
+                Button::new("submit-loaded-pq-package")
+                    .label("Submit reviewed post-quantum transaction")
+                    .on_click(cx.listener(|view, _, window, cx| view.submit_loaded_post_quantum(window, cx))),
             )
             .child(Label::new("Neuron personal messages (single line)"))
             .child(Label::new("Message text"))
@@ -2426,17 +2781,20 @@ fn main() {
                         send_all: false,
                         plan_busy: false,
                         plan_review: None,
+                        pq_plan_review: None,
                         offline_unsigned_path,
                         offline_vault_path,
                         offline_signed_path,
                         offline_password,
                         offline_confirm,
                         loaded_package: None,
+                        loaded_pq_unsigned: None,
                         offline_busy: false,
                         signed_result: None,
                         submit_signed_path,
                         submit_confirm,
                         loaded_signed: None,
+                        loaded_pq_signed: None,
                         submit_busy: false,
                         submitted_hash: None,
                         message_address,
