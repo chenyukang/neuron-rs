@@ -8,7 +8,9 @@ use secp256k1::{Message, PublicKey, Secp256k1};
 use thiserror::Error;
 
 mod annotated;
+mod transaction;
 pub use annotated::serialize_annotated_transaction;
+pub use transaction::{LedgerTransferPackage, LedgerTransferReview};
 
 pub const ACCOUNT_PATH: [u32; 3] = [0x8000_002c, 0x8000_0135, 0x8000_0000];
 const CLA_CKB: u8 = 0x80;

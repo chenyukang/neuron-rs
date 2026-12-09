@@ -94,8 +94,15 @@ account path. The exported descriptor is public and can be loaded in the
 desktop watch-only portfolio.
 The optional `ledger message-sign --network testnet --message-file PATH`
 command requires a connected device and verifies the returned signature.
-See [Ledger integration status](docs/ledger.md) for the remaining signing and
-physical-device acceptance work.
+The `ledger plan`, `ledger inspect`, `ledger sign`, and `ledger submit` commands
+use a separate testnet-only package for a single Ledger address. Planning and
+inspection use only the public descriptor. Signing checks the connected
+device's wallet ID and public key, asks the device to confirm the annotated
+transaction, verifies the returned ECDSA signature, and writes a signed
+package without broadcasting. Submission requires a separate terminal review,
+node script validation, and the local transaction journal. These paths pass
+mock-device and software-key fixtures; no physical Ledger was available for
+acceptance. See [Ledger integration status](docs/ledger.md).
 
 ```sh
 cargo test --workspace

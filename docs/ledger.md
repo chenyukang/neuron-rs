@@ -13,7 +13,15 @@ address. The desktop can import it as a watch-only account. Mapping it to the
 mnemonic descriptor would show the wrong address. The CLI also has a testnet-only
 `ledger message-sign` path that requires terminal confirmation, asks the device
 to sign, and verifies the returned signature locally before printing it.
-Physical-device acceptance is still pending.
+The optional CLI now also has `ledger plan`, `ledger inspect`, `ledger sign`,
+and `ledger submit` for exact-amount, single-address plain CKB transfers on
+testnet. The package includes full parent transactions and verifies the exact
+inputs, outputs, and fee before device use. The signer checks the wallet ID
+and public key against the descriptor, streams the annotated transaction, and
+verifies the returned recoverable signature before attaching it. Submission
+rechecks the package, validates scripts on a synced node, and journals the
+expected hash before broadcast. A mock device returns a software-generated
+signature in tests. Physical-device acceptance is still pending.
 
 The APDU and annotated Molecule format follow the [Magickbase CKB Ledger bindings](https://github.com/Magickbase/hw-app-ckb/tree/develop/src)
 at commit `78fd71b48b4f33881e4f3c3170eb1ef780c69713`. Mock tests check path
@@ -31,12 +39,12 @@ feature is enabled.
 - Read the address on an actual Ledger with the CKB app open and compare it
   with the trusted device screen and Neuron.
 - Confirm the descriptor's address and wallet ID against a physical device.
-- Integrate annotated transaction creation with a Ledger-specific planner,
-  verify the device's returned signature against the reviewed transaction,
-  and independently review device confirmation and multisig/DAO interactions.
+- Independently review annotated transaction approval and signature handling,
+  including what the device screen shows for change, fees, and unknown scripts.
+- Add connected desktop transaction flow and multisig/DAO interactions.
 - Run transaction and message signing fixtures on a physical device. No Ledger
   device is available in this development environment, so those tests have
   not been performed.
 
-The Ledger path is a development preview. It does not yet expose transaction
-signing in the CLI or a connected desktop hardware account.
+The Ledger path is a development preview. CLI transaction signing is untested
+on physical hardware, and the desktop has only a watch-only hardware account.

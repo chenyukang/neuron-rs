@@ -37,7 +37,7 @@ use zeroize::Zeroizing;
 
 use neuron_journal::{Journal, Submission};
 #[cfg(feature = "ledger-hid")]
-use neuron_ledger::{ACCOUNT_PATH, LedgerClient, hid::HidTransport};
+use neuron_ledger::{ACCOUNT_PATH, LedgerClient, LedgerTransferPackage, hid::HidTransport};
 
 #[derive(Parser)]
 #[command(about = "Neuron Rust development tools")]
@@ -309,6 +309,36 @@ enum LedgerCommand {
         #[arg(long)]
         message_file: Option<PathBuf>,
     },
+    /// Build a testnet plain CKB package for a public Ledger descriptor.
+    Plan(LedgerPlanArgs),
+    /// Verify a Ledger package without a connected device.
+    Inspect { package: PathBuf },
+    /// Review and sign a package on a connected Ledger device.
+    Sign { package: PathBuf, output: PathBuf },
+    /// Validate and submit a Ledger-signed package on testnet.
+    Submit {
+        package: PathBuf,
+        #[arg(long)]
+        node_url: String,
+    },
+}
+
+#[cfg(feature = "ledger-hid")]
+#[derive(Args)]
+struct LedgerPlanArgs {
+    descriptor: PathBuf,
+    #[arg(long)]
+    node_url: String,
+    #[arg(long)]
+    receiver: String,
+    #[arg(long)]
+    amount_shannons: u64,
+    #[arg(long, default_value_t = 1_000)]
+    fee_rate: u64,
+    #[arg(long, default_value_t = 100_000_000)]
+    max_fee_shannons: u64,
+    #[arg(long)]
+    output: PathBuf,
 }
 
 #[derive(Subcommand)]
@@ -916,6 +946,22 @@ fn run() -> Result<(), String> {
                 }
                 println!("Signature: {signature}");
             }
+            LedgerCommand::Plan(args) => run_ledger_plan(args)?,
+            LedgerCommand::Inspect { package } => {
+                let package: LedgerTransferPackage = read_bounded_json(&package)?;
+                let review = package.review().map_err(|error| error.to_string())?;
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "review": review,
+                        "package": package,
+                        "node_access": false,
+                    }))
+                    .map_err(|error| error.to_string())?
+                );
+            }
+            LedgerCommand::Sign { package, output } => run_ledger_sign(&package, &output)?,
+            LedgerCommand::Submit { package, node_url } => run_ledger_submit(&package, &node_url)?,
         },
         Command::Inspect { path } => {
             let report = neuron_legacy::inspect_profile(path).map_err(|error| error.to_string())?;
@@ -2435,6 +2481,121 @@ fn run_offline_pq_plan(args: OfflinePqPlanArgs) -> Result<(), String> {
         .map_err(|error| error.to_string())?
     );
     Ok(())
+}
+
+#[cfg(feature = "ledger-hid")]
+fn run_ledger_plan(args: LedgerPlanArgs) -> Result<(), String> {
+    let descriptor = load_descriptor(&args.descriptor)?;
+    if descriptor.network() != DescriptorNetwork::Testnet {
+        return Err("Ledger transaction signing is limited to testnet".into());
+    }
+    let sender = descriptor
+        .ledger_address()
+        .map_err(|error| error.to_string())?;
+    let prepared = prepare_transfer(&TransferRequest {
+        node_url: &args.node_url,
+        network: NetworkType::Testnet,
+        sender: &sender,
+        receiver: &args.receiver,
+        amount_shannons: args.amount_shannons,
+        fee_rate: args.fee_rate,
+        max_fee_shannons: args.max_fee_shannons,
+    })
+    .map_err(|error| error.to_string())?;
+    let plain = create_offline_plain_package(
+        &prepared,
+        DescriptorNetwork::Testnet,
+        &sender,
+        &args.receiver,
+        Branch::Receiving,
+        0,
+        args.amount_shannons,
+        &args.node_url,
+    )
+    .map_err(|error| error.to_string())?;
+    let package =
+        LedgerTransferPackage::from_plain(plain, descriptor).map_err(|error| error.to_string())?;
+    let review = package.review().map_err(|error| error.to_string())?;
+    write_json_exclusive(&args.output, &package)?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "output": args.output,
+            "review": review,
+            "broadcast": false,
+        }))
+        .map_err(|error| error.to_string())?
+    );
+    Ok(())
+}
+
+#[cfg(feature = "ledger-hid")]
+fn run_ledger_sign(package_path: &Path, output: &Path) -> Result<(), String> {
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        return Err("An interactive terminal is required for Ledger transaction signing".into());
+    }
+    let package: LedgerTransferPackage = read_bounded_json(package_path)?;
+    let review = package.review().map_err(|error| error.to_string())?;
+    if review.signed {
+        return Err("Ledger package is already signed".into());
+    }
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "review": review,
+            "package": package,
+            "node_access": false,
+        }))
+        .map_err(|error| error.to_string())?
+    );
+    confirm_dao_action(TransferAction::Sign, "Ledger transfer")?;
+    let mut client = LedgerClient::new(HidTransport::open_first()?);
+    let signed = package
+        .sign_with_device(&mut client)
+        .map_err(|error| error.to_string())?;
+    let review = signed.review().map_err(|error| error.to_string())?;
+    write_json_exclusive(output, &signed)?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "output": output,
+            "review": review,
+            "broadcast": false,
+        }))
+        .map_err(|error| error.to_string())?
+    );
+    Ok(())
+}
+
+#[cfg(feature = "ledger-hid")]
+fn run_ledger_submit(package_path: &Path, node_url: &str) -> Result<(), String> {
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        return Err("An interactive terminal is required for Ledger transaction submission".into());
+    }
+    let package: LedgerTransferPackage = read_bounded_json(package_path)?;
+    let review = package.review().map_err(|error| error.to_string())?;
+    let signed = package
+        .signed_transaction()
+        .map_err(|error| error.to_string())?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "review": review,
+            "signed_transaction": signed,
+            "submit_after_confirmation": true,
+        }))
+        .map_err(|error| error.to_string())?
+    );
+    confirm_dao_action(TransferAction::Send, "Ledger transfer")?;
+    IndexerAddressSource::connect(node_url, NetworkType::Testnet, 10)
+        .map_err(|error| error.to_string())?;
+    let node =
+        ckb_sdk::rpc::CkbRpcClient::new_with_timeout(node_url, std::time::Duration::from_secs(30))
+            .map_err(|error| error.to_string())?;
+    let cycles = node
+        .estimate_cycles(signed.inner.clone())
+        .map_err(|error| format!("Ledger-signed transaction failed script validation: {error}"))?;
+    submit_validated_transaction(&node, signed, cycles.cycles.value())
 }
 
 fn run_offline_pq_sign(vault: &Path, package_path: &Path, output: &Path) -> Result<(), String> {
