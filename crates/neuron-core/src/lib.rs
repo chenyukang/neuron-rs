@@ -15,6 +15,7 @@ use zeroize::Zeroizing;
 mod account_dao;
 mod account_history;
 mod account_inventory;
+mod acp;
 mod dao;
 mod descriptor;
 mod discovery;
@@ -40,6 +41,7 @@ pub use account_history::{AccountHistory, AccountHistoryError, merge_account_his
 pub use account_inventory::{
     AccountInventoryError, AccountInventorySummary, merge_account_inventories,
 };
+pub use acp::{AcpError, acp_address_for_standard};
 pub use dao::{
     DaoClaimError, DaoClaimRequest, DaoDepositError, DaoDepositRequest, DaoPrepareError,
     DaoPrepareRequest, PreparedDaoClaim, PreparedDaoDeposit, PreparedDaoWithdrawal,
