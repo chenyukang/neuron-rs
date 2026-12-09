@@ -17,9 +17,9 @@ use neuron_core::{
     merge_account_history, merge_account_inventories, prepare_basic_sudt_issue,
     prepare_basic_sudt_transfer, prepare_basic_xudt_issue, prepare_basic_xudt_transfer,
     prepare_dao_claim, prepare_dao_deposit, prepare_dao_withdrawal, prepare_multisig_funding,
-    prepare_multisig_transfer, prepare_post_quantum_transfer, prepare_send_all, prepare_transfer,
-    sign_neuron_message, sign_neuron_message_from_master, sign_prepared_dao_claim,
-    sign_prepared_dao_claim_from_master, sign_prepared_dao_deposit,
+    prepare_multisig_transfer, prepare_post_quantum_transfer_excluding, prepare_send_all_excluding,
+    prepare_transfer_excluding, sign_neuron_message, sign_neuron_message_from_master,
+    sign_prepared_dao_claim, sign_prepared_dao_claim_from_master, sign_prepared_dao_deposit,
     sign_prepared_dao_deposit_from_master, sign_prepared_dao_withdrawal,
     sign_prepared_dao_withdrawal_from_master, sign_prepared_multisig_transfer,
     sign_prepared_post_quantum_transfer, sign_prepared_transfer,
@@ -29,13 +29,14 @@ use neuron_vault::{
     VaultError, create, create_neuron_master_key, create_post_quantum_key, generate_phrase,
     read_legacy_master_key, unlock, unlock_neuron_master_key, unlock_post_quantum_key,
 };
+use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use zeroize::Zeroizing;
 
-use neuron_journal::{Journal, Submission};
+use neuron_journal::{CellProtection, Journal, Submission};
 #[cfg(feature = "ledger-hid")]
 use neuron_ledger::{ACCOUNT_PATH, LedgerClient, LedgerTransferPackage, hid::HidTransport};
 
@@ -48,6 +49,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Label and protect live cells from wallet transaction submission.
+    Cell {
+        #[command(subcommand)]
+        command: CellCommand,
+    },
     #[cfg(feature = "ledger-hid")]
     /// Query the Nervos app on a connected Ledger device.
     Ledger {
@@ -283,6 +289,45 @@ enum Command {
         #[arg(long, default_value_t = 1_000)]
         max_addresses_per_branch: u32,
     },
+}
+
+#[derive(Subcommand)]
+enum CellCommand {
+    /// List one descriptor address's live cells with local protection flags.
+    List(CellListArgs),
+    /// Protect a live cell owned by one descriptor address.
+    Protect {
+        #[command(flatten)]
+        account: CellListArgs,
+        #[arg(long)]
+        tx_hash: String,
+        #[arg(long)]
+        output_index: u32,
+        #[arg(long, default_value = "")]
+        note: String,
+    },
+    /// Explicitly remove a local cell protection flag.
+    Unprotect {
+        #[arg(long, value_enum)]
+        network: Network,
+        #[arg(long)]
+        tx_hash: String,
+        #[arg(long)]
+        output_index: u32,
+    },
+}
+
+#[derive(Args)]
+struct CellListArgs {
+    descriptor: PathBuf,
+    #[arg(long)]
+    node_url: String,
+    #[arg(long, value_enum, default_value_t = BranchArg::Receiving)]
+    branch: BranchArg,
+    #[arg(long, default_value_t = 0)]
+    index: u32,
+    #[arg(long, default_value_t = 10_000)]
+    max_cells: u32,
 }
 
 #[cfg(feature = "ledger-hid")]
@@ -849,6 +894,70 @@ fn main() {
 
 fn run() -> Result<(), String> {
     match Cli::parse().command {
+        Command::Cell { command } => match command {
+            CellCommand::List(args) => {
+                let (network, address, inventory) = cell_inventory(&args)?;
+                let protected = CellProtection::open_local()?.list(network)?;
+                let notes: HashMap<_, _> = protected
+                    .iter()
+                    .map(|entry| ((entry.tx_hash.clone(), entry.index), entry.note.as_str()))
+                    .collect();
+                let cells: Vec<_> = inventory
+                    .cells
+                    .iter()
+                    .map(|cell| {
+                        let note = notes
+                            .get(&(cell.out_point.tx_hash.clone(), cell.out_point.index.value()))
+                            .copied();
+                        serde_json::json!({
+                            "cell": cell,
+                            "protected": note.is_some(),
+                            "note": note,
+                        })
+                    })
+                    .collect();
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "network": network,
+                        "address": address,
+                        "cells": cells,
+                    }))
+                    .map_err(|error| error.to_string())?
+                );
+            }
+            CellCommand::Protect {
+                account,
+                tx_hash,
+                output_index,
+                note,
+            } => {
+                let hash = parse_tx_hash(&tx_hash)?;
+                let (network, _, inventory) = cell_inventory(&account)?;
+                if !inventory.cells.iter().any(|cell| {
+                    cell.out_point.tx_hash == hash && cell.out_point.index.value() == output_index
+                }) {
+                    return Err("Cell is not live at the selected descriptor address".into());
+                }
+                CellProtection::open_local()?.protect(
+                    network,
+                    hash.clone(),
+                    output_index,
+                    &note,
+                )?;
+                println!("Protected cell {hash:#x}:{output_index} on {network}");
+            }
+            CellCommand::Unprotect {
+                network,
+                tx_hash,
+                output_index,
+            } => {
+                let hash = parse_tx_hash(&tx_hash)?;
+                let network = network_name(network);
+                CellProtection::open_local()?.unprotect(network, &hash, output_index)?;
+                println!("Unprotected cell {hash:#x}:{output_index} on {network}");
+            }
+        },
         #[cfg(feature = "ledger-hid")]
         Command::Ledger { command } => match command {
             LedgerCommand::Devices => {
@@ -1501,6 +1610,38 @@ fn load_descriptor(path: &PathBuf) -> Result<AccountDescriptor, String> {
     }
     let json = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
     AccountDescriptor::from_json(&json).map_err(|error| error.to_string())
+}
+
+fn network_name(network: Network) -> &'static str {
+    match network {
+        Network::Mainnet => "mainnet",
+        Network::Testnet => "testnet",
+    }
+}
+
+fn parse_tx_hash(value: &str) -> Result<H256, String> {
+    value
+        .trim_start_matches("0x")
+        .parse()
+        .map_err(|_| "Transaction hash must be 32 bytes of hexadecimal".into())
+}
+
+fn cell_inventory(
+    args: &CellListArgs,
+) -> Result<(&'static str, String, neuron_core::AddressInventory), String> {
+    let descriptor = load_descriptor(&args.descriptor)?;
+    let network = if descriptor.network() == DescriptorNetwork::Testnet {
+        "testnet"
+    } else {
+        "mainnet"
+    };
+    let address = descriptor_address(&descriptor, args.branch, args.index)?;
+    let source = IndexerAddressSource::connect(&args.node_url, descriptor.network().into(), 10)
+        .map_err(|error| error.to_string())?;
+    let inventory = source
+        .address_inventory(&address, args.max_cells)
+        .map_err(|error| error.to_string())?;
+    Ok((network, address, inventory))
 }
 
 fn descriptor_address(
@@ -2178,15 +2319,19 @@ fn run_offline_plan(args: OfflinePlanArgs) -> Result<(), String> {
         return Err("Offline plain signing is limited to testnet".into());
     }
     let sender = descriptor_address(&descriptor, args.sender_branch, args.sender_index)?;
-    let prepared = prepare_transfer(&TransferRequest {
-        node_url: &args.node_url,
-        network: NetworkType::Testnet,
-        sender: &sender,
-        receiver: &args.receiver,
-        amount_shannons: args.amount_shannons,
-        fee_rate: args.fee_rate,
-        max_fee_shannons: args.max_fee_shannons,
-    })
+    let excluded = CellProtection::open_local()?.excluded_outpoints("testnet")?;
+    let prepared = prepare_transfer_excluding(
+        &TransferRequest {
+            node_url: &args.node_url,
+            network: NetworkType::Testnet,
+            sender: &sender,
+            receiver: &args.receiver,
+            amount_shannons: args.amount_shannons,
+            fee_rate: args.fee_rate,
+            max_fee_shannons: args.max_fee_shannons,
+        },
+        &excluded,
+    )
     .map_err(|error| error.to_string())?;
     let package = create_offline_plain_package(
         &prepared,
@@ -2449,15 +2594,19 @@ fn run_offline_pq_plan(args: OfflinePqPlanArgs) -> Result<(), String> {
     let sender = descriptor
         .post_quantum_address()
         .map_err(|error| error.to_string())?;
-    let prepared = prepare_post_quantum_transfer(&TransferRequest {
-        node_url: &args.node_url,
-        network: NetworkType::Testnet,
-        sender: &sender,
-        receiver: &args.receiver,
-        amount_shannons: args.amount_shannons,
-        fee_rate: args.fee_rate,
-        max_fee_shannons: args.max_fee_shannons,
-    })
+    let excluded = CellProtection::open_local()?.excluded_outpoints("testnet")?;
+    let prepared = prepare_post_quantum_transfer_excluding(
+        &TransferRequest {
+            node_url: &args.node_url,
+            network: NetworkType::Testnet,
+            sender: &sender,
+            receiver: &args.receiver,
+            amount_shannons: args.amount_shannons,
+            fee_rate: args.fee_rate,
+            max_fee_shannons: args.max_fee_shannons,
+        },
+        &excluded,
+    )
     .map_err(|error| error.to_string())?;
     let package = create_offline_post_quantum_package(
         &prepared,
@@ -2492,15 +2641,19 @@ fn run_ledger_plan(args: LedgerPlanArgs) -> Result<(), String> {
     let sender = descriptor
         .ledger_address()
         .map_err(|error| error.to_string())?;
-    let prepared = prepare_transfer(&TransferRequest {
-        node_url: &args.node_url,
-        network: NetworkType::Testnet,
-        sender: &sender,
-        receiver: &args.receiver,
-        amount_shannons: args.amount_shannons,
-        fee_rate: args.fee_rate,
-        max_fee_shannons: args.max_fee_shannons,
-    })
+    let excluded = CellProtection::open_local()?.excluded_outpoints("testnet")?;
+    let prepared = prepare_transfer_excluding(
+        &TransferRequest {
+            node_url: &args.node_url,
+            network: NetworkType::Testnet,
+            sender: &sender,
+            receiver: &args.receiver,
+            amount_shannons: args.amount_shannons,
+            fee_rate: args.fee_rate,
+            max_fee_shannons: args.max_fee_shannons,
+        },
+        &excluded,
+    )
     .map_err(|error| error.to_string())?;
     let plain = create_offline_plain_package(
         &prepared,
@@ -2743,6 +2896,7 @@ fn submit_validated_transaction(
     transaction: JsonTransactionView,
     cycles: u64,
 ) -> Result<(), String> {
+    CellProtection::open_local()?.ensure_unprotected("testnet", &transaction)?;
     let expected_hash = transaction.hash.clone();
     let journal = Journal::open_local()?;
     journal.record_submission("testnet", expected_hash.clone())?;
@@ -3374,16 +3528,20 @@ fn run_transfer(args: TransferArgs, action: TransferAction) -> Result<(), String
     let sender = account
         .address(args.sender_branch.into(), args.sender_index, network)
         .map_err(|error| error.to_string())?;
+    let excluded = CellProtection::open_local()?.excluded_outpoints(network_name(args.network))?;
     let prepared = if args.all {
-        prepare_send_all(&SendAllRequest {
-            node_url: &args.node_url,
-            network,
-            sender: &sender,
-            receiver: &args.receiver,
-            fee_rate: args.fee_rate,
-            max_fee_shannons: args.max_fee_shannons,
-            max_cells: args.max_cells,
-        })
+        prepare_send_all_excluding(
+            &SendAllRequest {
+                node_url: &args.node_url,
+                network,
+                sender: &sender,
+                receiver: &args.receiver,
+                fee_rate: args.fee_rate,
+                max_fee_shannons: args.max_fee_shannons,
+                max_cells: args.max_cells,
+            },
+            &excluded,
+        )
     } else {
         let request = TransferRequest {
             node_url: &args.node_url,
@@ -3399,10 +3557,12 @@ fn run_transfer(args: TransferArgs, action: TransferAction) -> Result<(), String
         if let Some(policy) = &multisig_policy {
             prepare_multisig_funding(&request, policy)
         } else {
-            prepare_transfer(&request)
+            prepare_transfer_excluding(&request, &excluded)
         }
     }
     .map_err(|error| error.to_string())?;
+    CellProtection::open_local()?
+        .ensure_unprotected(network_name(args.network), &prepared.transaction())?;
     let transaction = prepared.transaction();
     let amount_shannons = transaction.inner.outputs[0].capacity.value();
     let review = serde_json::json!({
@@ -3505,15 +3665,19 @@ fn run_post_quantum_transfer(args: PqTransferArgs, action: TransferAction) -> Re
         .descriptor(args.network.into())
         .and_then(|descriptor| descriptor.post_quantum_address().map_err(Into::into))
         .map_err(|error| error.to_string())?;
-    let prepared = prepare_post_quantum_transfer(&TransferRequest {
-        node_url: &args.node_url,
-        network: args.network.into(),
-        sender: &sender,
-        receiver: &args.receiver,
-        amount_shannons: args.amount_shannons,
-        fee_rate: args.fee_rate,
-        max_fee_shannons: args.max_fee_shannons,
-    })
+    let excluded = CellProtection::open_local()?.excluded_outpoints(network_name(args.network))?;
+    let prepared = prepare_post_quantum_transfer_excluding(
+        &TransferRequest {
+            node_url: &args.node_url,
+            network: args.network.into(),
+            sender: &sender,
+            receiver: &args.receiver,
+            amount_shannons: args.amount_shannons,
+            fee_rate: args.fee_rate,
+            max_fee_shannons: args.max_fee_shannons,
+        },
+        &excluded,
+    )
     .map_err(|error| error.to_string())?;
     println!(
         "{}",

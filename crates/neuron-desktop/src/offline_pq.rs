@@ -3,9 +3,9 @@ use ckb_sdk::types::NetworkType;
 use neuron_core::{
     AccountDescriptor, DescriptorNetwork, IndexerAddressSource, OfflinePostQuantumPackage,
     OfflinePostQuantumReview, PostQuantumKey, TransferRequest, create_offline_post_quantum_package,
-    prepare_post_quantum_transfer,
+    prepare_post_quantum_transfer_excluding,
 };
-use neuron_journal::{Journal, Submission};
+use neuron_journal::{CellProtection, Journal, Submission};
 use std::path::Path;
 use std::time::Duration;
 
@@ -29,15 +29,19 @@ pub fn create_post_quantum_plan(
     let sender = descriptor
         .post_quantum_address()
         .map_err(|error| error.to_string())?;
-    let prepared = prepare_post_quantum_transfer(&TransferRequest {
-        node_url,
-        network: NetworkType::Testnet,
-        sender: &sender,
-        receiver,
-        amount_shannons,
-        fee_rate,
-        max_fee_shannons: 100_000_000,
-    })
+    let excluded = CellProtection::open_local()?.excluded_outpoints("testnet")?;
+    let prepared = prepare_post_quantum_transfer_excluding(
+        &TransferRequest {
+            node_url,
+            network: NetworkType::Testnet,
+            sender: &sender,
+            receiver,
+            amount_shannons,
+            fee_rate,
+            max_fee_shannons: 100_000_000,
+        },
+        &excluded,
+    )
     .map_err(|error| error.to_string())?;
     let package = create_offline_post_quantum_package(
         &prepared,
@@ -110,6 +114,7 @@ pub fn submit_post_quantum_package(
     let signed = package
         .signed_transaction()
         .map_err(|error| error.to_string())?;
+    CellProtection::open_local()?.ensure_unprotected("testnet", &signed)?;
     if signed.hash != review.transaction_hash {
         return Err("Signed transaction hash differs from the reviewed package".into());
     }

@@ -156,3 +156,14 @@ This proves one funded testnet path for each submitted operation. It does not
 cover a mature DAO claim, mainnet signing, recovery from an independent
 backup, a second RPC implementation, desktop interaction, or a security
 review.
+
+On a later read-only testnet planning check, the disposable account inventory
+showed two plain CKB cells. The CLI marked the 70 CKB cell at
+`0x9a7c8e61bf490440f241ac284ec80296c51cbd901ff5731c2ec634f48f7bcfb1:0`
+as locally protected and planned an unsigned 100 CKB transfer. Its only input
+was a different cell. The protection flag was then removed. No transaction
+was signed or broadcast in this check. A second unsigned check protected the
+larger 742,399,993,516-shannon cell and attempted the same 100 CKB plan; planning failed
+without writing a package because the remaining 70 CKB plain cell was too
+small. That flag was also removed. Local-store tests verify that a protected
+input is rejected and a corrupt protection record fails closed.

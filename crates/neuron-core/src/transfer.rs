@@ -191,6 +191,13 @@ fn verify_official_post_quantum_deployment(
 pub fn prepare_post_quantum_transfer(
     request: &TransferRequest<'_>,
 ) -> Result<PreparedTransfer, TransferError> {
+    prepare_post_quantum_transfer_excluding(request, &[])
+}
+
+pub fn prepare_post_quantum_transfer_excluding(
+    request: &TransferRequest<'_>,
+    excluded: &[OutPoint],
+) -> Result<PreparedTransfer, TransferError> {
     let sender = parse_address(request.sender, request.network)?;
     let receiver = parse_address(request.receiver, request.network)?;
     if request.amount_shannons == 0 || request.fee_rate == 0 || request.max_fee_shannons == 0 {
@@ -252,6 +259,7 @@ pub fn prepare_post_quantum_transfer(
     )
     .map_err(|_| TransferError::CollectorConfiguration)?;
     collector.set_acceptable_indexer_leftbehind(10);
+    exclude_cells(&mut collector, excluded)?;
     let tx = build_balanced_transfer_with_placeholder(
         sender_lock.clone(),
         output.clone(),
@@ -305,7 +313,14 @@ pub fn prepare_post_quantum_transfer(
 /// The SDK collector excludes typed and data-bearing cells. This function
 /// neither signs nor broadcasts. It must not be treated as a spend approval.
 pub fn prepare_transfer(request: &TransferRequest<'_>) -> Result<PreparedTransfer, TransferError> {
-    prepare_transfer_inner(request, None)
+    prepare_transfer_inner(request, None, &[])
+}
+
+pub fn prepare_transfer_excluding(
+    request: &TransferRequest<'_>,
+    excluded: &[OutPoint],
+) -> Result<PreparedTransfer, TransferError> {
+    prepare_transfer_inner(request, None, excluded)
 }
 
 /// Fund a multisig address only when the complete public policy is supplied.
@@ -313,12 +328,13 @@ pub fn prepare_multisig_funding(
     request: &TransferRequest<'_>,
     policy: &MultisigPolicy,
 ) -> Result<PreparedTransfer, TransferError> {
-    prepare_transfer_inner(request, Some(policy))
+    prepare_transfer_inner(request, Some(policy), &[])
 }
 
 fn prepare_transfer_inner(
     request: &TransferRequest<'_>,
     multisig_policy: Option<&MultisigPolicy>,
+    excluded: &[OutPoint],
 ) -> Result<PreparedTransfer, TransferError> {
     let sender = parse_address(request.sender, request.network)?;
     let receiver = parse_address(request.receiver, request.network)?;
@@ -375,6 +391,7 @@ fn prepare_transfer_inner(
     )
     .map_err(|_| TransferError::CollectorConfiguration)?;
     collector.set_acceptable_indexer_leftbehind(10);
+    exclude_cells(&mut collector, excluded)?;
     let tx = build_balanced_transfer(
         sender_lock.clone(),
         output.clone(),
@@ -401,6 +418,13 @@ fn prepare_transfer_inner(
 /// Spend every mature plain CKB cell under one standard lock into one output.
 /// Typed cells, data cells, and immature cells are never selected for the sweep.
 pub fn prepare_send_all(request: &SendAllRequest<'_>) -> Result<PreparedTransfer, TransferError> {
+    prepare_send_all_excluding(request, &[])
+}
+
+pub fn prepare_send_all_excluding(
+    request: &SendAllRequest<'_>,
+    excluded: &[OutPoint],
+) -> Result<PreparedTransfer, TransferError> {
     let sender = parse_address(request.sender, request.network)?;
     let receiver = parse_address(request.receiver, request.network)?;
     let sender_lock = Script::from(&sender);
@@ -436,6 +460,7 @@ pub fn prepare_send_all(request: &SendAllRequest<'_>) -> Result<PreparedTransfer
     )
     .map_err(|_| TransferError::CollectorConfiguration)?;
     collector.set_acceptable_indexer_leftbehind(10);
+    exclude_cells(&mut collector, excluded)?;
     let query = plain_mature_cell_query(sender_lock.clone());
     let (cells, _) = collector.collect_live_cells(&query, false)?;
     if cells.len() > request.max_cells as usize {
@@ -460,6 +485,16 @@ pub fn prepare_send_all(request: &SendAllRequest<'_>) -> Result<PreparedTransfer
         indexer_tip_before_build: source.initial_indexer_tip(),
         unsigned: tx,
     })
+}
+
+fn exclude_cells(
+    collector: &mut dyn CellCollector,
+    excluded: &[OutPoint],
+) -> Result<(), TransferError> {
+    for point in excluded {
+        collector.lock_cell(point.clone(), u64::MAX)?;
+    }
+    Ok(())
 }
 
 fn plain_mature_cell_query(sender_lock: Script) -> CellQueryOptions {

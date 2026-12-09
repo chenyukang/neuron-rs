@@ -1,7 +1,7 @@
 use ckb_sdk::rpc::CkbRpcClient;
 use ckb_sdk::types::NetworkType;
 use neuron_core::{IndexerAddressSource, OfflinePlainReview, OfflineSignedPlainTransfer};
-use neuron_journal::{Journal, Submission};
+use neuron_journal::{CellProtection, Journal, Submission};
 use std::path::Path;
 use std::time::Duration;
 
@@ -12,6 +12,7 @@ pub fn read_signed_package(
 ) -> Result<(OfflineSignedPlainTransfer, OfflinePlainReview), String> {
     let signed: OfflineSignedPlainTransfer = read_bounded_json(path)?;
     let review = signed.review().map_err(|error| error.to_string())?;
+    CellProtection::open_local()?.ensure_unprotected("testnet", &signed.signed_transaction)?;
     Ok((signed, review))
 }
 
