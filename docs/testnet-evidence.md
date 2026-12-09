@@ -172,3 +172,9 @@ A public-descriptor `offline-plan --all --cell` check selected only the
 70 CKB plain cell at the outpoint above and produced a one-input unsigned
 package. The reviewed output was below 70 CKB by the calculated fee. The
 package was not signed or broadcast.
+
+A separate 100 CKB exact-amount `offline-plan --cell` check specified the
+larger plain cell at
+`0xdb754493be3aeb40130ed3bc3d2d2fcaa42dc909efe1193ac7e22c4e2124f296:1`.
+The reviewed unsigned package contained exactly that one input and a
+100 CKB receiver output. It was not signed or broadcast.

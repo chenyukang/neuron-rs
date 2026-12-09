@@ -18,7 +18,7 @@ use neuron_core::{
     prepare_basic_sudt_transfer, prepare_basic_xudt_issue, prepare_basic_xudt_transfer,
     prepare_dao_claim, prepare_dao_deposit, prepare_dao_withdrawal, prepare_multisig_funding,
     prepare_multisig_transfer, prepare_post_quantum_transfer_excluding, prepare_send_all_selected,
-    prepare_transfer_excluding, sign_neuron_message, sign_neuron_message_from_master,
+    prepare_transfer_selected, sign_neuron_message, sign_neuron_message_from_master,
     sign_prepared_dao_claim, sign_prepared_dao_claim_from_master, sign_prepared_dao_deposit,
     sign_prepared_dao_deposit_from_master, sign_prepared_dao_withdrawal,
     sign_prepared_dao_withdrawal_from_master, sign_prepared_multisig_transfer,
@@ -36,6 +36,8 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use zeroize::Zeroizing;
 
+#[cfg(feature = "ledger-hid")]
+use neuron_core::prepare_transfer_excluding;
 use neuron_journal::{CellProtection, Journal, Submission};
 #[cfg(feature = "ledger-hid")]
 use neuron_ledger::{ACCOUNT_PATH, LedgerClient, LedgerTransferPackage, hid::HidTransport};
@@ -683,7 +685,7 @@ struct TransferArgs {
     amount_shannons: Option<u64>,
     #[arg(long, help = "Send every mature plain CKB cell under this one address")]
     all: bool,
-    #[arg(long = "cell", value_name = "TX_HASH:INDEX", requires = "all")]
+    #[arg(long = "cell", value_name = "TX_HASH:INDEX")]
     selected_cells: Vec<String>,
     #[arg(
         long,
@@ -716,7 +718,7 @@ struct OfflinePlanArgs {
         help = "Send the selected mature plain cells, or all when no --cell is given"
     )]
     all: bool,
-    #[arg(long = "cell", value_name = "TX_HASH:INDEX", requires = "all")]
+    #[arg(long = "cell", value_name = "TX_HASH:INDEX")]
     selected_cells: Vec<String>,
     #[arg(long, default_value_t = 1_000)]
     max_cells: u32,
@@ -2366,7 +2368,7 @@ fn run_offline_plan(args: OfflinePlanArgs) -> Result<(), String> {
             &selected,
         )
     } else {
-        prepare_transfer_excluding(
+        prepare_transfer_selected(
             &TransferRequest {
                 node_url: &args.node_url,
                 network: NetworkType::Testnet,
@@ -2377,6 +2379,7 @@ fn run_offline_plan(args: OfflinePlanArgs) -> Result<(), String> {
                 max_fee_shannons: args.max_fee_shannons,
             },
             &excluded,
+            &selected,
         )
     }
     .map_err(|error| error.to_string())?;
@@ -3612,9 +3615,12 @@ fn run_transfer(args: TransferArgs, action: TransferAction) -> Result<(), String
             max_fee_shannons: args.max_fee_shannons,
         };
         if let Some(policy) = &multisig_policy {
+            if !selected.is_empty() {
+                return Err("Manual cell selection is unavailable for multisig funding".into());
+            }
             prepare_multisig_funding(&request, policy)
         } else {
-            prepare_transfer_excluding(&request, &excluded)
+            prepare_transfer_selected(&request, &excluded, &selected)
         }
     }
     .map_err(|error| error.to_string())?;
