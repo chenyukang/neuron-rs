@@ -12,7 +12,7 @@ use neuron_core::{
 };
 
 mod watch_store;
-use watch_store::WatchStore;
+use watch_store::{WatchPortfolio, WatchStore};
 
 fn watch_address(descriptor: &AccountDescriptor) -> Result<String, String> {
     match descriptor.recovery_requirement() {
@@ -47,6 +47,7 @@ struct AppView {
     node_url: Entity<InputState>,
     address: Entity<InputState>,
     descriptor_path: Entity<InputState>,
+    portfolio: WatchPortfolio,
     descriptor: Option<AccountDescriptor>,
     network: ckb_sdk::types::NetworkType,
     status: String,
@@ -65,20 +66,82 @@ impl AppView {
         let loaded = (|| {
             let descriptor = WatchStore::read_descriptor(std::path::Path::new(&path))?;
             let address = watch_address(&descriptor)?;
-            WatchStore::default()?.save(&descriptor)?;
-            Ok::<_, String>((descriptor, address))
+            let mut portfolio = self.portfolio.clone();
+            portfolio.add(descriptor.clone())?;
+            WatchStore::default()?.save(&portfolio)?;
+            Ok::<_, String>((descriptor, address, portfolio))
         })();
         match loaded {
-            Ok((descriptor, address)) => {
+            Ok((descriptor, address, portfolio)) => {
+                self.portfolio = portfolio;
                 self.network = descriptor.network().into();
                 self.descriptor = Some(descriptor);
                 self.address.update(cx, |input, cx| {
                     input.set_value(address, window, cx);
                 });
+                self.show_saved_node_url(window, cx);
                 self.clear_results();
-                self.status = "Public account saved. Showing its address.".into();
+                self.status = "Public account saved and selected.".into();
             }
             Err(error) => self.status = format!("Could not load public account: {error}"),
+        }
+        cx.notify();
+    }
+
+    fn show_saved_node_url(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let url = self.portfolio.node_url(self.network).to_owned();
+        self.node_url.update(cx, |input, cx| {
+            input.set_value(url, window, cx);
+        });
+    }
+
+    fn select_account(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let selected = (|| {
+            let mut portfolio = self.portfolio.clone();
+            portfolio.select(index)?;
+            let descriptor = portfolio
+                .selected_descriptor()
+                .ok_or("Saved account is missing")?;
+            let address = watch_address(descriptor)?;
+            WatchStore::default()?.save(&portfolio)?;
+            Ok::<_, String>((portfolio, address))
+        })();
+        match selected {
+            Ok((portfolio, address)) => {
+                self.descriptor = portfolio.selected_descriptor().cloned();
+                self.network = self
+                    .descriptor
+                    .as_ref()
+                    .expect("selected descriptor")
+                    .network()
+                    .into();
+                self.portfolio = portfolio;
+                self.address
+                    .update(cx, |input, cx| input.set_value(address, window, cx));
+                self.show_saved_node_url(window, cx);
+                self.clear_results();
+                self.status = "Saved public account selected.".into();
+            }
+            Err(error) => self.status = format!("Could not select account: {error}"),
+        }
+        cx.notify();
+    }
+
+    fn save_node_url(&mut self, cx: &mut Context<Self>) {
+        let url = self.node_url.read(cx).value().to_string();
+        let result = (|| {
+            let mut portfolio = self.portfolio.clone();
+            portfolio.set_node_url(self.network, url)?;
+            WatchStore::default()?.save(&portfolio)?;
+            Ok::<_, String>(portfolio)
+        })();
+        match result {
+            Ok(portfolio) => {
+                self.portfolio = portfolio;
+                self.clear_results();
+                self.status = "Node URL saved for this network.".into();
+            }
+            Err(error) => self.status = format!("Could not save node URL: {error}"),
         }
         cx.notify();
     }
@@ -111,12 +174,30 @@ impl AppView {
         cx.notify();
     }
 
-    fn forget_descriptor(&mut self, cx: &mut Context<Self>) {
-        match WatchStore::default().and_then(|store| store.forget()) {
-            Ok(()) => {
-                self.descriptor = None;
+    fn forget_descriptor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let result = (|| {
+            let mut portfolio = self.portfolio.clone();
+            portfolio.forget_selected()?;
+            WatchStore::default()?.save(&portfolio)?;
+            Ok::<_, String>(portfolio)
+        })();
+        match result {
+            Ok(portfolio) => {
+                self.descriptor = portfolio.selected_descriptor().cloned();
+                if let Some(descriptor) = &self.descriptor {
+                    self.network = descriptor.network().into();
+                }
+                self.portfolio = portfolio;
+                let address = self
+                    .descriptor
+                    .as_ref()
+                    .and_then(|d| watch_address(d).ok())
+                    .unwrap_or_default();
+                self.address
+                    .update(cx, |input, cx| input.set_value(address, window, cx));
+                self.show_saved_node_url(window, cx);
                 self.clear_results();
-                self.status = "Saved public account forgotten. The address field is still available for manual checks.".into();
+                self.status = "Selected public account forgotten.".into();
             }
             Err(error) => self.status = format!("Could not forget saved public account: {error}"),
         }
@@ -373,6 +454,36 @@ impl Render for AppView {
                 ));
             }
         }
+        let account_buttons = self
+            .portfolio
+            .accounts()
+            .iter()
+            .enumerate()
+            .map(|(index, descriptor)| {
+                let address = watch_address(descriptor).unwrap_or_default();
+                let short_address = if address.len() > 18 {
+                    format!("{}…{}", &address[..8], &address[address.len() - 8..])
+                } else {
+                    address
+                };
+                let label = format!(
+                    "{} Account {} · {:?} · {}",
+                    if self.portfolio.selected_index() == Some(index) {
+                        "Selected"
+                    } else {
+                        "Switch to"
+                    },
+                    index + 1,
+                    descriptor.network(),
+                    short_address
+                );
+                Button::new(format!("select-account-{index}"))
+                    .label(label)
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.select_account(index, window, cx)
+                    }))
+            })
+            .collect::<Vec<_>>();
         div()
             .v_flex()
             .overflow_y_scrollbar()
@@ -385,7 +496,7 @@ impl Render for AppView {
             .child(
                 Button::new("toggle-network")
                     .label("Switch network")
-                    .on_click(cx.listener(|view, _, _, cx| {
+                    .on_click(cx.listener(|view, _, window, cx| {
                         if view.descriptor.is_some() {
                             view.status = "A saved public account is bound to one network. Load a descriptor for the other network to switch.".into();
                             cx.notify();
@@ -395,6 +506,7 @@ impl Render for AppView {
                             ckb_sdk::types::NetworkType::Mainnet => ckb_sdk::types::NetworkType::Testnet,
                             _ => ckb_sdk::types::NetworkType::Mainnet,
                         };
+                        view.show_saved_node_url(window, cx);
                         view.clear_results();
                         view.status = "Check the RPC URL and address for the selected network.".into();
                         cx.notify();
@@ -402,6 +514,13 @@ impl Render for AppView {
             )
             .child(Label::new("Full-node RPC URL"))
             .child(Input::new(&self.node_url).id("node-url"))
+            .child(
+                Button::new("save-node-url")
+                    .label("Save node URL for this network")
+                    .on_click(cx.listener(|view, _, _, cx| view.save_node_url(cx))),
+            )
+            .child(Label::new(format!("Saved public accounts ({})", self.portfolio.accounts().len())))
+            .children(account_buttons)
             .child(Label::new("Public account descriptor file"))
             .child(Input::new(&self.descriptor_path).id("descriptor-path"))
             .child(
@@ -420,8 +539,8 @@ impl Render for AppView {
             )
             .child(
                 Button::new("forget-descriptor")
-                    .label("Forget saved public account")
-                    .on_click(cx.listener(|view, _, _, cx| view.forget_descriptor(cx))),
+                    .label("Forget selected public account")
+                    .on_click(cx.listener(|view, _, window, cx| view.forget_descriptor(window, cx))),
             )
             .child(
                 Button::new("scan-account")
@@ -463,45 +582,32 @@ fn main() {
             let saved = WatchStore::default().and_then(|store| store.load());
             gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
                 cx.new(|cx| {
-                    let (descriptor, initial_address, network, status) = match saved {
-                        Ok(Some(descriptor)) => match watch_address(&descriptor) {
-                            Ok(address) => {
-                                let network = descriptor.network().into();
-                                (
-                                    Some(descriptor),
-                                    address,
-                                    network,
-                                    "Saved public account loaded.".to_owned(),
-                                )
-                            }
-                            Err(error) => (
-                                None,
-                                String::new(),
-                                ckb_sdk::types::NetworkType::Testnet,
-                                error,
-                            ),
-                        },
-                        Ok(None) => (
-                            None,
-                            String::new(),
-                            ckb_sdk::types::NetworkType::Testnet,
+                    let (portfolio, status) = match saved {
+                        Ok(portfolio) if portfolio.selected_descriptor().is_some() => {
+                            (portfolio, "Saved public accounts loaded.".to_owned())
+                        }
+                        Ok(portfolio) => (
+                            portfolio,
                             "Enter a watch-only address or load a public account.".to_owned(),
                         ),
                         Err(error) => (
-                            None,
-                            String::new(),
-                            ckb_sdk::types::NetworkType::Testnet,
-                            format!("Could not read saved public account: {error}"),
+                            WatchPortfolio::default(),
+                            format!("Could not read saved public accounts: {error}"),
                         ),
                     };
+                    let descriptor = portfolio.selected_descriptor().cloned();
+                    let network = descriptor
+                        .as_ref()
+                        .map(|descriptor| descriptor.network().into())
+                        .unwrap_or(ckb_sdk::types::NetworkType::Testnet);
+                    let initial_address = descriptor
+                        .as_ref()
+                        .and_then(|descriptor| watch_address(descriptor).ok())
+                        .unwrap_or_default();
+                    let initial_url = portfolio.node_url(network).to_owned();
                     let node_url = cx.new(|cx| {
-                        let initial_url = if network == ckb_sdk::types::NetworkType::Mainnet {
-                            "http://127.0.0.1:8114"
-                        } else {
-                            "https://testnet.ckb.dev"
-                        };
                         InputState::new(window, cx)
-                            .placeholder(initial_url)
+                            .placeholder(initial_url.clone())
                             .default_value(initial_url)
                     });
                     let address = cx.new(|cx| {
@@ -536,6 +642,7 @@ fn main() {
                         node_url,
                         address,
                         descriptor_path,
+                        portfolio,
                         descriptor,
                         network,
                         status,

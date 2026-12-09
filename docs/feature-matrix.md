@@ -11,7 +11,7 @@ gate passes. Offline CLI fixtures are marked as partial.
 | Mnemonic wallet creation and import | `services/wallets.ts`, `components/ImportMnemonic` | CLI vault and matching account-0 addresses | Desktop create, import, backup drill |
 | Keystore import/export and recovery | `components/ImportKeystore`, `services/wallets.ts` | Lumos v3 import to separate signing vault with address and signature fixtures | Desktop import, backup and rollback drill, security review |
 | HD receiving and change addresses | `services/addresses.ts` | Two-branch derivation and gap discovery; funded testnet CLI scan found four used addresses including a spent one | Independent backup recovery and desktop acceptance |
-| Watch-only accounts | `services/wallets.ts` | Public account descriptor and scans; desktop imports and persists one descriptor and scans HD branches | Multiple accounts, live desktop acceptance |
+| Watch-only accounts | `services/wallets.ts` | Public account descriptors and scans; desktop persists up to 32 descriptors, switches accounts, migrates the earlier single-account store, and scans HD branches | Live desktop acceptance and recovery drill |
 | Ledger wallet | `services/hardware/ledger.ts`, `components/ImportHardware` | Absent | Device-backed address and signing tests |
 | Balance and receive | `services/cells.ts`, `components/Balance` | Account-wide read-only inventory with non-atomic tips; CLI receive | Snapshot-capable balance and desktop receive |
 | Plain CKB send and send all | `services/tx/transaction-generator.ts`, `components/SendFieldset` | Funded testnet send and single-address send all committed; official post-quantum receiver supported | Desktop flow and independent security review |
@@ -28,7 +28,7 @@ gate passes. Offline CLI fixtures are marked as partial.
 | Cell management | `services/live-cell-service.ts`, `components/CellManagement` | Read-only per-cell list; no manual selection | Cell selection and protection rules |
 | Full node and indexer | `services/node.ts`, `services/ckb-runner.ts` | Custom synced full-node RPC adapter | Bundled lifecycle and rescan |
 | Light client | `services/light-runner.ts`, `services/sync-progress.ts` | Guarded read adapter and registration | Batch discovery and live sync recovery |
-| Network and data settings | `services/settings.ts`, `components/Settings`, `components/DataSetting` | Desktop RPC and network controls | Persisted settings and safe reset |
+| Network and data settings | `services/settings.ts`, `components/Settings`, `components/DataSetting` | Desktop RPC and network controls with persisted per-network node URLs | Safe reset and desktop acceptance |
 | Localization and themes | `locales`, `components/LanguageDialog`, `components/Settings` | English only | Translations, theme, accessibility checks |
 | Updates and packages | `electron-builder.yml`, `scripts/notarize.js` | Local macOS compile and CI matrix | All CI runners, signed installers, update channel |
 | Post-quantum migration | New scope; official SLH-DSA lock deployment | Separate key recovery; funded testnet migration and spend committed with live VM validation | Guided desktop flow, recovery drill, and security review |
