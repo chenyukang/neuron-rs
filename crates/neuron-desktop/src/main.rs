@@ -9,15 +9,17 @@ use gpui_kit::*;
 use neuron_core::{
     AccountDaoPositions, AccountDescriptor, AccountHistory, AccountInventorySummary,
     AddressBalance, AddressHistory, AddressInventory, Branch, DaoPhase, DaoPositions,
-    DiscoveryOptions, DiscoveryReport, FeeQuote, IndexerAddressSource, RecoveryRequirement,
-    fee_quote, merge_account_dao, merge_account_history, merge_account_inventories,
-    transaction_status,
+    DiscoveryOptions, DiscoveryReport, FeeQuote, IndexerAddressSource, OfflinePlainReview,
+    RecoveryRequirement, fee_quote, merge_account_dao, merge_account_history,
+    merge_account_inventories, transaction_status,
 };
 use neuron_journal::{Journal, JournalRecord};
 use zeroize::Zeroizing;
 
+mod offline_plan;
 mod wallet_import;
 mod watch_store;
+use offline_plan::{PlainPlanRequest, create_plain_plan};
 use wallet_import::import_testnet_mnemonic;
 use watch_store::{WatchPortfolio, WatchStore};
 
@@ -59,6 +61,14 @@ struct AppView {
     import_password: Entity<InputState>,
     import_password_confirm: Entity<InputState>,
     wallet_import_busy: bool,
+    send_receiver: Entity<InputState>,
+    send_amount: Entity<InputState>,
+    send_index: Entity<InputState>,
+    send_fee_rate: Entity<InputState>,
+    send_package_path: Entity<InputState>,
+    send_branch: Branch,
+    plan_busy: bool,
+    plan_review: Option<(OfflinePlainReview, String)>,
     portfolio: WatchPortfolio,
     descriptor: Option<AccountDescriptor>,
     network: ckb_sdk::types::NetworkType,
@@ -79,6 +89,75 @@ struct AppView {
 }
 
 impl AppView {
+    fn plan_plain_send(&mut self, cx: &mut Context<Self>) {
+        if self.plan_busy {
+            return;
+        }
+        let Some(descriptor) = self.descriptor.clone() else {
+            self.status = "Select a saved testnet account before planning a transfer.".into();
+            cx.notify();
+            return;
+        };
+        if !matches!(
+            descriptor.recovery_requirement(),
+            RecoveryRequirement::NeuronMnemonicOrMasterKey
+        ) {
+            self.status = "This planner supports a standard Neuron account only.".into();
+            cx.notify();
+            return;
+        }
+        let receiver = self.send_receiver.read(cx).value().to_string();
+        let amount = self.send_amount.read(cx).value().parse::<u64>();
+        let index = self.send_index.read(cx).value().parse::<u32>();
+        let fee_rate = self.send_fee_rate.read(cx).value().parse::<u64>();
+        let output = self.send_package_path.read(cx).value().to_string();
+        let (Ok(amount), Ok(index), Ok(fee_rate)) = (amount, index, fee_rate) else {
+            self.status = "Enter a whole-number amount, sender index, and fee rate.".into();
+            cx.notify();
+            return;
+        };
+        if amount == 0 || fee_rate == 0 || !std::path::Path::new(&output).is_absolute() {
+            self.status =
+                "Amount and fee rate must be positive; choose an absolute package path.".into();
+            cx.notify();
+            return;
+        }
+        let branch = self.send_branch;
+        let node_url = self.node_url.read(cx).value().to_string();
+        self.plan_busy = true;
+        self.plan_review = None;
+        self.status = "Building a verifiable unsigned testnet transaction package...".into();
+        cx.notify();
+        let work = cx.background_executor().spawn(async move {
+            create_plain_plan(PlainPlanRequest {
+                descriptor: &descriptor,
+                node_url: &node_url,
+                receiver: &receiver,
+                branch,
+                index,
+                amount_shannons: amount,
+                fee_rate,
+                output: std::path::Path::new(&output),
+            })
+            .map(|review| (review, output))
+        });
+        cx.spawn(async move |view, cx| {
+            let result = work.await;
+            let _ = view.update(cx, |view, cx| {
+                view.plan_busy = false;
+                match result {
+                    Ok((review, path)) => {
+                        view.plan_review = Some((review, path));
+                        view.status = "Unsigned package saved. Review it before signing in an offline terminal; no transaction was broadcast.".into();
+                    }
+                    Err(error) => view.status = format!("Could not plan transfer: {error}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn import_mnemonic(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.wallet_import_busy {
             return;
@@ -242,6 +321,7 @@ impl AppView {
 
     fn clear_results(&mut self) {
         self.request_id = self.request_id.wrapping_add(1);
+        self.plan_review = None;
         self.balance = None;
         self.assets = None;
         self.account_inventory = None;
@@ -871,6 +951,21 @@ impl Render for AppView {
                 quote.pool_tip,
             ));
         }
+        if let Some((review, path)) = &self.plan_review {
+            lines.push(format!("Unsigned package: {path}"));
+            lines.push(format!(
+                "Sender: {} · {:?} #{}",
+                review.sender, review.sender_branch, review.sender_index
+            ));
+            lines.push(format!(
+                "Receiver: {} · amount: {} shannons · fee: {} shannons",
+                review.receiver, review.amount_shannons, review.fee_shannons
+            ));
+            lines.push(format!(
+                "Inputs: {} · outputs: {} · unsigned hash: {:#x}",
+                review.input_count, review.output_count, review.transaction_hash
+            ));
+        }
         if let Some(assets) = &self.assets {
             lines.push(format!(
                 "Recognized token types: {} · unknown typed cells: {} · live cells: {}",
@@ -1141,6 +1236,35 @@ impl Render for AppView {
             )
             .child(Label::new("CKB address"))
             .child(Input::new(&self.address).id("address"))
+            .child(Label::new("Plan a plain CKB transfer (testnet; unsigned package only)"))
+            .child(Label::new(format!("Sender branch: {:?}", self.send_branch)))
+            .child(
+                Button::new("send-branch")
+                    .label("Switch sender branch")
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.send_branch = match view.send_branch {
+                            Branch::Receiving => Branch::Change,
+                            Branch::Change => Branch::Receiving,
+                        };
+                        view.plan_review = None;
+                        cx.notify();
+                    })),
+            )
+            .child(Label::new("Sender address index"))
+            .child(Input::new(&self.send_index).id("send-index"))
+            .child(Label::new("Receiver address"))
+            .child(Input::new(&self.send_receiver).id("send-receiver"))
+            .child(Label::new("Amount in shannons (100,000,000 = 1 CKB)"))
+            .child(Input::new(&self.send_amount).id("send-amount"))
+            .child(Label::new("Fee rate in shannons per 1,000 bytes"))
+            .child(Input::new(&self.send_fee_rate).id("send-fee-rate"))
+            .child(Label::new("New unsigned package file (absolute path)"))
+            .child(Input::new(&self.send_package_path).id("send-package-path"))
+            .child(
+                Button::new("plan-plain-send")
+                    .label("Save unsigned transfer package")
+                    .on_click(cx.listener(|view, _, _, cx| view.plan_plain_send(cx))),
+            )
             .child(
                 Button::new("check-balance")
                     .primary()
@@ -1250,6 +1374,16 @@ fn main() {
                             .placeholder("Confirm password")
                             .masked(true)
                     });
+                    let send_receiver =
+                        cx.new(|cx| InputState::new(window, cx).placeholder("ckt1..."));
+                    let send_amount =
+                        cx.new(|cx| InputState::new(window, cx).placeholder("10000000000"));
+                    let send_index = cx.new(|cx| InputState::new(window, cx).default_value("0"));
+                    let send_fee_rate =
+                        cx.new(|cx| InputState::new(window, cx).default_value("1000"));
+                    let send_package_path = cx.new(|cx| {
+                        InputState::new(window, cx).placeholder("/path/to/unsigned-package.json")
+                    });
                     let on_node_change =
                         |view: &mut AppView,
                          _: Entity<InputState>,
@@ -1299,6 +1433,14 @@ fn main() {
                         import_password,
                         import_password_confirm,
                         wallet_import_busy: false,
+                        send_receiver,
+                        send_amount,
+                        send_index,
+                        send_fee_rate,
+                        send_package_path,
+                        send_branch: Branch::Receiving,
+                        plan_busy: false,
+                        plan_review: None,
                         portfolio,
                         descriptor,
                         network,

@@ -16,6 +16,14 @@ funding the address. The desktop input widget's internal text storage has not
 been independently reviewed for secret erasure; do not use this import flow
 for a wallet holding real funds. Desktop signing remains pending.
 
+The desktop preview can also save a plain CKB testnet transfer as an unsigned,
+portable JSON package. It derives the chosen receiving or change address from
+the selected public account, verifies the package against its parent
+transactions, and shows the exact amount, fee, and output count. The package is
+created exclusively with mode `0600` on Unix. Sign and submit it using the
+`offline-sign` and `offline-submit` CLI commands after separate review; the
+desktop does not broadcast it.
+
 ## Build and run
 
 ```sh
