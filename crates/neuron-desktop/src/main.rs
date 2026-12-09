@@ -26,7 +26,7 @@ use message_actions::{sign_testnet_message, verify_message};
 use offline_plan::{PlainPlanRequest, create_plain_plan};
 use offline_sign::{read_plain_package, sign_plain_package};
 use offline_submit::{read_signed_package, submit_signed_package};
-use wallet_import::import_testnet_mnemonic;
+use wallet_import::{import_testnet_mnemonic, import_testnet_post_quantum_key};
 use watch_store::{WatchPortfolio, WatchStore};
 
 fn watch_address(descriptor: &AccountDescriptor) -> Result<String, String> {
@@ -66,6 +66,10 @@ struct AppView {
     import_phrase: Entity<InputState>,
     import_password: Entity<InputState>,
     import_password_confirm: Entity<InputState>,
+    pq_vault_path: Entity<InputState>,
+    pq_recovery_key: Entity<InputState>,
+    pq_password: Entity<InputState>,
+    pq_password_confirm: Entity<InputState>,
     wallet_import_busy: bool,
     send_receiver: Entity<InputState>,
     send_amount: Entity<InputState>,
@@ -118,6 +122,26 @@ struct AppView {
 }
 
 impl AppView {
+    fn select_imported_account(
+        &mut self,
+        descriptor: AccountDescriptor,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let address = watch_address(&descriptor)?;
+        let mut portfolio = self.portfolio.clone();
+        portfolio.add(descriptor.clone())?;
+        WatchStore::default()?.save(&portfolio)?;
+        self.portfolio = portfolio;
+        self.network = descriptor.network().into();
+        self.descriptor = Some(descriptor);
+        self.show_saved_node_url(window, cx);
+        self.address
+            .update(cx, |input, cx| input.set_value(address, window, cx));
+        self.clear_results();
+        Ok(())
+    }
+
     fn verify_personal_message(&mut self, cx: &mut Context<Self>) {
         let address = self.message_address.read(cx).value().to_string();
         let text = self.message_text.read(cx).value().to_string();
@@ -549,24 +573,8 @@ impl AppView {
                 view.wallet_import_busy = false;
                 match result {
                     Ok((descriptor, vault_path)) => {
-                        let saved = (|| {
-                            let mut portfolio = view.portfolio.clone();
-                            portfolio.add(descriptor.clone())?;
-                            WatchStore::default()?.save(&portfolio)?;
-                            Ok::<_, String>(portfolio)
-                        })();
-                        match saved {
-                            Ok(portfolio) => {
-                                view.portfolio = portfolio;
-                                view.network = descriptor.network().into();
-                                view.descriptor = Some(descriptor.clone());
-                                view.show_saved_node_url(window, cx);
-                                if let Ok(address) = watch_address(&descriptor) {
-                                    view.address.update(cx, |input, cx| {
-                                        input.set_value(address, window, cx);
-                                    });
-                                }
-                                view.clear_results();
+                        match view.select_imported_account(descriptor, window, cx) {
+                            Ok(()) => {
                                 view.status = format!("Testnet account imported. Back up the encrypted vault at {vault_path} and its password separately before funding it.");
                             }
                             Err(error) => {
@@ -575,6 +583,65 @@ impl AppView {
                         }
                     }
                     Err(error) => view.status = format!("Could not import account: {error}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn import_post_quantum_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.wallet_import_busy {
+            return;
+        }
+        let path = self.pq_vault_path.read(cx).value().to_string();
+        let recovery_key = Zeroizing::new(self.pq_recovery_key.read(cx).value().to_string());
+        let password = Zeroizing::new(self.pq_password.read(cx).value().to_string());
+        let confirmation = Zeroizing::new(self.pq_password_confirm.read(cx).value().to_string());
+        for field in [
+            &self.pq_recovery_key,
+            &self.pq_password,
+            &self.pq_password_confirm,
+        ] {
+            field.update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        if !std::path::Path::new(&path).is_absolute()
+            || recovery_key.len() > 256
+            || password.len() > 1024
+        {
+            self.status = "Enter an absolute vault path, a 128-character recovery key, and a password of at most 1024 bytes.".into();
+            cx.notify();
+            return;
+        }
+        if password != confirmation {
+            self.status =
+                "Vault passwords do not match. Enter the recovery key and both passwords again."
+                    .into();
+            cx.notify();
+            return;
+        }
+        self.wallet_import_busy = true;
+        self.status =
+            "Restoring a post-quantum testnet account into a new encrypted vault...".into();
+        cx.notify();
+        let work = cx.background_executor().spawn(async move {
+            let descriptor = import_testnet_post_quantum_key(
+                std::path::Path::new(&path),
+                &recovery_key,
+                &password,
+            )?;
+            Ok::<_, String>((descriptor, path))
+        });
+        cx.spawn_in(window, async move |view, cx| {
+            let result = work.await;
+            let _ = view.update_in(cx, |view, window, cx| {
+                view.wallet_import_busy = false;
+                match result {
+                    Ok((descriptor, vault_path)) => match view.select_imported_account(descriptor, window, cx) {
+                        Ok(()) => view.status = format!("Post-quantum testnet account restored. Keep the offline recovery key and the encrypted vault at {vault_path} backed up separately."),
+                        Err(error) => view.status = format!("Encrypted post-quantum vault created at {vault_path}, but the public account could not be saved: {error}. Keep the recovery key and vault file."),
+                    },
+                    Err(error) => view.status = format!("Could not restore post-quantum account: {error}"),
                 }
                 cx.notify();
             });
@@ -1510,6 +1577,27 @@ impl Render for AppView {
                     }))
             })
             .collect::<Vec<_>>();
+        let post_quantum_receiver_buttons = self
+            .portfolio
+            .accounts()
+            .iter()
+            .enumerate()
+            .filter_map(|(index, descriptor)| {
+                if !matches!(descriptor.recovery_requirement(), RecoveryRequirement::SeparatePostQuantumSecretKey)
+                    || descriptor.network() != neuron_core::DescriptorNetwork::Testnet
+                {
+                    return None;
+                }
+                let receiver = descriptor.post_quantum_address().ok()?;
+                Some(Button::new(format!("pq-receiver-{index}"))
+                    .label(format!("Use saved post-quantum account {} as transfer receiver", index + 1))
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.send_receiver.update(cx, |input, cx| input.set_value(receiver.clone(), window, cx));
+                        view.status = "Post-quantum receiver copied into the transfer planner. Confirm its recovery backup before sending.".into();
+                        cx.notify();
+                    })))
+            })
+            .collect::<Vec<_>>();
         let journal_buttons = self
             .journal
             .iter()
@@ -1591,6 +1679,7 @@ impl Render for AppView {
             )
             .child(Label::new(format!("Saved public accounts ({})", self.portfolio.accounts().len())))
             .children(account_buttons)
+            .children(post_quantum_receiver_buttons)
             .child(Label::new("Import a disposable testnet wallet (development preview)"))
             .child(Label::new("The phrase and password are entered in masked fields. Desktop input memory handling has not had an independent security review."))
             .child(Label::new("New encrypted vault file path (absolute path; parent folder must exist)"))
@@ -1605,6 +1694,22 @@ impl Render for AppView {
                 Button::new("import-mnemonic")
                     .label("Import testnet wallet")
                     .on_click(cx.listener(|view, _, window, cx| view.import_mnemonic(window, cx))),
+            )
+            .child(Label::new("Restore a post-quantum testnet account from an offline recovery key"))
+            .child(Label::new("This key is separate from a Neuron mnemonic. Back it up before transferring funds."))
+            .child(Label::new("Development preview: desktop input memory handling has not had an independent security review."))
+            .child(Label::new("New encrypted post-quantum vault file (absolute path)"))
+            .child(Input::new(&self.pq_vault_path).id("pq-vault-path"))
+            .child(Label::new("128-character post-quantum recovery key"))
+            .child(Input::new(&self.pq_recovery_key).id("pq-recovery-key"))
+            .child(Label::new("New post-quantum vault password"))
+            .child(Input::new(&self.pq_password).id("pq-password"))
+            .child(Label::new("Confirm post-quantum vault password"))
+            .child(Input::new(&self.pq_password_confirm).id("pq-password-confirm"))
+            .child(
+                Button::new("import-pq-key")
+                    .label("Restore post-quantum testnet account")
+                    .on_click(cx.listener(|view, _, window, cx| view.import_post_quantum_key(window, cx))),
             )
             .child(Label::new("Public account descriptor file"))
             .child(Input::new(&self.descriptor_path).id("descriptor-path"))
@@ -1854,6 +1959,25 @@ fn main() {
                             .placeholder("Confirm password")
                             .masked(true)
                     });
+                    let pq_vault_path = cx.new(|cx| {
+                        InputState::new(window, cx)
+                            .placeholder("/path/to/new-post-quantum-vault.json")
+                    });
+                    let pq_recovery_key = cx.new(|cx| {
+                        InputState::new(window, cx)
+                            .placeholder("Offline recovery key")
+                            .masked(true)
+                    });
+                    let pq_password = cx.new(|cx| {
+                        InputState::new(window, cx)
+                            .placeholder("New password")
+                            .masked(true)
+                    });
+                    let pq_password_confirm = cx.new(|cx| {
+                        InputState::new(window, cx)
+                            .placeholder("Confirm password")
+                            .masked(true)
+                    });
                     let send_receiver =
                         cx.new(|cx| InputState::new(window, cx).placeholder("ckt1..."));
                     let send_amount =
@@ -1951,6 +2075,10 @@ fn main() {
                         import_phrase,
                         import_password,
                         import_password_confirm,
+                        pq_vault_path,
+                        pq_recovery_key,
+                        pq_password,
+                        pq_password_confirm,
                         wallet_import_busy: false,
                         send_receiver,
                         send_amount,

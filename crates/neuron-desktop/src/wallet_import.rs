@@ -1,5 +1,6 @@
-use neuron_core::{AccountDescriptor, DescriptorNetwork, NeuronAccount};
+use neuron_core::{AccountDescriptor, DescriptorNetwork, NeuronAccount, PostQuantumKey};
 use std::path::Path;
+use zeroize::Zeroizing;
 
 /// Derive a public account before creating an encrypted vault at an exclusive path.
 pub fn import_testnet_mnemonic(
@@ -13,6 +14,24 @@ pub fn import_testnet_mnemonic(
         &account,
         DescriptorNetwork::Testnet,
     ))
+}
+
+/// Restore an independent post-quantum key from an existing offline backup.
+pub fn import_testnet_post_quantum_key(
+    path: &Path,
+    recovery_key: &str,
+    password: &str,
+) -> Result<AccountDescriptor, String> {
+    let mut secret = Zeroizing::new([0u8; 64]);
+    hex::decode_to_slice(recovery_key.trim(), &mut secret[..])
+        .map_err(|_| "Post-quantum recovery key must be exactly 128 hex characters".to_string())?;
+    let key = PostQuantumKey::from_secret_bytes(&secret).map_err(|error| error.to_string())?;
+    let descriptor = key
+        .descriptor(DescriptorNetwork::Testnet)
+        .map_err(|error| error.to_string())?;
+    neuron_vault::create_post_quantum_key(path, &secret, password)
+        .map_err(|error| error.to_string())?;
+    Ok(descriptor)
 }
 
 #[cfg(test)]
@@ -49,5 +68,32 @@ mod tests {
         let path = temp.path().join("wallet.json");
         assert!(import_testnet_mnemonic(&path, "invalid phrase", "long test password").is_err());
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn post_quantum_recovery_key_restores_the_same_address() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("post-quantum.json");
+        let original = PostQuantumKey::generate().unwrap();
+        let expected = original
+            .descriptor(DescriptorNetwork::Testnet)
+            .unwrap()
+            .post_quantum_address()
+            .unwrap();
+        let recovery_key = Zeroizing::new(hex::encode(&original.secret_bytes()[..]));
+        drop(original);
+        let descriptor =
+            import_testnet_post_quantum_key(&path, &recovery_key, "long test password").unwrap();
+        assert_eq!(descriptor.post_quantum_address().unwrap(), expected);
+        let restored = neuron_vault::unlock_post_quantum_key(&path, "long test password").unwrap();
+        let restored = PostQuantumKey::from_secret_bytes(&restored).unwrap();
+        assert_eq!(
+            restored
+                .descriptor(DescriptorNetwork::Testnet)
+                .unwrap()
+                .post_quantum_address()
+                .unwrap(),
+            expected
+        );
     }
 }

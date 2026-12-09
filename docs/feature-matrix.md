@@ -31,7 +31,7 @@ gate passes. Offline CLI fixtures are marked as partial.
 | Network and data settings | `services/settings.ts`, `components/Settings`, `components/DataSetting` | Desktop RPC and network controls with persisted per-network node URLs | Safe reset and desktop acceptance |
 | Localization and themes | `locales`, `components/LanguageDialog`, `components/Settings` | English only | Translations, theme, accessibility checks |
 | Updates and packages | `electron-builder.yml`, `scripts/notarize.js` | Local macOS compile and CI matrix | All CI runners, signed installers, update channel |
-| Post-quantum migration | New scope; official SLH-DSA lock deployment | Separate key recovery; funded testnet migration and spend committed with live VM validation | Guided desktop flow, recovery drill, and security review |
+| Post-quantum migration | New scope; official SLH-DSA lock deployment | Separate key recovery; funded testnet migration and spend committed with live VM validation; desktop restores a backed-up key and copies its address into the transfer planner | Desktop key creation and backup drill, live UI migration and security review |
 
 Source paths in the second column are relative to `packages/neuron-wallet/src`
 except the UI components and `electron-builder.yml`, which are also under
