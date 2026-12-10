@@ -127,6 +127,13 @@ enum Command {
     },
     /// List locally submitted hashes and their last checked chain status.
     TransactionJournal,
+    /// Read the configured node's sync progress.
+    NodeSync {
+        #[arg(long)]
+        node_url: String,
+        #[arg(long, value_enum)]
+        network: Network,
+    },
     /// Read the selected node's minimum and recent median fee rates.
     FeeQuote {
         #[arg(long)]
@@ -1504,6 +1511,14 @@ fn run() -> Result<(), String> {
                     "transactions": journal.list()?,
                 }))
                 .map_err(|error| error.to_string())?
+            );
+        }
+        Command::NodeSync { node_url, network } => {
+            let progress = neuron_core::node_sync_progress(&node_url, network.into())
+                .map_err(|error| error.to_string())?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&progress).map_err(|error| error.to_string())?
             );
         }
         Command::FeeQuote { node_url, network } => {

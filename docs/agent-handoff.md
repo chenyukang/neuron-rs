@@ -49,6 +49,11 @@ icon set, and a light/dark switch. Send keeps plan, review/sign, and submit
 steps grouped per asset type. Every control from the previous single-page
 layout is still reachable; the layout compiles and lints but has not been
 inspected interactively.
+- Added a node sync read (`node-sync` CLI, desktop header pill polling every
+  20s, Settings → Network detail, and a Send warning). The percentage is
+  `tip / best known` from the remote node's `get_sync_state`; unlike the
+  original there is no bundled node, built-in light client, or local block
+  cache, so local caching is not represented yet.
 - Rebuilt Settings to follow the original Neuron layout: a single surface with
   Wallets / General / Network / Data rows, label-left columns, dividers,
   wallet rows with a selected check, General tiles, a network radio list with
