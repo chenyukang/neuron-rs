@@ -128,6 +128,9 @@ struct AppView {
     quick_plan: Option<QuickSendPlan>,
     quick_result: Option<String>,
     send_advanced: bool,
+    settings_add_wallet: bool,
+    settings_add_network: bool,
+    sync_banner_dismissed: bool,
     plan_busy: bool,
     plan_review: Option<(OfflinePlainReview, String)>,
     pq_plan_review: Option<(OfflinePostQuantumReview, String)>,
@@ -2806,14 +2809,15 @@ impl AppView {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Section {
     Overview,
-    Accounts,
-    Keys,
-    Send,
-    Assets,
-    Dao,
     History,
-    Messages,
+    Dao,
     Settings,
+    Assets,
+    Tokens,
+    Send,
+    Keys,
+    Messages,
+    Accounts,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2827,62 +2831,61 @@ enum Tone {
 }
 
 impl Section {
-    const GROUPS: [(&'static str, &'static [Section]); 3] = [
+    /// Mirrors the reference navigation: Overview, History, Nervos DAO,
+    /// Settings, then the Experimental group. Send, keys, messages, and account
+    /// management are reached from inside those pages.
+    const GROUPS: [(&'static str, &'static [Section]); 2] = [
         (
-            "Portfolio",
+            "",
             &[
                 Section::Overview,
-                Section::Accounts,
-                Section::Assets,
+                Section::History,
                 Section::Dao,
+                Section::Settings,
             ],
         ),
-        (
-            "Activity",
-            &[Section::Send, Section::History, Section::Messages],
-        ),
-        ("Setup", &[Section::Keys, Section::Settings]),
+        ("Experimental", &[Section::Assets, Section::Tokens]),
     ];
+
+    fn in_nav(self) -> bool {
+        matches!(
+            self,
+            Self::Overview
+                | Self::History
+                | Self::Dao
+                | Self::Settings
+                | Self::Assets
+                | Self::Tokens
+        )
+    }
 
     fn label(self) -> &'static str {
         match self {
             Self::Overview => "Overview",
-            Self::Accounts => "Accounts",
-            Self::Keys => "Keys & recovery",
-            Self::Send => "Send",
-            Self::Assets => "Assets & cells",
-            Self::Dao => "Nervos DAO",
             Self::History => "History",
-            Self::Messages => "Messages",
+            Self::Dao => "Nervos DAO",
             Self::Settings => "Settings",
+            Self::Assets => "Special Assets",
+            Self::Tokens => "sUDT",
+            Self::Send => "Send",
+            Self::Keys => "Keys & recovery",
+            Self::Messages => "Messages",
+            Self::Accounts => "Accounts",
         }
     }
 
     fn icon(self) -> AssetIcon {
         match self {
             Self::Overview => AssetIcon::LayoutDashboard,
-            Self::Accounts => AssetIcon::Wallet,
-            Self::Keys => AssetIcon::Key,
-            Self::Send => AssetIcon::Send,
-            Self::Assets => AssetIcon::Coins,
-            Self::Dao => AssetIcon::Landmark,
             Self::History => AssetIcon::ScrollText,
-            Self::Messages => AssetIcon::Mail,
+            Self::Dao => AssetIcon::Landmark,
             Self::Settings => AssetIcon::Settings,
-        }
-    }
-
-    fn heading(self) -> &'static str {
-        match self {
-            Self::Overview => "Your portfolio at a glance.",
-            Self::Accounts => "Watch-only accounts, discovery, and address derivation.",
-            Self::Keys => "Encrypted vaults and backup checks. Testnet only.",
-            Self::Send => "Plan, review, sign, and broadcast a testnet transfer.",
-            Self::Assets => "Tokens, live cells, local protection, and input selection.",
-            Self::Dao => "Nervos DAO positions per address and per account.",
-            Self::History => "Committed history and locally submitted transactions.",
-            Self::Messages => "Sign and verify Neuron personal messages.",
-            Self::Settings => "Network, full node, fees, and appearance.",
+            Self::Assets => AssetIcon::Layers,
+            Self::Tokens => AssetIcon::Coins,
+            Self::Send => AssetIcon::Send,
+            Self::Keys => AssetIcon::Key,
+            Self::Messages => AssetIcon::Mail,
+            Self::Accounts => AssetIcon::Wallet,
         }
     }
 }
@@ -3340,13 +3343,23 @@ impl Render for AppView {
             Section::Keys => render_keys(self, cx),
             Section::Send => render_send(self, cx),
             Section::Assets => render_assets(self, cx),
+            Section::Tokens => render_tokens(self, cx),
             Section::Dao => render_dao(self, cx),
             Section::History => render_history(self, cx),
             Section::Messages => render_messages(self, cx),
             Section::Settings => render_settings(self, cx),
         };
         let tone = status_tone(&self.status);
-        let (status_background, status_foreground) = tone_colors(tone, cx);
+        let (_, status_foreground) = tone_colors(tone, cx);
+        let node_name = self.node_url.read(cx).value().to_string();
+        let node_name = node_name
+            .split("//")
+            .nth(1)
+            .unwrap_or(&node_name)
+            .split('/')
+            .next()
+            .unwrap_or(&node_name)
+            .to_owned();
         let header = h_flex()
             .justify_between()
             .items_center()
@@ -3357,23 +3370,37 @@ impl Render for AppView {
             .border_color(cx.theme().border)
             .bg(cx.theme().background)
             .child(
-                v_flex()
-                    .gap(px(2.0))
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .children(if self.section.in_nav() {
+                        Vec::new()
+                    } else {
+                        vec![
+                            Button::new("header-back")
+                                .ghost()
+                                .icon(AssetIcon::ArrowLeft)
+                                .label("Back")
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.section = Section::Overview;
+                                    cx.notify();
+                                }))
+                                .into_any_element(),
+                        ]
+                    })
                     .child(
                         Label::new(self.section.label())
                             .text_xl()
                             .font_weight(gpui::FontWeight::SEMIBOLD),
-                    )
-                    .child(muted(cx, self.section.heading())),
+                    ),
             )
             .child(
                 h_flex()
-                    .gap_2()
+                    .gap_3()
                     .items_center()
-                    .child(sync_pill(self, cx))
-                    .child(pill(self.network_name(), self.network_tone(), cx))
                     .child(
                         Button::new("header-theme")
+                            .ghost()
                             .icon(if cx.theme().is_dark() {
                                 AssetIcon::Sun
                             } else {
@@ -3391,25 +3418,63 @@ impl Render for AppView {
                             })),
                     )
                     .child(
-                        Button::new("header-fees")
-                            .icon(AssetIcon::Gauge)
-                            .label("Fees")
-                            .on_click(cx.listener(|view, _, _, cx| view.check_fee_quote(cx))),
+                        Label::new(format!("{} {}", self.network_name(), node_name))
+                            .text_sm()
+                            .text_color(cx.theme().foreground),
+                    )
+                    .child(sync_pill(self, cx)),
+            );
+        let status = h_flex()
+            .gap_2()
+            .px_6()
+            .py_1()
+            .bg(cx.theme().background)
+            .child(
+                Label::new(self.status.clone())
+                    .text_xs()
+                    .text_color(status_foreground),
+            );
+        let show_sync_banner = !self.sync_banner_dismissed
+            && (self.sync_error.is_some()
+                || self
+                    .sync_progress
+                    .as_ref()
+                    .is_some_and(|progress| !progress.synced));
+        let mut banner = Vec::new();
+        if show_sync_banner {
+            banner.push(
+                h_flex()
+                    .id("sync-warning-banner")
+                    .gap_2()
+                    .items_center()
+                    .px_6()
+                    .py_2()
+                    .bg(cx.theme().warning.opacity(0.12))
+                    .child(
+                        div()
+                            .text_color(cx.theme().warning)
+                            .child(AssetIcon::TriangleAlert),
                     )
                     .child(
-                        Button::new("header-refresh")
-                            .icon(AssetIcon::RefreshCw)
-                            .label("Refresh")
-                            .on_click(
-                                cx.listener(|view, _, _, cx| view.check(ReadMode::Balance, cx)),
-                            ),
-                    ),
+                        Label::new(
+                            "Please make sure the sync has finalized before you do any transaction related operation.",
+                        )
+                        .text_xs()
+                        .text_color(cx.theme().warning)
+                        .flex_1(),
+                    )
+                    .child(
+                        Button::new("dismiss-sync-warning")
+                            .ghost()
+                            .icon(AssetIcon::Close)
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.sync_banner_dismissed = true;
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element(),
             );
-        let status = h_flex().gap_2().px_6().py_2().bg(status_background).child(
-            Label::new(self.status.clone())
-                .text_xs()
-                .text_color(status_foreground),
-        );
+        }
         div()
             .size_full()
             .h_flex()
@@ -3423,6 +3488,7 @@ impl Render for AppView {
                     .min_w_0()
                     .child(header)
                     .child(status)
+                    .children(banner)
                     .child(
                         div()
                             .id("content-scroll")
@@ -3495,17 +3561,16 @@ fn render_sidebar(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement {
                 button.ghost().into_any_element()
             });
         }
-        groups.push(
-            v_flex()
-                .gap_1()
-                .child(
-                    Label::new(title.to_uppercase())
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground),
-                )
-                .children(items)
-                .into_any_element(),
-        );
+        let mut group = v_flex().gap_1();
+        if !title.is_empty() {
+            group = group.child(
+                Label::new(title.to_uppercase())
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .pt_1(),
+            );
+        }
+        groups.push(group.children(items).into_any_element());
     }
 
     let account_chip = match view.descriptor.as_ref() {
@@ -3865,9 +3930,124 @@ fn render_overview(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement 
         ));
     }
 
+    let mut wallets: Vec<AnyElement> = Vec::new();
+    for (index, descriptor) in view.portfolio.accounts().iter().enumerate() {
+        let address = watch_address(descriptor).unwrap_or_default();
+        let selected = view.portfolio.selected_index() == Some(index);
+        let balance_text = if selected {
+            view.balance
+                .map(|balance| format!("{} CKB", format_ckb(balance.total_shannons)))
+                .unwrap_or_else(|| "not checked".to_owned())
+        } else {
+            "switch to read".to_owned()
+        };
+        wallets.push(
+            h_flex()
+                .id(("overview-wallet", index))
+                .gap_3()
+                .items_center()
+                .p_3()
+                .rounded(cx.theme().radius)
+                .bg(cx.theme().background)
+                .border_1()
+                .border_color(if selected {
+                    cx.theme().primary.opacity(0.35)
+                } else {
+                    cx.theme().border
+                })
+                .child(
+                    div()
+                        .size(px(28.0))
+                        .rounded(px(999.0))
+                        .bg(cx.theme().secondary)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(AssetIcon::Wallet),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(2.0))
+                        .child(
+                            Label::new(format!("Wallet {}", index + 1))
+                                .text_sm()
+                                .font_weight(gpui::FontWeight::MEDIUM),
+                        )
+                        .child(mono_value(short_middle(&address, 14, 8), cx)),
+                )
+                .child(mono_value(balance_text, cx))
+                .child(pill(
+                    format!("{:?}", descriptor.network()),
+                    view.network_tone(),
+                    cx,
+                ))
+                .child(if selected {
+                    Button::new(format!("overview-wallet-{index}"))
+                        .label("Selected")
+                        .into_any_element()
+                } else {
+                    Button::new(format!("overview-wallet-{index}"))
+                        .label("Switch")
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            view.select_account(index, window, cx)
+                        }))
+                        .into_any_element()
+                })
+                .into_any_element(),
+        );
+    }
+    if wallets.is_empty() {
+        wallets.push(empty_state(
+            "overview-wallet-empty",
+            "No wallet yet. Add one in Settings → Wallets.",
+            cx,
+        ));
+    }
+    wallets.push(
+        h_flex()
+            .gap_2()
+            .child(
+                Button::new("overview-send")
+                    .primary()
+                    .icon(AssetIcon::Send)
+                    .label("Send")
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.section = Section::Send;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("overview-receive")
+                    .icon(AssetIcon::ArrowDown)
+                    .label("Receive")
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.section = Section::Accounts;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("overview-manage-accounts")
+                    .icon(AssetIcon::Wallet)
+                    .label("Manage accounts")
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.section = Section::Accounts;
+                        cx.notify();
+                    })),
+            )
+            .into_any_element(),
+    );
     v_flex()
         .gap_4()
         .child(hero)
+        .child(card(
+            "overview-wallets",
+            "Wallets",
+            Some("The selected wallet drives every balance and send below."),
+            cx,
+            wallets,
+        ))
         .child(
             h_flex()
                 .gap_4()
@@ -4859,11 +5039,45 @@ fn render_send(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement {
                         cx.notify();
                     })),
             )
-            .child(v_flex().w(px(150.0)).flex_shrink_0().child(field(
-                cx,
-                "Fee (shannons/kB)",
-                Input::new(&view.quick_fee_rate).id("quick-fee-rate"),
-            )))
+            .child(
+                v_flex()
+                    .w(px(200.0))
+                    .flex_shrink_0()
+                    .gap_1()
+                    .child(field(
+                        cx,
+                        "Fee (shannons/kB)",
+                        Input::new(&view.quick_fee_rate).id("quick-fee-rate"),
+                    ))
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .child(
+                                Button::new("quick-read-fees")
+                                    .xsmall()
+                                    .label("Read node rates")
+                                    .on_click(
+                                        cx.listener(|view, _, _, cx| view.check_fee_quote(cx)),
+                                    ),
+                            )
+                            .children(view.fee_quote.as_ref().map(|quote| {
+                                let baseline = quote.baseline_shannons_per_kilo;
+                                Button::new("quick-use-fees")
+                                    .xsmall()
+                                    .label(format!("Use {}", format_shannons(baseline)))
+                                    .on_click(cx.listener(move |view, _, window, cx| {
+                                        view.quick_fee_rate.update(cx, |input, cx| {
+                                            input.set_value(baseline.to_string(), window, cx)
+                                        });
+                                        view.status =
+                                            "Checked fee baseline copied into the send form."
+                                                .into();
+                                        cx.notify();
+                                    }))
+                                    .into_any_element()
+                            })),
+                    ),
+            )
             .into_any_element(),
         h_flex()
             .gap_3()
@@ -5629,6 +5843,148 @@ fn render_assets(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement {
         .into_any_element()
 }
 
+fn render_tokens(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement {
+    let checks = h_flex()
+        .gap_2()
+        .child(
+            Button::new("s-udt-check-assets")
+                .primary()
+                .icon(AssetIcon::Coins)
+                .label("Read tokens")
+                .on_click(cx.listener(|view, _, _, cx| view.check(ReadMode::Assets, cx))),
+        )
+        .child(
+            Button::new("s-udt-check-acp")
+                .icon(AssetIcon::HandCoins)
+                .label("ACP cells")
+                .on_click(cx.listener(|view, _, _, cx| view.check(ReadMode::Acp, cx))),
+        )
+        .child(
+            Button::new("s-udt-check-account")
+                .icon(AssetIcon::Layers)
+                .label("Account tokens")
+                .on_click(cx.listener(|view, _, _, cx| view.check_account_assets(cx))),
+        )
+        .into_any_element();
+
+    let mut address_tokens: Vec<AnyElement> = Vec::new();
+    match &view.assets {
+        Some(assets) if !assets.tokens.is_empty() => {
+            address_tokens.push(table_header(
+                vec![
+                    column("Token", Some(px(84.0)), cx),
+                    column("Amount", Some(px(160.0)), cx),
+                    column("Cells", Some(px(60.0)), cx),
+                    column("Type args", None, cx),
+                ],
+                cx,
+            ));
+            for (position, token) in assets.tokens.iter().enumerate() {
+                address_tokens.push(
+                    h_flex()
+                        .id(("s-udt-row", position))
+                        .gap_3()
+                        .items_center()
+                        .py_1()
+                        .child(div().w(px(84.0)).flex_shrink_0().child(pill(
+                            token_label(token.kind),
+                            token_tone(token.kind),
+                            cx,
+                        )))
+                        .child(
+                            div().w(px(160.0)).flex_shrink_0().child(
+                                Label::new(format_units(&token.amount))
+                                    .text_sm()
+                                    .font_family(cx.theme().mono_font_family.clone()),
+                            ),
+                        )
+                        .child(
+                            div()
+                                .w(px(60.0))
+                                .flex_shrink_0()
+                                .child(mono_value(token.live_cells.to_string(), cx)),
+                        )
+                        .child(div().flex_1().min_w_0().child(mono_value(
+                            short_middle(&format!("{:?}", token.type_script.args), 18, 8),
+                            cx,
+                        )))
+                        .into_any_element(),
+                );
+            }
+        }
+        Some(_) => address_tokens.push(empty_state(
+            "s-udt-empty",
+            "No recognized sUDT or xUDT at this address.",
+            cx,
+        )),
+        None => address_tokens.push(empty_state(
+            "s-udt-idle",
+            "Read tokens to list balances at the selected address.",
+            cx,
+        )),
+    }
+
+    let mut account_tokens: Vec<AnyElement> = Vec::new();
+    match &view.account_inventory {
+        Some(assets) => {
+            account_tokens.push(muted(
+                cx,
+                format!(
+                    "{} CKB across {} used addresses · tips {:?}–{:?}",
+                    format_ckb(assets.live_capacity_shannons),
+                    assets.queried_addresses,
+                    assets.indexer_tip_min,
+                    assets.indexer_tip_max
+                ),
+            ));
+            for (position, token) in assets.tokens.iter().enumerate() {
+                account_tokens.push(
+                    h_flex()
+                        .id(("s-udt-account-row", position))
+                        .gap_3()
+                        .items_center()
+                        .py_1()
+                        .child(pill(token_label(token.kind), token_tone(token.kind), cx))
+                        .child(
+                            Label::new(format_units(&token.amount))
+                                .text_sm()
+                                .font_family(cx.theme().mono_font_family.clone()),
+                        )
+                        .child(mono_value(format!("{} cells", token.live_cells), cx))
+                        .into_any_element(),
+                );
+            }
+        }
+        None => account_tokens.push(empty_state(
+            "s-udt-account-idle",
+            "Read account tokens to aggregate the saved account.",
+            cx,
+        )),
+    }
+
+    v_flex()
+        .gap_4()
+        .child(card(
+            "s-udt",
+            "sUDT and xUDT",
+            Some("Balances by exact type script for the selected address."),
+            cx,
+            {
+                let mut rows = vec![checks];
+                rows.extend(address_tokens);
+                rows
+            },
+        ))
+        .child(card(
+            "s-udt-account",
+            "Account-wide tokens",
+            Some("Merged across the saved account's used addresses."),
+            cx,
+            account_tokens,
+        ))
+        .into_any_element()
+}
+
 fn render_dao(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement {
     let mut rows: Vec<AnyElement> = vec![
         h_flex()
@@ -6138,9 +6494,7 @@ fn settings_tile(
 }
 
 fn render_settings(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement {
-    // (slug, label, url, kind). The node's own genesis block decides which
-    // network a preset belongs to; selecting one validates the URL and switches
-    // the wallet network when no account is bound yet.
+    // (slug, label, url, kind)
     const PRESETS: [(&str, &str, &str, &str); 4] = [
         (
             "local-full",
@@ -6152,17 +6506,17 @@ fn render_settings(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement 
             "local-light",
             "Light Client",
             "http://127.0.0.1:9000",
-            "Light client",
+            "Light",
         ),
         (
             "ckb-dev-testnet",
-            "ckb.dev (testnet)",
+            "ckb.dev",
             "https://testnet.ckb.dev",
             "Testnet",
         ),
         (
             "ckb-dev-mainnet",
-            "ckb.dev (mainnet)",
+            "ckb.dev",
             "https://mainnet.ckb.dev",
             "Mainnet",
         ),
@@ -6172,8 +6526,8 @@ fn render_settings(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement 
 
     let mut wallets: Vec<AnyElement> = Vec::new();
     for (index, descriptor) in view.portfolio.accounts().iter().enumerate() {
-        let address = watch_address(descriptor).unwrap_or_default();
         let selected = view.portfolio.selected_index() == Some(index);
+        let _ = descriptor;
         wallets.push(
             h_flex()
                 .id(("settings-wallet", index))
@@ -6195,60 +6549,101 @@ fn render_settings(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement 
                         }),
                 )
                 .child(
-                    Label::new(format!("Wallet {}", index + 1))
-                        .text_sm()
-                        .text_color(if selected {
-                            cx.theme().success
-                        } else {
-                            cx.theme().foreground
-                        }),
-                )
-                .child(mono_value(short_middle(&address, 12, 8), cx))
-                .child(pill(
-                    format!("{:?}", descriptor.network()),
-                    view.network_tone(),
-                    cx,
-                ))
-                .child(div().flex_1())
-                .child(if selected {
                     Button::new(format!("settings-wallet-{index}"))
-                        .label("Selected")
-                        .into_any_element()
-                } else {
-                    Button::new(format!("settings-wallet-{index}"))
-                        .label("Switch")
+                        .ghost()
+                        .label(format!("Wallet {}", index + 1))
                         .on_click(cx.listener(move |view, _, window, cx| {
-                            view.select_account(index, window, cx)
-                        }))
-                        .into_any_element()
-                })
+                            if !selected {
+                                view.select_account(index, window, cx);
+                            } else {
+                                cx.notify();
+                            }
+                        })),
+                )
                 .into_any_element(),
         );
     }
     if wallets.is_empty() {
-        wallets.push(muted(
-            cx,
-            "No saved wallet. Load a public descriptor below.",
-        ));
+        wallets.push(muted(cx, "No wallet yet."));
     }
     wallets.push(
-        h_flex()
-            .gap_2()
-            .items_end()
-            .child(v_flex().flex_1().min_w_0().child(field(
-                cx,
-                "Add one more · public descriptor",
-                Input::new(&view.descriptor_path).id("descriptor-path"),
-            )))
-            .child(actions(vec![
-                Button::new("load-descriptor")
-                    .icon(AssetIcon::Plus)
-                    .label("Add wallet")
-                    .on_click(cx.listener(|view, _, window, cx| view.load_descriptor(window, cx)))
-                    .into_any_element(),
-            ]))
+        Button::new("settings-add-wallet")
+            .ghost()
+            .icon(AssetIcon::Plus)
+            .label("Add One More")
+            .on_click(cx.listener(|view, _, _, cx| {
+                view.settings_add_wallet = !view.settings_add_wallet;
+                cx.notify();
+            }))
             .into_any_element(),
     );
+    if view.settings_add_wallet {
+        let menu_item = |id: &'static str, label: &'static str, cx: &mut Context<AppView>| {
+            Button::new(id)
+                .ghost()
+                .w_full()
+                .label(label)
+                .on_click(cx.listener(|view, _, _, cx| {
+                    view.section = Section::Keys;
+                    view.settings_add_wallet = false;
+                    cx.notify();
+                }))
+                .into_any_element()
+        };
+        let panel = vec![
+            menu_item("add-wallet-create", "Create a Wallet", cx),
+            menu_item("add-wallet-seed", "Import Wallet Seed", cx),
+            menu_item("add-wallet-keystore", "Import from Keystore", cx),
+            Button::new("add-wallet-hardware")
+                .ghost()
+                .w_full()
+                .label("Import Hardware Wallet")
+                .on_click(cx.listener(|view, _, _, cx| {
+                    view.status =
+                        "Hardware wallet import is not implemented in this preview; the CLI can export a watch-only Ledger descriptor."
+                            .into();
+                    view.settings_add_wallet = false;
+                    cx.notify();
+                }))
+                .into_any_element(),
+            muted(
+                cx,
+                "Watch-only accounts are loaded from a public descriptor.",
+            ),
+            h_flex()
+                .gap_2()
+                .items_end()
+                .child(v_flex().flex_1().min_w_0().child(field(
+                    cx,
+                    "Public account descriptor",
+                    Input::new(&view.descriptor_path).id("descriptor-path"),
+                )))
+                .child(actions(vec![
+                    Button::new("load-descriptor")
+                        .primary()
+                        .icon(AssetIcon::FolderOpen)
+                        .label("Load")
+                        .on_click(cx.listener(|view, _, window, cx| {
+                            view.load_descriptor(window, cx)
+                        }))
+                        .into_any_element(),
+                ]))
+                .into_any_element(),
+        ];
+        wallets.push(
+            v_flex()
+                .id("settings-add-wallet-panel")
+                .w(px(360.0))
+                .gap_1()
+                .p_2()
+                .rounded(cx.theme().radius)
+                .bg(cx.theme().background)
+                .border_1()
+                .border_color(cx.theme().border)
+                .children(panel)
+                .into_any_element(),
+        );
+    }
 
     let dark = cx.theme().is_dark();
     let general = h_flex()
@@ -6348,129 +6743,56 @@ fn render_settings(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement 
                 .child(
                     Button::new(format!("settings-network-{slug}"))
                         .ghost()
-                        .label(label)
+                        .label(format!("{label} ({url})"))
                         .on_click(cx.listener(move |view, _, window, cx| {
                             view.node_url
                                 .update(cx, |input, cx| input.set_value(url, window, cx));
                             view.check_and_store_node_url(url.to_owned(), true, cx);
                         })),
                 )
-                .child(mono_value(url, cx))
                 .child(pill(kind, Tone::Neutral, cx))
                 .into_any_element(),
         );
     }
-    match &view.sync_progress {
-        Some(progress) => {
-            networks.push(inset(
-                "settings-sync",
-                cx,
-                vec![
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .child(pill(
-                            if progress.synced {
-                                format!("synced {}%", progress.percent)
-                            } else {
-                                format!("syncing {}%", progress.percent)
-                            },
-                            if progress.synced {
-                                Tone::Success
-                            } else {
-                                Tone::Warning
-                            },
-                            cx,
-                        ))
-                        .child(mono_value(
-                            format!(
-                                "tip {} / best known {}",
-                                format_shannons(progress.tip_number),
-                                format_shannons(progress.best_known_block_number)
-                            ),
-                            cx,
-                        ))
-                        .into_any_element(),
-                    kv_row(
-                        "settings-sync-indexer",
-                        "Indexer tip",
-                        progress
-                            .indexer_tip
-                            .map(format_shannons)
-                            .unwrap_or_else(|| "unavailable".into()),
-                        cx,
-                    ),
-                    kv_row(
-                        "settings-sync-lag",
-                        "Indexer lag",
-                        progress
-                            .indexer_lag
-                            .map(|lag| format!("{} blocks", format_shannons(lag)))
-                            .unwrap_or_else(|| "unknown".into()),
-                        cx,
-                    ),
-                    kv_row(
-                        "settings-sync-ibd",
-                        "Initial block download",
-                        if progress.ibd { "yes" } else { "no" }.to_owned(),
-                        cx,
-                    ),
-                ],
-            ));
-        }
-        None => networks.push(
+    networks.push(
+        Button::new("settings-add-network")
+            .ghost()
+            .icon(AssetIcon::Plus)
+            .label("Add Network")
+            .on_click(cx.listener(|view, _, _, cx| {
+                view.settings_add_network = !view.settings_add_network;
+                cx.notify();
+            }))
+            .into_any_element(),
+    );
+    if view.settings_add_network {
+        networks.push(
             h_flex()
                 .gap_2()
-                .items_center()
-                .child(
-                    Button::new("settings-sync-check")
-                        .icon(AssetIcon::RefreshCw)
-                        .label("Check node sync")
-                        .on_click(cx.listener(|view, _, _, cx| view.refresh_sync_now(cx))),
-                )
-                .child(muted(cx, "Reads get_sync_state from the configured node."))
+                .items_end()
+                .child(v_flex().flex_1().min_w_0().child(field(
+                    cx,
+                    "Custom full-node RPC URL",
+                    Input::new(&view.node_url).id("node-url"),
+                )))
+                .child(actions(vec![
+                    Button::new("save-node-url")
+                        .primary()
+                        .icon(AssetIcon::Check)
+                        .label("Add")
+                        .on_click(cx.listener(|view, _, _, cx| view.save_node_url(cx)))
+                        .into_any_element(),
+                    Button::new("reset-node-url")
+                        .icon(AssetIcon::RotateCw)
+                        .label("Reset")
+                        .on_click(
+                            cx.listener(|view, _, window, cx| view.reset_node_url(window, cx)),
+                        )
+                        .into_any_element(),
+                ]))
                 .into_any_element(),
-        ),
+        );
     }
-    networks.push(muted(
-        cx,
-        "Stored per network; Reset restores the built-in URL for the selected network.",
-    ));
-    networks.push(
-        h_flex()
-            .gap_2()
-            .items_end()
-            .child(v_flex().flex_1().min_w_0().child(field(
-                cx,
-                "Custom full-node RPC URL",
-                Input::new(&view.node_url).id("node-url"),
-            )))
-            .child(actions(vec![
-                Button::new("save-node-url")
-                    .primary()
-                    .icon(AssetIcon::Check)
-                    .label("Save")
-                    .on_click(cx.listener(|view, _, _, cx| view.save_node_url(cx)))
-                    .into_any_element(),
-                Button::new("reset-node-url")
-                    .icon(AssetIcon::RotateCw)
-                    .label("Reset")
-                    .on_click(cx.listener(|view, _, window, cx| view.reset_node_url(window, cx)))
-                    .into_any_element(),
-            ]))
-            .into_any_element(),
-    );
-    networks.push(
-        h_flex()
-            .gap_2()
-            .items_center()
-            .child(muted(
-                cx,
-                "The wallet network follows the selected account and the node's genesis block.",
-            ))
-            .child(pill(view.network_name(), view.network_tone(), cx))
-            .into_any_element(),
-    );
 
     let journal_path = Journal::open_local()
         .map(|journal| journal.root().display().to_string())
@@ -6484,84 +6806,14 @@ fn render_settings(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement 
                     .flex_1()
                     .min_w_0()
                     .gap(px(2.0))
-                    .child(muted(cx, "Transaction journal"))
+                    .child(muted(cx, "Cache · local transaction journal"))
                     .child(mono_value(journal_path, cx)),
             )
             .child(actions(vec![
                 Button::new("settings-load-journal")
-                    .icon(AssetIcon::FileText)
-                    .label("Load")
-                    .on_click(cx.listener(|view, _, _, cx| view.load_journal(cx)))
-                    .into_any_element(),
-                Button::new("settings-refresh-journal")
                     .icon(AssetIcon::RefreshCw)
                     .label("Refresh")
-                    .on_click(cx.listener(|view, _, _, cx| view.refresh_all_transactions(cx)))
-                    .into_any_element(),
-            ]))
-            .into_any_element(),
-        h_flex()
-            .gap_3()
-            .items_center()
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(2.0))
-                    .child(muted(cx, "Locally protected cells"))
-                    .child(mono_value(view.protected_cells.len().to_string(), cx)),
-            )
-            .child(muted(
-                cx,
-                "Protection is a local spending preference, not an on-chain lock.",
-            ))
-            .into_any_element(),
-        h_flex()
-            .gap_3()
-            .items_center()
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(2.0))
-                    .child(muted(cx, "Fee rates"))
-                    .child(mono_value(
-                        view.fee_quote
-                            .as_ref()
-                            .map(|quote| {
-                                format!(
-                                    "{} shannons/kB baseline",
-                                    format_shannons(quote.baseline_shannons_per_kilo)
-                                )
-                            })
-                            .unwrap_or_else(|| "not read yet".into()),
-                        cx,
-                    )),
-            )
-            .child(actions(vec![
-                Button::new("check-fees")
-                    .icon(AssetIcon::RefreshCw)
-                    .label("Read fee rates")
-                    .on_click(cx.listener(|view, _, _, cx| view.check_fee_quote(cx)))
-                    .into_any_element(),
-                Button::new("apply-fee-baseline")
-                    .icon(AssetIcon::ArrowUp)
-                    .label("Use in planner")
-                    .on_click(cx.listener(|view, _, window, cx| {
-                        let Some(quote) = &view.fee_quote else {
-                            view.status = "Check this node's fee rates first.".into();
-                            cx.notify();
-                            return;
-                        };
-                        let baseline = quote.baseline_shannons_per_kilo;
-                        view.send_fee_rate.update(cx, |input, cx| {
-                            input.set_value(baseline.to_string(), window, cx);
-                        });
-                        view.status =
-                            "Checked fee baseline copied into the unsigned transfer planner."
-                                .into();
-                        cx.notify();
-                    }))
+                    .on_click(cx.listener(|view, _, _, cx| view.load_journal(cx)))
                     .into_any_element(),
             ]))
             .into_any_element(),
@@ -6577,7 +6829,31 @@ fn render_settings(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement 
         .py_2()
         .child(settings_row("settings-wallets", "Wallets", wallets))
         .child(settings_divider("settings-divider-1", cx))
-        .child(settings_row("settings-general", "General", vec![general]))
+        .child(settings_row(
+            "settings-general",
+            "General",
+            vec![
+                general,
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        Button::new("settings-messages")
+                            .ghost()
+                            .icon(AssetIcon::Mail)
+                            .label("Sign / verify message")
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.section = Section::Messages;
+                                cx.notify();
+                            })),
+                    )
+                    .child(muted(
+                        cx,
+                        "Neuron personal messages, signed with the selected account.",
+                    ))
+                    .into_any_element(),
+            ],
+        ))
         .child(settings_divider("settings-divider-2", cx))
         .child(settings_row("settings-networks", "Network", networks))
         .child(settings_divider("settings-divider-3", cx))
@@ -6883,6 +7159,9 @@ fn main() {
                         quick_plan: None,
                         quick_result: None,
                         send_advanced: false,
+                        settings_add_wallet: false,
+                        settings_add_network: false,
+                        sync_banner_dismissed: false,
                         plan_busy: false,
                         plan_review: None,
                         pq_plan_review: None,
