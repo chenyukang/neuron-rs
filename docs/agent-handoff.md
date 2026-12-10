@@ -49,6 +49,11 @@ icon set, and a light/dark switch. Send keeps plan, review/sign, and submit
 steps grouped per asset type. Every control from the previous single-page
 layout is still reachable; the layout compiles and lints but has not been
 inspected interactively.
+- Rebuilt Settings to follow the original Neuron layout: a single surface with
+  Wallets / General / Network / Data rows, label-left columns, dividers,
+  wallet rows with a selected check, General tiles, a network radio list with
+  the active URL checked plus custom RPC, and a Data row. Added a theme button
+  to the page header. UI interaction is still unverified.
 - Added a one-screen CKB send in the desktop: recipient, amount in CKB, optional
   send-all, fee rate, and vault file; in-memory plan from the checked core
   planner, review summary, then sign + `estimate_cycles` + journal + broadcast

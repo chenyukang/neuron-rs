@@ -3200,6 +3200,24 @@ impl Render for AppView {
                     .items_center()
                     .child(pill(self.network_name(), self.network_tone(), cx))
                     .child(
+                        Button::new("header-theme")
+                            .icon(if cx.theme().is_dark() {
+                                AssetIcon::Sun
+                            } else {
+                                AssetIcon::Moon
+                            })
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                let next = if cx.theme().is_dark() {
+                                    gpui_kit::component::ThemeMode::Light
+                                } else {
+                                    gpui_kit::component::ThemeMode::Dark
+                                };
+                                gpui_kit::component::Theme::change(next, Some(window), &mut *cx);
+                                view.status = "Theme changed.".into();
+                                cx.notify();
+                            })),
+                    )
+                    .child(
                         Button::new("header-fees")
                             .icon(AssetIcon::Gauge)
                             .label("Fees")
@@ -5818,39 +5836,311 @@ fn render_messages(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement 
         .into_any_element()
 }
 
+fn settings_row(id: &'static str, label: &'static str, children: Vec<AnyElement>) -> AnyElement {
+    h_flex()
+        .id(id)
+        .w_full()
+        .items_start()
+        .gap_6()
+        .py_5()
+        .child(
+            div().w(px(120.0)).flex_shrink_0().child(
+                Label::new(label)
+                    .text_sm()
+                    .font_weight(gpui::FontWeight::MEDIUM),
+            ),
+        )
+        .child(v_flex().flex_1().min_w_0().gap_3().children(children))
+        .into_any_element()
+}
+
+fn settings_divider(id: &'static str, cx: &App) -> AnyElement {
+    div()
+        .id(id)
+        .w_full()
+        .h(px(1.0))
+        .bg(cx.theme().border)
+        .into_any_element()
+}
+
+fn settings_tile(
+    id: &'static str,
+    title: &'static str,
+    value: impl Into<SharedString>,
+    note: impl Into<SharedString>,
+    cx: &App,
+) -> AnyElement {
+    v_flex()
+        .id(id)
+        .flex_1()
+        .min_w_0()
+        .gap(px(3.0))
+        .p_3()
+        .rounded(cx.theme().radius)
+        .bg(cx.theme().background)
+        .child(
+            Label::new(title)
+                .text_xs()
+                .text_color(cx.theme().muted_foreground),
+        )
+        .child(
+            Label::new(value)
+                .text_sm()
+                .font_weight(gpui::FontWeight::MEDIUM),
+        )
+        .child(muted(cx, note))
+        .into_any_element()
+}
+
 fn render_settings(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement {
-    let dark = cx.theme().is_dark();
-    let appearance = vec![
+    const PRESETS: [(&str, &str, &str, &str); 4] = [
+        (
+            "local-mainnet",
+            "Internal Node",
+            "http://127.0.0.1:8114",
+            "Mainnet",
+        ),
+        (
+            "local-light",
+            "Light Client",
+            "http://127.0.0.1:9000",
+            "Light client",
+        ),
+        (
+            "ckb-dev-testnet",
+            "ckb.dev (testnet)",
+            "https://testnet.ckb.dev",
+            "Testnet",
+        ),
+        (
+            "ckb-dev-mainnet",
+            "ckb.dev (mainnet)",
+            "https://mainnet.ckb.dev",
+            "Mainnet",
+        ),
+    ];
+    let current_url = view.node_url.read(cx).value().to_string();
+    let current_trimmed = current_url.trim().trim_end_matches('/').to_owned();
+
+    let mut wallets: Vec<AnyElement> = Vec::new();
+    for (index, descriptor) in view.portfolio.accounts().iter().enumerate() {
+        let address = watch_address(descriptor).unwrap_or_default();
+        let selected = view.portfolio.selected_index() == Some(index);
+        wallets.push(
+            h_flex()
+                .id(("settings-wallet", index))
+                .gap_3()
+                .items_center()
+                .child(
+                    div()
+                        .w(px(20.0))
+                        .flex_shrink_0()
+                        .text_color(if selected {
+                            cx.theme().success
+                        } else {
+                            cx.theme().muted_foreground
+                        })
+                        .child(if selected {
+                            AssetIcon::CircleCheck
+                        } else {
+                            AssetIcon::Circle
+                        }),
+                )
+                .child(
+                    Label::new(format!("Wallet {}", index + 1))
+                        .text_sm()
+                        .text_color(if selected {
+                            cx.theme().success
+                        } else {
+                            cx.theme().foreground
+                        }),
+                )
+                .child(mono_value(short_middle(&address, 12, 8), cx))
+                .child(pill(
+                    format!("{:?}", descriptor.network()),
+                    view.network_tone(),
+                    cx,
+                ))
+                .child(div().flex_1())
+                .child(if selected {
+                    Button::new(format!("settings-wallet-{index}"))
+                        .label("Selected")
+                        .into_any_element()
+                } else {
+                    Button::new(format!("settings-wallet-{index}"))
+                        .label("Switch")
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            view.select_account(index, window, cx)
+                        }))
+                        .into_any_element()
+                })
+                .into_any_element(),
+        );
+    }
+    if wallets.is_empty() {
+        wallets.push(muted(
+            cx,
+            "No saved wallet. Load a public descriptor below.",
+        ));
+    }
+    wallets.push(
         h_flex()
             .gap_2()
-            .items_center()
-            .child(pill(if dark { "Dark" } else { "Light" }, Tone::Neutral, cx))
-            .child(
-                Button::new("toggle-theme")
-                    .icon(if dark {
-                        AssetIcon::Sun
-                    } else {
-                        AssetIcon::Moon
-                    })
-                    .label(if dark {
-                        "Switch to light"
-                    } else {
-                        "Switch to dark"
-                    })
-                    .on_click(cx.listener(|view, _, window, cx| {
-                        let next = if cx.theme().is_dark() {
-                            gpui_kit::component::ThemeMode::Light
-                        } else {
-                            gpui_kit::component::ThemeMode::Dark
-                        };
-                        gpui_kit::component::Theme::change(next, Some(window), &mut *cx);
-                        view.status = "Theme changed.".into();
-                        cx.notify();
-                    })),
-            )
+            .items_end()
+            .child(v_flex().flex_1().min_w_0().child(field(
+                cx,
+                "Add one more · public descriptor",
+                Input::new(&view.descriptor_path).id("descriptor-path"),
+            )))
+            .child(actions(vec![
+                Button::new("load-descriptor")
+                    .icon(AssetIcon::Plus)
+                    .label("Add wallet")
+                    .on_click(cx.listener(|view, _, window, cx| view.load_descriptor(window, cx)))
+                    .into_any_element(),
+            ]))
             .into_any_element(),
-    ];
-    let network = vec![
+    );
+
+    let dark = cx.theme().is_dark();
+    let general = h_flex()
+        .gap_2()
+        .items_start()
+        .child(settings_tile(
+            "settings-version",
+            "Version",
+            format!("v{}", env!("CARGO_PKG_VERSION")),
+            "Development preview",
+            cx,
+        ))
+        .child(settings_tile(
+            "settings-language",
+            "Language",
+            "English (United States)",
+            "Only English ships today",
+            cx,
+        ))
+        .child(
+            v_flex()
+                .id("settings-appearance-tile")
+                .flex_1()
+                .min_w_0()
+                .gap(px(3.0))
+                .p_3()
+                .rounded(cx.theme().radius)
+                .bg(cx.theme().background)
+                .child(muted(cx, "Appearance"))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            Label::new(if dark { "Dark" } else { "Light" })
+                                .text_sm()
+                                .font_weight(gpui::FontWeight::MEDIUM),
+                        )
+                        .child(
+                            Button::new("toggle-theme")
+                                .icon(if dark {
+                                    AssetIcon::Sun
+                                } else {
+                                    AssetIcon::Moon
+                                })
+                                .label(if dark { "Use light" } else { "Use dark" })
+                                .on_click(cx.listener(|view, _, window, cx| {
+                                    let next = if cx.theme().is_dark() {
+                                        gpui_kit::component::ThemeMode::Light
+                                    } else {
+                                        gpui_kit::component::ThemeMode::Dark
+                                    };
+                                    gpui_kit::component::Theme::change(
+                                        next,
+                                        Some(window),
+                                        &mut *cx,
+                                    );
+                                    view.status = "Theme changed.".into();
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .into_any_element(),
+        )
+        .child(settings_tile(
+            "settings-safety",
+            "Signing scope",
+            "Testnet only",
+            "Mainnet signing stays disabled",
+            cx,
+        ))
+        .into_any_element();
+
+    let mut networks: Vec<AnyElement> = Vec::new();
+    for (slug, label, url, kind) in PRESETS {
+        let active = current_trimmed == url;
+        networks.push(
+            h_flex()
+                .id(format!("settings-network-row-{slug}"))
+                .gap_3()
+                .items_center()
+                .child(
+                    div()
+                        .w(px(20.0))
+                        .flex_shrink_0()
+                        .text_color(if active {
+                            cx.theme().success
+                        } else {
+                            cx.theme().muted_foreground
+                        })
+                        .child(if active {
+                            AssetIcon::CircleCheck
+                        } else {
+                            AssetIcon::Circle
+                        }),
+                )
+                .child(
+                    Button::new(format!("settings-network-{slug}"))
+                        .ghost()
+                        .label(label)
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            view.node_url
+                                .update(cx, |input, cx| input.set_value(url, window, cx));
+                            view.save_node_url(cx);
+                        })),
+                )
+                .child(mono_value(url, cx))
+                .child(pill(kind, Tone::Neutral, cx))
+                .into_any_element(),
+        );
+    }
+    networks.push(muted(
+        cx,
+        "Stored per network; Reset restores the built-in URL for the selected network.",
+    ));
+    networks.push(
+        h_flex()
+            .gap_2()
+            .items_end()
+            .child(v_flex().flex_1().min_w_0().child(field(
+                cx,
+                "Custom full-node RPC URL",
+                Input::new(&view.node_url).id("node-url"),
+            )))
+            .child(actions(vec![
+                Button::new("save-node-url")
+                    .primary()
+                    .icon(AssetIcon::Check)
+                    .label("Save")
+                    .on_click(cx.listener(|view, _, _, cx| view.save_node_url(cx)))
+                    .into_any_element(),
+                Button::new("reset-node-url")
+                    .icon(AssetIcon::RotateCw)
+                    .label("Reset")
+                    .on_click(cx.listener(|view, _, window, cx| view.reset_node_url(window, cx)))
+                    .into_any_element(),
+            ]))
+            .into_any_element(),
+    );
+    networks.push(
         h_flex()
             .gap_2()
             .items_center()
@@ -5858,7 +6148,7 @@ fn render_settings(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement 
             .child(
                 Button::new("toggle-network")
                     .icon(AssetIcon::Network)
-                    .label("Switch network")
+                    .label("Switch testnet / mainnet")
                     .on_click(cx.listener(|view, _, window, cx| {
                         if view.wallet_import_busy {
                             view.status =
@@ -5886,48 +6176,83 @@ fn render_settings(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement 
                     })),
             )
             .into_any_element(),
-    ];
-    let node = vec![
-        field(
-            cx,
-            "Full-node RPC URL",
-            Input::new(&view.node_url).id("node-url"),
-        ),
+    );
+
+    let journal_path = Journal::open_local()
+        .map(|journal| journal.root().display().to_string())
+        .unwrap_or_else(|error| format!("unavailable: {error}"));
+    let data = vec![
         h_flex()
-            .gap_2()
+            .gap_3()
+            .items_center()
             .child(
-                Button::new("save-node-url")
-                    .primary()
-                    .icon(AssetIcon::Check)
-                    .label("Save for this network")
-                    .on_click(cx.listener(|view, _, _, cx| view.save_node_url(cx))),
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(2.0))
+                    .child(muted(cx, "Transaction journal"))
+                    .child(mono_value(journal_path, cx)),
             )
-            .child(
-                Button::new("reset-node-url")
-                    .icon(AssetIcon::RotateCw)
-                    .label("Reset to default")
-                    .on_click(cx.listener(|view, _, window, cx| view.reset_node_url(window, cx))),
-            )
+            .child(actions(vec![
+                Button::new("settings-load-journal")
+                    .icon(AssetIcon::FileText)
+                    .label("Load")
+                    .on_click(cx.listener(|view, _, _, cx| view.load_journal(cx)))
+                    .into_any_element(),
+                Button::new("settings-refresh-journal")
+                    .icon(AssetIcon::RefreshCw)
+                    .label("Refresh")
+                    .on_click(cx.listener(|view, _, _, cx| view.refresh_all_transactions(cx)))
+                    .into_any_element(),
+            ]))
             .into_any_element(),
-        muted(
-            cx,
-            "Address checks and discovery need a synced node; it can see your queries.",
-        ),
-    ];
-    let mut fees = vec![
         h_flex()
-            .gap_2()
+            .gap_3()
+            .items_center()
             .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(2.0))
+                    .child(muted(cx, "Locally protected cells"))
+                    .child(mono_value(view.protected_cells.len().to_string(), cx)),
+            )
+            .child(muted(
+                cx,
+                "Protection is a local spending preference, not an on-chain lock.",
+            ))
+            .into_any_element(),
+        h_flex()
+            .gap_3()
+            .items_center()
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(2.0))
+                    .child(muted(cx, "Fee rates"))
+                    .child(mono_value(
+                        view.fee_quote
+                            .as_ref()
+                            .map(|quote| {
+                                format!(
+                                    "{} shannons/kB baseline",
+                                    format_shannons(quote.baseline_shannons_per_kilo)
+                                )
+                            })
+                            .unwrap_or_else(|| "not read yet".into()),
+                        cx,
+                    )),
+            )
+            .child(actions(vec![
                 Button::new("check-fees")
-                    .primary()
                     .icon(AssetIcon::RefreshCw)
                     .label("Read fee rates")
-                    .on_click(cx.listener(|view, _, _, cx| view.check_fee_quote(cx))),
-            )
-            .child(
+                    .on_click(cx.listener(|view, _, _, cx| view.check_fee_quote(cx)))
+                    .into_any_element(),
                 Button::new("apply-fee-baseline")
                     .icon(AssetIcon::ArrowUp)
-                    .label("Use baseline in planner")
+                    .label("Use in planner")
                     .on_click(cx.listener(|view, _, window, cx| {
                         let Some(quote) = &view.fee_quote else {
                             view.status = "Check this node's fee rates first.".into();
@@ -5942,76 +6267,27 @@ fn render_settings(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement 
                             "Checked fee baseline copied into the unsigned transfer planner."
                                 .into();
                         cx.notify();
-                    })),
-            )
+                    }))
+                    .into_any_element(),
+            ]))
             .into_any_element(),
     ];
-    if let Some(quote) = &view.fee_quote {
-        fees.push(inset(
-            "settings-fee-quote",
-            cx,
-            vec![
-                kv_row(
-                    "settings-fee-baseline",
-                    "Baseline",
-                    format!(
-                        "{} shannons/kB",
-                        format_shannons(quote.baseline_shannons_per_kilo)
-                    ),
-                    cx,
-                ),
-                kv_row(
-                    "settings-fee-min",
-                    "Node minimum",
-                    format!(
-                        "{} shannons/kB",
-                        format_shannons(quote.node_minimum_shannons_per_kilo)
-                    ),
-                    cx,
-                ),
-                kv_row(
-                    "settings-fee-median",
-                    "21-block median",
-                    quote
-                        .recent_median_shannons_per_kilo
-                        .map(|rate| format!("{} shannons/kB", format_shannons(rate)))
-                        .unwrap_or_else(|| "unavailable".into()),
-                    cx,
-                ),
-                kv_row(
-                    "settings-fee-pool",
-                    "Pool block",
-                    quote.pool_tip.to_string(),
-                    cx,
-                ),
-            ],
-        ));
-    }
 
     v_flex()
-        .gap_4()
-        .child(card(
-            "settings-appearance",
-            "Appearance",
-            None,
-            cx,
-            appearance,
-        ))
-        .child(card("settings-network", "Network", None, cx, network))
-        .child(card(
-            "settings-node",
-            "Full node",
-            Some("Stored per network; reset restores that network's default URL."),
-            cx,
-            node,
-        ))
-        .child(card(
-            "settings-fees",
-            "Fee rates",
-            Some("Historical rates cannot guarantee inclusion."),
-            cx,
-            fees,
-        ))
+        .w_full()
+        .rounded(cx.theme().radius_lg)
+        .bg(cx.theme().group_box)
+        .border_1()
+        .border_color(cx.theme().border)
+        .px_5()
+        .py_2()
+        .child(settings_row("settings-wallets", "Wallets", wallets))
+        .child(settings_divider("settings-divider-1", cx))
+        .child(settings_row("settings-general", "General", vec![general]))
+        .child(settings_divider("settings-divider-2", cx))
+        .child(settings_row("settings-networks", "Network", networks))
+        .child(settings_divider("settings-divider-3", cx))
+        .child(settings_row("settings-data", "Data", data))
         .into_any_element()
 }
 
