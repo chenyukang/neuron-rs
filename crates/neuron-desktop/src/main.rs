@@ -2724,6 +2724,14 @@ fn status_tone(status: &str) -> Tone {
     }
 }
 
+fn actions(children: Vec<AnyElement>) -> AnyElement {
+    h_flex()
+        .gap_2()
+        .items_center()
+        .children(children)
+        .into_any_element()
+}
+
 fn field(cx: &App, label: impl Into<SharedString>, input: impl IntoElement) -> AnyElement {
     v_flex()
         .gap_1()
@@ -3406,13 +3414,13 @@ fn render_overview(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement 
                 cx,
             ));
         }
-        None => network_rows.push(
+        None => network_rows.push(actions(vec![
             Button::new("overview-fees")
                 .icon(AssetIcon::RefreshCw)
                 .label("Read fee rates")
                 .on_click(cx.listener(|view, _, _, cx| view.check_fee_quote(cx)))
                 .into_any_element(),
-        ),
+        ])),
     }
 
     let mut positions: Vec<AnyElement> = vec![
@@ -3836,12 +3844,16 @@ fn render_keys(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement {
                 Input::new(&view.legacy_new_password_confirm).id("legacy-new-password-confirm"),
             )))
             .into_any_element(),
-        Button::new("import-legacy-keystore")
-            .primary()
-            .icon(AssetIcon::FileText)
-            .label("Import keystore")
-            .on_click(cx.listener(|view, _, window, cx| view.import_legacy_keystore(window, cx)))
-            .into_any_element(),
+        actions(vec![
+            Button::new("import-legacy-keystore")
+                .primary()
+                .icon(AssetIcon::FileText)
+                .label("Import keystore")
+                .on_click(
+                    cx.listener(|view, _, window, cx| view.import_legacy_keystore(window, cx)),
+                )
+                .into_any_element(),
+        ]),
     ];
 
     let post_quantum = vec![
@@ -3905,12 +3917,14 @@ fn render_keys(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement {
             cx,
             "Unlocks the copied vault and compares it with the selected account.",
         ),
-        Button::new("check-backup-recovery")
-            .primary()
-            .icon(AssetIcon::CircleCheck)
-            .label("Check backup recovery")
-            .on_click(cx.listener(|view, _, window, cx| view.check_backup_recovery(window, cx)))
-            .into_any_element(),
+        actions(vec![
+            Button::new("check-backup-recovery")
+                .primary()
+                .icon(AssetIcon::CircleCheck)
+                .label("Check backup recovery")
+                .on_click(cx.listener(|view, _, window, cx| view.check_backup_recovery(window, cx)))
+                .into_any_element(),
+        ]),
     ];
 
     v_flex()
@@ -4046,7 +4060,11 @@ fn render_send(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement {
             "New unsigned package file",
             Input::new(&view.send_package_path).id("send-package-path"),
         ),
-        v_flex().gap_1().children(pq_buttons).into_any_element(),
+        v_flex()
+            .items_start()
+            .gap_1()
+            .children(pq_buttons)
+            .into_any_element(),
         h_flex()
             .gap_2()
             .child(
@@ -4147,12 +4165,14 @@ fn render_send(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement {
             "New unsigned token package file",
             Input::new(&view.token_package_path).id("token-package-path"),
         ),
-        Button::new("plan-token-send")
-            .primary()
-            .icon(AssetIcon::Coins)
-            .label("Save unsigned token package")
-            .on_click(cx.listener(|view, _, _, cx| view.plan_token_send(cx)))
-            .into_any_element(),
+        actions(vec![
+            Button::new("plan-token-send")
+                .primary()
+                .icon(AssetIcon::Coins)
+                .label("Save unsigned token package")
+                .on_click(cx.listener(|view, _, _, cx| view.plan_token_send(cx)))
+                .into_any_element(),
+        ]),
     ];
 
     let mut sign_ckb: Vec<AnyElement> = Vec::new();
@@ -4252,11 +4272,13 @@ fn render_send(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement {
             "Unsigned token package file",
             Input::new(&view.token_load_path).id("token-load-path"),
         ),
-        Button::new("load-token-package")
-            .icon(AssetIcon::Search)
-            .label("Verify token package")
-            .on_click(cx.listener(|view, _, _, cx| view.load_token_package(cx)))
-            .into_any_element(),
+        actions(vec![
+            Button::new("load-token-package")
+                .icon(AssetIcon::Search)
+                .label("Verify token package")
+                .on_click(cx.listener(|view, _, _, cx| view.load_token_package(cx)))
+                .into_any_element(),
+        ]),
         h_flex()
             .gap_3()
             .items_end()
@@ -4285,12 +4307,14 @@ fn render_send(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement {
                 Input::new(&view.token_confirm).id("token-confirm"),
             )))
             .into_any_element(),
-        Button::new("sign-loaded-token")
-            .primary()
-            .icon(AssetIcon::Key)
-            .label("Sign token package")
-            .on_click(cx.listener(|view, _, window, cx| view.sign_loaded_token(window, cx)))
-            .into_any_element(),
+        actions(vec![
+            Button::new("sign-loaded-token")
+                .primary()
+                .icon(AssetIcon::Key)
+                .label("Sign token package")
+                .on_click(cx.listener(|view, _, window, cx| view.sign_loaded_token(window, cx)))
+                .into_any_element(),
+        ]),
     ];
 
     let submit_ckb = vec![
@@ -4348,11 +4372,13 @@ fn render_send(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement {
             cx,
             "Uses the signed token file from the token signing card above.",
         ),
-        Button::new("load-signed-token")
-            .icon(AssetIcon::Search)
-            .label("Verify signed token package")
-            .on_click(cx.listener(|view, _, _, cx| view.load_signed_token(cx)))
-            .into_any_element(),
+        actions(vec![
+            Button::new("load-signed-token")
+                .icon(AssetIcon::Search)
+                .label("Verify signed token package")
+                .on_click(cx.listener(|view, _, _, cx| view.load_signed_token(cx)))
+                .into_any_element(),
+        ]),
         h_flex()
             .gap_3()
             .items_end()
@@ -5315,14 +5341,14 @@ fn render_messages(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement 
             vec![mono(result.clone()).into_any_element()],
         ));
     }
-    verify.push(
+    verify.push(actions(vec![
         Button::new("verify-message")
             .primary()
             .icon(AssetIcon::CircleCheck)
             .label("Verify signature")
             .on_click(cx.listener(|view, _, _, cx| view.verify_personal_message(cx)))
             .into_any_element(),
-    );
+    ]));
 
     let sign = vec![
         h_flex()
@@ -5374,12 +5400,14 @@ fn render_messages(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement 
                 Input::new(&view.message_confirm).id("message-confirm"),
             )))
             .into_any_element(),
-        Button::new("sign-message")
-            .primary()
-            .icon(AssetIcon::Key)
-            .label("Sign testnet message")
-            .on_click(cx.listener(|view, _, window, cx| view.sign_personal_message(window, cx)))
-            .into_any_element(),
+        actions(vec![
+            Button::new("sign-message")
+                .primary()
+                .icon(AssetIcon::Key)
+                .label("Sign testnet message")
+                .on_click(cx.listener(|view, _, window, cx| view.sign_personal_message(window, cx)))
+                .into_any_element(),
+        ]),
     ];
 
     v_flex()
