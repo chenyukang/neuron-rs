@@ -58,6 +58,11 @@ inspected interactively.
   `tip / best known` from the remote node's `get_sync_state`; unlike the
   original there is no bundled node, built-in light client, or local block
   cache, so local caching is not represented yet.
+- Create-wallet wizard matching the reference: welcome → generated seed (write it
+  down) → verify three blanked words → name + password (8+ chars, three of
+  digit/lower/upper/symbol) → encrypted vault under the data directory. Rules
+  live in `wizard_rules.rs` with tests; the old one-click generate button opens
+  the wizard. UI unverified interactively.
 - Aligned navigation with the reference: Overview / History / Nervos DAO / Settings
   plus Experimental → Special Assets, sUDT. Send, Accounts, Keys, and Messages
   moved off the rail and are reached from Overview/Settings with a Back button.
