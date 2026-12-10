@@ -49,6 +49,11 @@ icon set, and a light/dark switch. Send keeps plan, review/sign, and submit
 steps grouped per asset type. Every control from the previous single-page
 layout is still reachable; the layout compiles and lints but has not been
 inspected interactively.
+- Added a one-screen CKB send in the desktop: recipient, amount in CKB, optional
+  send-all, fee rate, and vault file; in-memory plan from the checked core
+  planner, review summary, then sign + `estimate_cycles` + journal + broadcast
+  after the vault password. The portable package flow is collapsed under
+  "Advanced". UI interaction is still unverified.
 - On public testnet, a duplicate first xUDT ACP cell creation plan and a
   withdrawal larger than the ACP token balance failed before signing.
 - Latest observed indexer tip `23,330,854`: receiving index 4's ACP lock held

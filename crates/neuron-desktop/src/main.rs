@@ -28,6 +28,7 @@ mod offline_pq;
 mod offline_sign;
 mod offline_submit;
 mod offline_token;
+mod quick_send;
 mod recovery;
 mod wallet_import;
 mod watch_store;
@@ -42,6 +43,9 @@ use offline_submit::{read_signed_package, submit_signed_package};
 use offline_token::{
     TokenPlanRequest, create_token_plan, read_signed_token_package, read_token_package,
     sign_token_package, submit_signed_token_package,
+};
+use quick_send::{
+    QuickSendPlan, QuickSendRequest, parse_ckb_amount, plan_quick_send, send_quick_plan,
 };
 use recovery::verify_recovery;
 use wallet_import::{
@@ -113,6 +117,16 @@ struct AppView {
     send_package_path: Entity<InputState>,
     send_branch: Branch,
     send_all: bool,
+    quick_receiver: Entity<InputState>,
+    quick_amount: Entity<InputState>,
+    quick_fee_rate: Entity<InputState>,
+    quick_vault_path: Entity<InputState>,
+    quick_password: Entity<InputState>,
+    quick_all: bool,
+    quick_busy: bool,
+    quick_plan: Option<QuickSendPlan>,
+    quick_result: Option<String>,
+    send_advanced: bool,
     plan_busy: bool,
     plan_review: Option<(OfflinePlainReview, String)>,
     pq_plan_review: Option<(OfflinePostQuantumReview, String)>,
@@ -620,6 +634,150 @@ impl AppView {
                         }
                     }
                     Err(error) => view.status = format!("Could not plan transfer: {error}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn plan_quick_ckb_send(&mut self, cx: &mut Context<Self>) {
+        if self.quick_busy {
+            return;
+        }
+        let Some(descriptor) = self.descriptor.clone() else {
+            self.status = "Select a saved testnet account before sending CKB.".into();
+            cx.notify();
+            return;
+        };
+        if !matches!(
+            descriptor.recovery_requirement(),
+            RecoveryRequirement::NeuronMnemonicOrMasterKey
+        ) {
+            self.status = "Quick sending supports a standard Neuron account only.".into();
+            cx.notify();
+            return;
+        }
+        let receiver = self.quick_receiver.read(cx).value().to_string();
+        if receiver.trim().is_empty() {
+            self.status = "Enter the recipient CKB address.".into();
+            cx.notify();
+            return;
+        }
+        let amount_shannons = if self.quick_all {
+            None
+        } else {
+            match parse_ckb_amount(self.quick_amount.read(cx).value().as_ref()) {
+                Ok(0) | Err(_) => {
+                    self.status = "Enter the amount in CKB, for example 100 or 100.5.".into();
+                    cx.notify();
+                    return;
+                }
+                Ok(amount) => Some(amount),
+            }
+        };
+        let index = self.send_index.read(cx).value().parse::<u32>();
+        let fee_rate = self.quick_fee_rate.read(cx).value().parse::<u64>();
+        let (Ok(index), Ok(fee_rate)) = (index, fee_rate) else {
+            self.status = "Enter a whole-number sender index and fee rate.".into();
+            cx.notify();
+            return;
+        };
+        let branch = self.send_branch;
+        let node_url = self.node_url.read(cx).value().to_string();
+        let requested_url = node_url.clone();
+        let requested_descriptor = descriptor.to_json().unwrap_or_default();
+        self.quick_busy = true;
+        self.quick_plan = None;
+        self.status = "Building the transfer and checking the selected cells...".into();
+        cx.notify();
+        let work = cx.background_executor().spawn(async move {
+            plan_quick_send(QuickSendRequest {
+                descriptor: &descriptor,
+                node_url: &node_url,
+                receiver: &receiver,
+                branch,
+                index,
+                amount_shannons,
+                fee_rate,
+            })
+        });
+        cx.spawn(async move |view, cx| {
+            let result = work.await;
+            let _ = view.update(cx, |view, cx| {
+                view.quick_busy = false;
+                match result {
+                    Ok(plan) => {
+                        if view.node_url.read(cx).value().as_ref() != requested_url
+                            || view
+                                .descriptor
+                                .as_ref()
+                                .and_then(|account| account.to_json().ok())
+                                .as_deref()
+                                != Some(requested_descriptor.as_str())
+                        {
+                            view.status = "Inputs changed while planning. Review the transfer again.".into();
+                        } else {
+                            view.status = "Transfer ready. Review the amounts, then confirm with the vault password.".into();
+                            view.quick_plan = Some(plan);
+                        }
+                    }
+                    Err(error) => view.status = format!("Could not prepare the transfer: {error}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn confirm_quick_ckb_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.quick_busy {
+            return;
+        }
+        let password = Zeroizing::new(self.quick_password.read(cx).value().to_string());
+        self.quick_password
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        let Some(plan) = self.quick_plan.clone() else {
+            self.status = "Review a transfer before confirming it.".into();
+            cx.notify();
+            return;
+        };
+        if password.is_empty() {
+            self.status = "Enter the vault password to sign this transfer.".into();
+            cx.notify();
+            return;
+        }
+        let vault = self.quick_vault_path.read(cx).value().to_string();
+        if !std::path::Path::new(&vault).is_absolute() {
+            self.status = "Enter an absolute vault file path.".into();
+            cx.notify();
+            return;
+        }
+        let node_url = self.node_url.read(cx).value().to_string();
+        self.quick_busy = true;
+        self.quick_result = None;
+        self.status = format!(
+            "Signing and broadcasting {:#x} to the selected testnet node...",
+            plan.transaction_hash
+        );
+        cx.notify();
+        let work = cx.background_executor().spawn(async move {
+            send_quick_plan(&plan, std::path::Path::new(&vault), &password, &node_url)
+        });
+        cx.spawn(async move |view, cx| {
+            let result = work.await;
+            let _ = view.update(cx, |view, cx| {
+                view.quick_busy = false;
+                match result {
+                    Ok(hash) => {
+                        view.quick_plan = None;
+                        view.quick_result = Some(hash.clone());
+                        view.status = format!(
+                            "Transaction {hash} submitted and recorded in the local journal. Refresh its status after a block is mined."
+                        );
+                        view.load_journal(cx);
+                    }
+                    Err(error) => view.status = format!("Could not send the transfer: {error}"),
                 }
                 cx.notify();
             });
@@ -1694,6 +1852,8 @@ impl AppView {
         self.request_id = self.request_id.wrapping_add(1);
         self.plan_review = None;
         self.pq_plan_review = None;
+        self.quick_plan = None;
+        self.quick_result = None;
         self.token_review = None;
         self.token_loaded = None;
         self.token_signed_result = None;
@@ -4013,16 +4173,15 @@ fn render_send(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement {
                 Input::new(&view.send_amount).id("send-amount"),
             )))
             .into_any_element(),
+        muted(
+            cx,
+            "Uses the sender address chosen in Send CKB, with its index and branch.",
+        ),
         h_flex()
             .gap_3()
             .items_end()
-            .child(v_flex().w(px(120.0)).flex_shrink_0().child(field(
-                cx,
-                "Index",
-                Input::new(&view.send_index).id("send-index"),
-            )))
             .child(
-                Button::new("send-branch")
+                Button::new("send-branch-advanced")
                     .icon(AssetIcon::ChevronsUpDown)
                     .label(format!("{:?}", view.send_branch))
                     .on_click(cx.listener(|view, _, _, cx| {
@@ -4037,7 +4196,7 @@ fn render_send(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement {
             .child(v_flex().w(px(170.0)).flex_shrink_0().child(field(
                 cx,
                 "Fee rate (shannons/kB)",
-                Input::new(&view.send_fee_rate).id("send-fee-rate"),
+                Input::new(&view.send_fee_rate).id("send-fee-rate-advanced"),
             )))
             .child(div().flex_1())
             .child(
@@ -4400,57 +4559,287 @@ fn render_send(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement {
             .into_any_element(),
     ];
 
-    v_flex()
-        .gap_4()
-        .child(step_card(
+    let from_address = view
+        .descriptor
+        .as_ref()
+        .and_then(|descriptor| {
+            view.send_index
+                .read(cx)
+                .value()
+                .parse::<u32>()
+                .ok()
+                .and_then(|index| descriptor.address(view.send_branch, index).ok())
+        })
+        .unwrap_or_else(|| "Enter a valid sender index".into());
+    let mut quick: Vec<AnyElement> = vec![
+        h_flex()
+            .gap_3()
+            .items_end()
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(2.0))
+                    .child(muted(cx, "From · selected account address"))
+                    .child(mono_value(from_address, cx)),
+            )
+            .child(v_flex().w(px(110.0)).flex_shrink_0().child(field(
+                cx,
+                "Index",
+                Input::new(&view.send_index).id("send-index"),
+            )))
+            .child(
+                Button::new("send-branch")
+                    .icon(AssetIcon::ChevronsUpDown)
+                    .label(format!("{:?}", view.send_branch))
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.send_branch = match view.send_branch {
+                            Branch::Receiving => Branch::Change,
+                            Branch::Change => Branch::Receiving,
+                        };
+                        view.quick_plan = None;
+                        cx.notify();
+                    })),
+            )
+            .into_any_element(),
+        h_flex()
+            .gap_3()
+            .items_end()
+            .child(v_flex().flex_1().min_w_0().child(field(
+                cx,
+                "To · CKB address",
+                Input::new(&view.quick_receiver).id("quick-receiver"),
+            )))
+            .child(v_flex().w(px(170.0)).flex_shrink_0().child(field(
+                cx,
+                "Amount (CKB)",
+                Input::new(&view.quick_amount).id("quick-amount"),
+            )))
+            .child(
+                Button::new("quick-send-all")
+                    .icon(AssetIcon::Layers)
+                    .label(if view.quick_all {
+                        "All: on"
+                    } else {
+                        "All: off"
+                    })
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.quick_all = !view.quick_all;
+                        view.quick_plan = None;
+                        cx.notify();
+                    })),
+            )
+            .child(v_flex().w(px(150.0)).flex_shrink_0().child(field(
+                cx,
+                "Fee (shannons/kB)",
+                Input::new(&view.quick_fee_rate).id("quick-fee-rate"),
+            )))
+            .into_any_element(),
+        h_flex()
+            .gap_3()
+            .items_end()
+            .child(v_flex().flex_1().min_w_0().child(field(
+                cx,
+                "Vault file",
+                Input::new(&view.quick_vault_path).id("quick-vault-path"),
+            )))
+            .child(actions(vec![
+                Button::new("plan-quick-send")
+                    .primary()
+                    .icon(AssetIcon::ArrowUp)
+                    .label(if view.quick_all {
+                        "Review send-all"
+                    } else {
+                        "Review transfer"
+                    })
+                    .on_click(cx.listener(|view, _, _, cx| view.plan_quick_ckb_send(cx)))
+                    .into_any_element(),
+            ]))
+            .into_any_element(),
+    ];
+    if let Some(plan) = &view.quick_plan {
+        quick.push(inset(
+            "quick-send-review",
+            cx,
+            vec![
+                kv_row(
+                    "quick-review-to",
+                    "Recipient",
+                    short_middle(&plan.receiver, 14, 10),
+                    cx,
+                ),
+                kv_row(
+                    "quick-review-amount",
+                    "Amount",
+                    format!("{} CKB", format_ckb(plan.amount_shannons)),
+                    cx,
+                ),
+                kv_row(
+                    "quick-review-fee",
+                    "Network fee",
+                    format!("{} shannons", format_shannons(plan.fee_shannons)),
+                    cx,
+                ),
+                kv_row(
+                    "quick-review-total",
+                    "Total",
+                    format!(
+                        "{} CKB",
+                        format_ckb(plan.amount_shannons + plan.fee_shannons)
+                    ),
+                    cx,
+                ),
+                kv_row(
+                    "quick-review-shape",
+                    "Inputs / outputs",
+                    format!("{} / {}", plan.input_count, plan.output_count),
+                    cx,
+                ),
+                kv_row(
+                    "quick-review-hash",
+                    "Unsigned hash",
+                    format!("{:#x}", plan.transaction_hash),
+                    cx,
+                ),
+            ],
+        ));
+        quick.push(
+            h_flex()
+                .gap_3()
+                .items_end()
+                .child(v_flex().flex_1().min_w_0().child(field(
+                    cx,
+                    "Vault password",
+                    Input::new(&view.quick_password).id("quick-password"),
+                )))
+                .child(actions(vec![
+                    Button::new("confirm-quick-send")
+                        .primary()
+                        .icon(AssetIcon::Send)
+                        .label("Confirm and send")
+                        .on_click(cx.listener(|view, _, window, cx| {
+                            view.confirm_quick_ckb_send(window, cx)
+                        }))
+                        .into_any_element(),
+                ]))
+                .into_any_element(),
+        );
+        quick.push(muted(
+            cx,
+            "The password unlocks the vault in this process only; it is not written anywhere.",
+        ));
+    }
+    if let Some(hash) = &view.quick_result {
+        quick.push(
+            h_flex()
+                .gap_2()
+                .items_center()
+                .child(pill("submitted", Tone::Success, cx))
+                .child(mono_value(hash.clone(), cx))
+                .into_any_element(),
+        );
+    }
+
+    let mut advanced: Vec<AnyElement> = vec![
+        h_flex()
+            .gap_2()
+            .items_center()
+            .child(
+                Button::new("toggle-advanced-send")
+                    .icon(if view.send_advanced {
+                        AssetIcon::ChevronUp
+                    } else {
+                        AssetIcon::ChevronDown
+                    })
+                    .label(if view.send_advanced {
+                        "Hide portable packages"
+                    } else {
+                        "Show portable packages"
+                    })
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.send_advanced = !view.send_advanced;
+                        cx.notify();
+                    })),
+            )
+            .child(muted(
+                cx,
+                "Plan → sign → submit files for offline review, tokens, and post-quantum transfers.",
+            ))
+            .into_any_element(),
+    ];
+    if view.send_advanced {
+        advanced.push(step_card(
             "send-plan-ckb",
             1,
             "Plan a CKB transfer",
             "Builds an unsigned package from one address. Nothing is broadcast.",
             cx,
             ckb,
-        ))
-        .child(step_card(
+        ));
+        advanced.push(step_card(
             "send-plan-token",
             2,
             "Plan a token transfer",
             "Moves basic sUDT or xUDT units into the same portable package.",
             cx,
             token,
-        ))
-        .child(step_card(
+        ));
+        advanced.push(step_card(
             "send-sign-ckb",
             3,
             "Review and sign · CKB and post-quantum",
             "Verify the file, inspect it with the CLI, then type SIGN.",
             cx,
             sign_ckb,
-        ))
-        .child(step_card(
+        ));
+        advanced.push(step_card(
             "send-sign-token",
             3,
             "Review and sign · token",
             "Token packages use their own vault and output file.",
             cx,
             sign_token,
-        ))
-        .child(step_card(
+        ));
+        advanced.push(step_card(
             "send-submit-ckb",
             4,
             "Submit · CKB and post-quantum",
             "Validates on the node, records the hash, then broadcasts.",
             cx,
             submit_ckb,
-        ))
-        .child(step_card(
+        ));
+        advanced.push(step_card(
             "send-submit-token",
             4,
             "Submit · token",
             "Broadcasts the reviewed token transaction on testnet.",
             cx,
             submit_token,
+        ));
+    }
+
+    v_flex()
+        .gap_4()
+        .child(card(
+            "send-quick",
+            "Send CKB",
+            Some("Address and amount are enough: review, unlock, broadcast."),
+            cx,
+            quick,
+        ))
+        .child(card(
+            "send-advanced",
+            "Advanced · portable packages",
+            None,
+            cx,
+            advanced,
         ))
         .into_any_element()
+}
+
+#[allow(dead_code)]
+fn unused_step_cards_removed() {
+    unreachable!();
 }
 
 fn package_lines(view: &AppView) -> Vec<String> {
@@ -5747,6 +6136,20 @@ fn main() {
                     let send_package_path = cx.new(|cx| {
                         InputState::new(window, cx).placeholder("/path/to/unsigned-package.json")
                     });
+                    let quick_receiver =
+                        cx.new(|cx| InputState::new(window, cx).placeholder("ckt1..."));
+                    let quick_amount =
+                        cx.new(|cx| InputState::new(window, cx).placeholder("100.5"));
+                    let quick_fee_rate =
+                        cx.new(|cx| InputState::new(window, cx).default_value("1000"));
+                    let quick_vault_path = cx.new(|cx| {
+                        InputState::new(window, cx).placeholder("/path/to/encrypted-vault.json")
+                    });
+                    let quick_password = cx.new(|cx| {
+                        InputState::new(window, cx)
+                            .placeholder("Vault password")
+                            .masked(true)
+                    });
                     let offline_unsigned_path = cx.new(|cx| {
                         InputState::new(window, cx).placeholder("/path/to/unsigned-package.json")
                     });
@@ -5900,6 +6303,16 @@ fn main() {
                         send_package_path,
                         send_branch: Branch::Receiving,
                         send_all: false,
+                        quick_receiver,
+                        quick_amount,
+                        quick_fee_rate,
+                        quick_vault_path,
+                        quick_password,
+                        quick_all: false,
+                        quick_busy: false,
+                        quick_plan: None,
+                        quick_result: None,
+                        send_advanced: false,
                         plan_busy: false,
                         plan_review: None,
                         pq_plan_review: None,

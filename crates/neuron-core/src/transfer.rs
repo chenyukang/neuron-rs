@@ -42,6 +42,7 @@ pub struct SendAllRequest<'a> {
     pub max_cells: u32,
 }
 
+#[derive(Clone, Debug)]
 pub struct PreparedTransfer {
     pub fee_shannons: u64,
     pub indexer_tip_before_build: u64,
