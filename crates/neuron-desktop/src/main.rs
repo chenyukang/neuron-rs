@@ -88,6 +88,7 @@ enum ReadResult {
 struct AppView {
     section: Section,
     address_network: ckb_sdk::types::NetworkType,
+    pending_balance_check: bool,
     node_url: Entity<InputState>,
     address: Entity<InputState>,
     descriptor_path: Entity<InputState>,
@@ -227,7 +228,9 @@ impl AppView {
         self.show_saved_node_url(window, cx);
         self.address
             .update(cx, |input, cx| input.set_value(address, window, cx));
+        self.address_network = self.network;
         self.clear_results();
+        self.pending_balance_check = true;
         Ok(())
     }
 
@@ -794,6 +797,7 @@ impl AppView {
                                 self.section = Section::Overview;
                                 self.show_saved_node_url(window, cx);
                                 self.clear_results();
+                                self.pending_balance_check = true;
                                 self.status = format!(
                                     "Wallet '{name}' created and encrypted at {}. Back up the vault file and its password.",
                                     path.display()
@@ -1980,6 +1984,7 @@ impl AppView {
                     .update(cx, |input, cx| input.set_value(address, window, cx));
                 self.show_saved_node_url(window, cx);
                 self.clear_results();
+                self.pending_balance_check = true;
                 self.status = "Saved public account selected.".into();
             }
             Err(error) => self.status = format!("Could not select account: {error}"),
@@ -2046,6 +2051,7 @@ impl AppView {
                                 return;
                             }
                             view.network = network;
+                            view.pending_balance_check = true;
                         }
                         let stored = (|| {
                             let mut portfolio = view.portfolio.clone();
@@ -3181,8 +3187,8 @@ fn card(
     v_flex()
         .id(id)
         .w_full()
-        .gap_3()
-        .p_4()
+        .gap_2()
+        .p_3()
         .rounded(cx.theme().radius_lg)
         .bg(cx.theme().group_box)
         .border_1()
@@ -3203,8 +3209,8 @@ fn step_card(
     v_flex()
         .id(id)
         .w_full()
-        .gap_3()
-        .p_4()
+        .gap_2()
+        .p_3()
         .rounded(cx.theme().radius_lg)
         .bg(cx.theme().group_box)
         .border_1()
@@ -3257,7 +3263,7 @@ fn stat_tile(
         .flex_1()
         .min_w_0()
         .gap(px(2.0))
-        .p_3()
+        .p_2()
         .rounded(cx.theme().radius)
         .bg(cx.theme().background)
         .border_1()
@@ -3265,7 +3271,7 @@ fn stat_tile(
         .child(muted(cx, label))
         .child(
             Label::new(value)
-                .text_lg()
+                .text_base()
                 .font_family(cx.theme().mono_font_family.clone())
                 .text_color(match tone {
                     Tone::Neutral => cx.theme().foreground,
@@ -3445,6 +3451,13 @@ impl AppView {
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_address_network(window, cx);
+        if self.pending_balance_check {
+            self.pending_balance_check = false;
+            if !self.address.read(cx).value().trim().is_empty() {
+                self.status = "Account or network changed; reloading the balance.".into();
+                self.check(ReadMode::Balance, cx);
+            }
+        }
         if !self.sync_polling {
             self.sync_polling = true;
             cx.spawn(async move |view, cx| {
@@ -3522,8 +3535,8 @@ impl Render for AppView {
             .justify_between()
             .items_center()
             .gap_4()
-            .px_6()
-            .py_4()
+            .px_5()
+            .py_3()
             .border_b_1()
             .border_color(cx.theme().border)
             .bg(cx.theme().background)
@@ -3548,7 +3561,7 @@ impl Render for AppView {
                     })
                     .child(
                         Label::new(self.section.label())
-                            .text_xl()
+                            .text_lg()
                             .font_weight(gpui::FontWeight::SEMIBOLD),
                     ),
             )
@@ -3584,7 +3597,7 @@ impl Render for AppView {
             );
         let status = h_flex()
             .gap_2()
-            .px_6()
+            .px_5()
             .py_1()
             .bg(cx.theme().background)
             .child(
@@ -3605,8 +3618,8 @@ impl Render for AppView {
                     .id("sync-warning-banner")
                     .gap_2()
                     .items_center()
-                    .px_6()
-                    .py_2()
+                    .px_5()
+                    .py_1()
                     .bg(cx.theme().warning.opacity(0.12))
                     .child(
                         div()
@@ -3652,8 +3665,8 @@ impl Render for AppView {
                             .id("content-scroll")
                             .flex_1()
                             .overflow_y_scrollbar()
-                            .p_6()
-                            .child(v_flex().w_full().max_w(px(1120.0)).gap_4().child(content)),
+                            .p_5()
+                            .child(v_flex().w_full().max_w(px(900.0)).gap_3().child(content)),
                     ),
             )
     }
@@ -3737,8 +3750,8 @@ fn render_sidebar(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement {
             let kind = view.account_kind().unwrap_or("Account");
             let network = format!("{:?}", view.network);
             v_flex()
-                .gap_2()
-                .p_3()
+                .gap_1()
+                .p_2()
                 .rounded(cx.theme().radius)
                 .bg(cx.theme().background)
                 .border_1()
@@ -3749,7 +3762,7 @@ fn render_sidebar(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement {
                         .items_center()
                         .child(
                             div()
-                                .size(px(26.0))
+                                .size(px(22.0))
                                 .rounded(px(999.0))
                                 .bg(cx.theme().primary.opacity(0.18))
                                 .flex()
@@ -3781,12 +3794,12 @@ fn render_sidebar(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement {
     };
 
     v_flex()
-        .w(px(232.0))
+        .w(px(200.0))
         .h_full()
         .flex_shrink_0()
-        .gap_4()
-        .px_3()
-        .py_4()
+        .gap_3()
+        .px_2()
+        .py_3()
         .bg(cx.theme().sidebar)
         .border_r_1()
         .border_color(cx.theme().sidebar_border)
@@ -3797,7 +3810,7 @@ fn render_sidebar(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement {
                 .px_1()
                 .child(
                     div()
-                        .size(px(30.0))
+                        .size(px(26.0))
                         .rounded(cx.theme().radius)
                         .bg(cx.theme().primary)
                         .flex()
@@ -3832,8 +3845,8 @@ fn render_overview(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement 
     let total = balance.map(|balance| balance.total_shannons).unwrap_or(0);
     let hero = v_flex()
         .w_full()
-        .gap_4()
-        .p_5()
+        .gap_3()
+        .p_4()
         .rounded(cx.theme().radius_lg)
         .bg(cx.theme().group_box)
         .border_1()
@@ -3856,7 +3869,7 @@ fn render_overview(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement 
                                         Some(_) => format_ckb(total),
                                         None => "—".to_owned(),
                                     })
-                                    .text_3xl()
+                                    .text_2xl()
                                     .font_family(cx.theme().mono_font_family.clone())
                                     .font_weight(gpui::FontWeight::SEMIBOLD),
                                 )
@@ -6932,8 +6945,8 @@ fn settings_row(id: &'static str, label: &'static str, children: Vec<AnyElement>
         .id(id)
         .w_full()
         .items_start()
-        .gap_6()
-        .py_5()
+        .gap_5()
+        .py_4()
         .child(
             div().w(px(120.0)).flex_shrink_0().child(
                 Label::new(label)
@@ -7362,7 +7375,12 @@ fn main() {
         .run(|cx| {
             gpui_kit::init(cx);
             let saved = WatchStore::default().and_then(|store| store.load());
-            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+            let bounds = Bounds::new(point(px(160.0), px(120.0)), size(px(1000.0), px(700.0)));
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, move |window, cx| {
                 cx.new(|cx| {
                     let (portfolio, status) = match saved {
                         Ok(portfolio) if portfolio.selected_descriptor().is_some() => {
@@ -7635,6 +7653,7 @@ fn main() {
                     AppView {
                         section: Section::Overview,
                         address_network: network,
+                        pending_balance_check: false,
                         node_url,
                         address,
                         descriptor_path,
