@@ -15,8 +15,8 @@ use neuron_core::{
     DiscoveryOptions, DiscoveryReport, FeeQuote, IndexerAddressSource, OfflinePlainReview,
     OfflinePlainTransferPackage, OfflinePostQuantumPackage, OfflinePostQuantumReview,
     OfflineSignedPlainTransfer, OfflineSignedTokenTransfer, OfflineTokenReview,
-    OfflineTokenStandard, OfflineTokenTransferPackage, RecoveryRequirement, SyncProgress,
-    TransactionStatusSource, acp_address_for_standard, fee_quote, merge_account_dao,
+    OfflineTokenStandard, OfflineTokenTransferPackage, RecoveryRequirement, SyncError,
+    SyncProgress, TransactionStatusSource, acp_address_for_standard, fee_quote, merge_account_dao,
     merge_account_history, merge_account_inventories, node_sync_progress, parse_token_amount,
     transaction_status,
 };
@@ -195,6 +195,7 @@ struct AppView {
     discovery: Option<DiscoveryReport>,
     journal: Vec<JournalRecord>,
     sync_progress: Option<SyncProgress>,
+    sync_error: Option<String>,
     sync_polling: bool,
     journal_request_id: u64,
     request_id: u64,
@@ -1861,21 +1862,95 @@ impl AppView {
 
     fn save_node_url(&mut self, cx: &mut Context<Self>) {
         let url = self.node_url.read(cx).value().to_string();
-        let result = (|| {
-            let mut portfolio = self.portfolio.clone();
-            portfolio.set_node_url(self.network, url)?;
-            WatchStore::default()?.save(&portfolio)?;
-            Ok::<_, String>(portfolio)
-        })();
-        match result {
-            Ok(portfolio) => {
-                self.portfolio = portfolio;
-                self.clear_results();
-                self.status = "Node URL saved for this network.".into();
-            }
-            Err(error) => self.status = format!("Could not save node URL: {error}"),
+        self.check_and_store_node_url(url, false, cx);
+    }
+
+    /// Validate a node URL against the pinned genesis hash before storing it.
+    /// A preset may switch the wallet network when no account is bound yet, so
+    /// selecting `ckb.dev (mainnet)` cannot silently become a testnet URL.
+    fn check_and_store_node_url(
+        &mut self,
+        url: String,
+        allow_network_switch: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let url = url.trim().to_owned();
+        if url.is_empty() {
+            self.status = "Enter a full-node RPC URL.".into();
+            cx.notify();
+            return;
         }
+        let primary = self.network;
+        let other = match primary {
+            ckb_sdk::types::NetworkType::Mainnet => ckb_sdk::types::NetworkType::Testnet,
+            _ => ckb_sdk::types::NetworkType::Mainnet,
+        };
+        let account_network = self
+            .descriptor
+            .as_ref()
+            .map(|descriptor| descriptor.network());
+        self.status = "Checking the node's genesis block...".into();
         cx.notify();
+        let check_url = url.clone();
+        let work = cx.background_executor().spawn(async move {
+            match node_sync_progress(&check_url, primary) {
+                Ok(progress) => Ok((primary, progress)),
+                Err(SyncError::WrongNetwork) if allow_network_switch => {
+                    match node_sync_progress(&check_url, other) {
+                        Ok(progress) => Ok((other, progress)),
+                        Err(error) => Err(format!("The node reports a different network: {error}")),
+                    }
+                }
+                Err(SyncError::WrongNetwork) => {
+                    Err("The node reports a different network; switch the network first".to_owned())
+                }
+                Err(error) => Err(format!("Could not reach the node: {error}")),
+            }
+        });
+        cx.spawn(async move |view, cx| {
+            let result = work.await;
+            let _ = view.update(cx, |view, cx| {
+                match result {
+                    Ok((network, progress)) => {
+                        if network != view.network {
+                            if let Some(bound) = account_network {
+                                view.status = format!(
+                                    "This node serves {:?}, but the saved account is bound to {bound:?}. Forget the account before switching.",
+                                    network
+                                );
+                                cx.notify();
+                                return;
+                            }
+                            view.network = network;
+                        }
+                        let stored = (|| {
+                            let mut portfolio = view.portfolio.clone();
+                            portfolio.set_node_url(network, url.clone())?;
+                            WatchStore::default()?.save(&portfolio)?;
+                            Ok::<_, String>(portfolio)
+                        })();
+                        match stored {
+                            Ok(portfolio) => {
+                                view.portfolio = portfolio;
+                                view.clear_results();
+                                view.sync_progress = Some(progress.clone());
+                                view.sync_error = None;
+                                view.status = format!(
+                                    "Node saved for {:?}: {} · synced {}%.",
+                                    network,
+                                    url,
+                                    progress.percent
+                                );
+                            }
+                            Err(error) => view.status = format!("Could not save node URL: {error}"),
+                        }
+                    }
+                    Err(error) => view.status = error,
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn reset_node_url(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3229,7 +3304,21 @@ impl Render for AppView {
                             .await;
                         if view
                             .update(cx, |view, cx| {
-                                view.sync_progress = result.ok();
+                                match result {
+                                    Ok(progress) => {
+                                        view.sync_progress = Some(progress);
+                                        view.sync_error = None;
+                                    }
+                                    Err(error) => {
+                                        view.sync_progress = None;
+                                        view.sync_error = Some(match error {
+                                            SyncError::WrongNetwork => {
+                                                "Node is on a different network".to_owned()
+                                            }
+                                            other => format!("Node unreachable: {other}"),
+                                        });
+                                    }
+                                }
                                 cx.notify();
                             })
                             .is_err()
@@ -3359,7 +3448,10 @@ fn sync_pill(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement {
             ),
             Tone::Warning,
         ),
-        None => ("Sync unknown".to_owned(), Tone::Neutral),
+        None => match &view.sync_error {
+            Some(error) => (error.clone(), Tone::Danger),
+            None => ("Sync unknown".to_owned(), Tone::Neutral),
+        },
     };
     let (background, foreground) = tone_colors(tone, cx);
     h_flex()
@@ -6046,12 +6138,15 @@ fn settings_tile(
 }
 
 fn render_settings(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement {
+    // (slug, label, url, kind). The node's own genesis block decides which
+    // network a preset belongs to; selecting one validates the URL and switches
+    // the wallet network when no account is bound yet.
     const PRESETS: [(&str, &str, &str, &str); 4] = [
         (
-            "local-mainnet",
+            "local-full",
             "Internal Node",
             "http://127.0.0.1:8114",
-            "Mainnet",
+            "Full node",
         ),
         (
             "local-light",
@@ -6257,7 +6352,7 @@ fn render_settings(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement 
                         .on_click(cx.listener(move |view, _, window, cx| {
                             view.node_url
                                 .update(cx, |input, cx| input.set_value(url, window, cx));
-                            view.save_node_url(cx);
+                            view.check_and_store_node_url(url.to_owned(), true, cx);
                         })),
                 )
                 .child(mono_value(url, cx))
@@ -6881,6 +6976,7 @@ fn main() {
                         discovery: None,
                         journal: Vec::new(),
                         sync_progress: None,
+                        sync_error: None,
                         sync_polling: false,
                         journal_request_id: 0,
                         request_id: 0,
