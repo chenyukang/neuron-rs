@@ -58,6 +58,12 @@ inspected interactively.
   `tip / best known` from the remote node's `get_sync_state`; unlike the
   original there is no bundled node, built-in light client, or local block
   cache, so local caching is not represented yet.
+- Aligned navigation with the reference: Overview / History / Nervos DAO / Settings
+  plus Experimental → Special Assets, sUDT. Send, Accounts, Keys, and Messages
+  moved off the rail and are reached from Overview/Settings with a Back button.
+  Header now shows theme button, network + node name, sync pill, and a dismissible
+  sync warning banner. Overview lists wallets with balances and send/receive
+  actions. UI still unverified interactively.
 - Rebuilt Settings to follow the original Neuron layout: a single surface with
   Wallets / General / Network / Data rows, label-left columns, dividers,
   wallet rows with a selected check, General tiles, a network radio list with
