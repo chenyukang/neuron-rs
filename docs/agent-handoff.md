@@ -41,6 +41,12 @@ and [testnet evidence](testnet-evidence.md) for the full scope and results.
   tampered amount was rejected, and that check fixed an unchecked subtraction
   in the shared token transfer validator. The desktop preview plans, verifies,
   signs, and submits the same package, but its token panel is unverified.
+- Reorganized the GPUI desktop window into a sidebar shell (Overview,
+  Accounts, Keys & recovery, Send, Assets & cells, DAO, History, Messages,
+  Settings) with one card per concern. Send keeps plan, review/sign, and
+  submit steps grouped per asset type. Every control from the previous
+  single-page layout is still reachable; the layout compiles and lints but
+  has not been inspected interactively.
 - On public testnet, a duplicate first xUDT ACP cell creation plan and a
   withdrawal larger than the ACP token balance failed before signing.
 - Latest observed indexer tip `23,330,854`: receiving index 4's ACP lock held
