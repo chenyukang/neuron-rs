@@ -6464,37 +6464,11 @@ fn render_settings(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement 
         h_flex()
             .gap_2()
             .items_center()
+            .child(muted(
+                cx,
+                "The wallet network follows the selected account and the node's genesis block.",
+            ))
             .child(pill(view.network_name(), view.network_tone(), cx))
-            .child(
-                Button::new("toggle-network")
-                    .icon(AssetIcon::Network)
-                    .label("Switch testnet / mainnet")
-                    .on_click(cx.listener(|view, _, window, cx| {
-                        if view.wallet_import_busy {
-                            view.status =
-                                "Wait for the wallet import to finish before switching networks."
-                                    .into();
-                            cx.notify();
-                            return;
-                        }
-                        if view.descriptor.is_some() {
-                            view.status = "A saved public account is bound to one network. Load a descriptor for the other network to switch.".into();
-                            cx.notify();
-                            return;
-                        }
-                        view.network = match view.network {
-                            ckb_sdk::types::NetworkType::Mainnet => {
-                                ckb_sdk::types::NetworkType::Testnet
-                            }
-                            _ => ckb_sdk::types::NetworkType::Mainnet,
-                        };
-                        view.show_saved_node_url(window, cx);
-                        view.clear_results();
-                        view.status =
-                            "Check the RPC URL and address for the selected network.".into();
-                        cx.notify();
-                    })),
-            )
             .into_any_element(),
     );
 
