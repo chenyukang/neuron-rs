@@ -33,6 +33,7 @@ mod quick_send;
 mod recovery;
 mod wallet_import;
 mod watch_store;
+mod wizard_rules;
 use message_actions::{sign_testnet_message, verify_message};
 use offline_plan::{PlainPlanRequest, create_plain_plan};
 use offline_pq::{
@@ -50,10 +51,13 @@ use quick_send::{
 };
 use recovery::verify_recovery;
 use wallet_import::{
-    generate_testnet_mnemonic, generate_testnet_post_quantum_key, import_testnet_legacy_keystore,
-    import_testnet_mnemonic, import_testnet_post_quantum_key,
+    generate_testnet_post_quantum_key, import_testnet_legacy_keystore, import_testnet_mnemonic,
+    import_testnet_post_quantum_key,
 };
 use watch_store::{WatchPortfolio, WatchStore};
+use wizard_rules::{
+    password_complexity_ok, wallet_name_available, wizard_vault_path, wizard_words_match,
+};
 
 fn watch_address(descriptor: &AccountDescriptor) -> Result<String, String> {
     match descriptor.recovery_requirement() {
@@ -129,6 +133,14 @@ struct AppView {
     quick_result: Option<String>,
     send_advanced: bool,
     settings_add_wallet: bool,
+    wizard_step: WizardStep,
+    wizard_phrase: Option<String>,
+    wizard_blank_indexes: Vec<usize>,
+    wizard_word_inputs: Vec<Entity<InputState>>,
+    wizard_name: Entity<InputState>,
+    wizard_password: Entity<InputState>,
+    wizard_password_confirm: Entity<InputState>,
+    wizard_busy: bool,
     settings_add_network: bool,
     sync_banner_dismissed: bool,
     plan_busy: bool,
@@ -646,6 +658,172 @@ impl AppView {
             });
         })
         .detach();
+    }
+
+    fn open_wallet_wizard(&mut self, cx: &mut Context<Self>) {
+        self.section = Section::WalletWizard;
+        self.wizard_step = WizardStep::Welcome;
+        self.wizard_phrase = None;
+        self.wizard_blank_indexes.clear();
+        self.settings_add_wallet = false;
+        self.status = "Create a new testnet wallet.".into();
+        cx.notify();
+    }
+
+    fn wizard_generate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match neuron_vault::generate_phrase() {
+            Ok(phrase) => {
+                let count = phrase.split_whitespace().count();
+                let mut blanks = Vec::new();
+                let mut seed = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|duration| duration.subsec_nanos() as usize)
+                    .unwrap_or(7);
+                while blanks.len() < 3 && count > 3 {
+                    seed = seed.wrapping_mul(1103515245).wrapping_add(12345);
+                    let candidate = (seed >> 8) % count;
+                    if !blanks.contains(&candidate) {
+                        blanks.push(candidate);
+                    }
+                }
+                blanks.sort_unstable();
+                self.wizard_blank_indexes = blanks;
+                for input in &self.wizard_word_inputs {
+                    input.update(cx, |input, cx| input.set_value("", window, cx));
+                }
+                self.wizard_phrase = Some(phrase.to_string());
+                self.wizard_step = WizardStep::Mnemonic;
+                self.status = "Write the seed words down before continuing.".into();
+            }
+            Err(error) => self.status = format!("Could not generate a phrase: {error}"),
+        }
+        cx.notify();
+    }
+
+    fn wizard_advance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.wizard_step {
+            WizardStep::Welcome => self.wizard_generate(window, cx),
+            WizardStep::Mnemonic => {
+                self.wizard_step = WizardStep::Verify;
+                self.status = "Fill in the missing seed words.".into();
+                cx.notify();
+            }
+            WizardStep::Verify => {
+                let Some(phrase) = self.wizard_phrase.clone() else {
+                    self.status = "Generate a phrase first.".into();
+                    cx.notify();
+                    return;
+                };
+                let words = self
+                    .wizard_word_inputs
+                    .iter()
+                    .map(|input| input.read(cx).value().to_string())
+                    .collect::<Vec<_>>();
+                if !wizard_words_match(&phrase, &self.wizard_blank_indexes, &words) {
+                    self.status = "The missing words do not match the generated seed.".into();
+                    cx.notify();
+                    return;
+                }
+                let default_name = format!("Wallet {}", self.portfolio.accounts().len() + 1);
+                self.wizard_name
+                    .update(cx, |input, cx| input.set_value(default_name, window, cx));
+                self.wizard_step = WizardStep::Submission;
+                self.status = "Set a wallet name and password.".into();
+                cx.notify();
+            }
+            WizardStep::Submission => {
+                if self.wizard_busy {
+                    return;
+                }
+                let Some(phrase) = self.wizard_phrase.clone() else {
+                    self.status = "Generate a phrase first.".into();
+                    cx.notify();
+                    return;
+                };
+                let name = self.wizard_name.read(cx).value().trim().to_owned();
+                let password = Zeroizing::new(self.wizard_password.read(cx).value().to_string());
+                let confirm = self.wizard_password_confirm.read(cx).value().to_string();
+                self.wizard_password
+                    .update(cx, |input, cx| input.set_value("", window, cx));
+                self.wizard_password_confirm
+                    .update(cx, |input, cx| input.set_value("", window, cx));
+                if !wallet_name_available(&name, self.portfolio.accounts().len()) {
+                    self.status = "Choose a new wallet name (max 20 characters).".into();
+                    cx.notify();
+                    return;
+                }
+                if !password_complexity_ok(&password) {
+                    self.status = "Use at least 8 characters with three of: digits, lowercase, uppercase, symbols.".into();
+                    cx.notify();
+                    return;
+                }
+                if password.as_str() != confirm {
+                    self.status = "The passwords do not match.".into();
+                    cx.notify();
+                    return;
+                }
+                let path = wizard_vault_path(&name);
+                if let Some(parent) = path.parent()
+                    && let Err(error) = std::fs::create_dir_all(parent)
+                {
+                    self.status = format!("Could not create the vault directory: {error}");
+                    cx.notify();
+                    return;
+                }
+                self.wizard_busy = true;
+                self.status = "Creating the encrypted wallet...".into();
+                cx.notify();
+                let created =
+                    crate::wallet_import::import_testnet_mnemonic(&path, &phrase, &password);
+                self.wizard_busy = false;
+                match created {
+                    Ok(descriptor) => {
+                        let address = watch_address(&descriptor).unwrap_or_default();
+                        let mut portfolio = self.portfolio.clone();
+                        match portfolio.add(descriptor.clone()) {
+                            Ok(()) => {
+                                if let Err(error) =
+                                    WatchStore::default().and_then(|store| store.save(&portfolio))
+                                {
+                                    self.status = format!("Wallet created but not saved: {error}");
+                                    cx.notify();
+                                    return;
+                                }
+                                self.portfolio = portfolio;
+                                self.descriptor = Some(descriptor);
+                                self.network = ckb_sdk::types::NetworkType::Testnet;
+                                self.address
+                                    .update(cx, |input, cx| input.set_value(address, window, cx));
+                                self.wizard_phrase = None;
+                                self.wizard_step = WizardStep::Welcome;
+                                self.section = Section::Overview;
+                                self.show_saved_node_url(window, cx);
+                                self.clear_results();
+                                self.status = format!(
+                                    "Wallet '{name}' created and encrypted at {}. Back up the vault file and its password.",
+                                    path.display()
+                                );
+                            }
+                            Err(error) => self.status = format!("Could not add wallet: {error}"),
+                        }
+                    }
+                    Err(error) => self.status = format!("Could not create wallet: {error}"),
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    fn wizard_back(&mut self, cx: &mut Context<Self>) {
+        self.wizard_step = match self.wizard_step {
+            WizardStep::Welcome | WizardStep::Mnemonic => WizardStep::Welcome,
+            WizardStep::Verify => WizardStep::Mnemonic,
+            WizardStep::Submission => WizardStep::Verify,
+        };
+        if self.wizard_step == WizardStep::Welcome {
+            self.wizard_phrase = None;
+        }
+        cx.notify();
     }
 
     fn refresh_sync_now(&mut self, cx: &mut Context<Self>) {
@@ -1518,58 +1696,6 @@ impl AppView {
                         }
                     }
                     Err(error) => view.status = format!("Could not import account: {error}"),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn generate_mnemonic(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.wallet_import_busy {
-            return;
-        }
-        let path = self.import_vault_path.read(cx).value().to_string();
-        let password = Zeroizing::new(self.import_password.read(cx).value().to_string());
-        let confirmation =
-            Zeroizing::new(self.import_password_confirm.read(cx).value().to_string());
-        for field in [
-            &self.import_phrase,
-            &self.import_password,
-            &self.import_password_confirm,
-        ] {
-            field.update(cx, |input, cx| input.set_value("", window, cx));
-        }
-        if !std::path::Path::new(&path).is_absolute() || password.len() > 1024 {
-            self.status =
-                "Enter an absolute path for the new vault and a password of at most 1024 bytes."
-                    .into();
-            cx.notify();
-            return;
-        }
-        if password != confirmation {
-            self.status = "Vault passwords do not match. Enter both passwords again.".into();
-            cx.notify();
-            return;
-        }
-        self.wallet_import_busy = true;
-        self.status =
-            "Generating a new Neuron-compatible testnet wallet and encrypted vault...".into();
-        cx.notify();
-        let work = cx.background_executor().spawn(async move {
-            let descriptor = generate_testnet_mnemonic(std::path::Path::new(&path), &password)?;
-            Ok::<_, String>((descriptor, path))
-        });
-        cx.spawn_in(window, async move |view, cx| {
-            let result = work.await;
-            let _ = view.update_in(cx, |view, window, cx| {
-                view.wallet_import_busy = false;
-                match result {
-                    Ok((descriptor, vault_path)) => match view.select_imported_account(descriptor, window, cx) {
-                        Ok(()) => view.status = format!("New testnet wallet created at {vault_path}. Before funding it, reveal the phrase in a private terminal with the CLI `wallet phrase-export` command, write it down offline, and check a copied vault backup against this account."),
-                        Err(error) => view.status = format!("Encrypted wallet created at {vault_path}, but the public account could not be saved: {error}. Keep the vault and password; use the CLI to export the recovery phrase."),
-                    },
-                    Err(error) => view.status = format!("Could not create testnet wallet: {error}"),
                 }
                 cx.notify();
             });
@@ -2818,6 +2944,7 @@ enum Section {
     Keys,
     Messages,
     Accounts,
+    WalletWizard,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2871,6 +2998,7 @@ impl Section {
             Self::Keys => "Keys & recovery",
             Self::Messages => "Messages",
             Self::Accounts => "Accounts",
+            Self::WalletWizard => "Create a Wallet",
         }
     }
 
@@ -2886,6 +3014,7 @@ impl Section {
             Self::Keys => AssetIcon::Key,
             Self::Messages => AssetIcon::Mail,
             Self::Accounts => AssetIcon::Wallet,
+            Self::WalletWizard => AssetIcon::Plus,
         }
     }
 }
@@ -3259,6 +3388,14 @@ fn dao_label(phase: DaoPhase) -> &'static str {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum WizardStep {
+    Welcome,
+    Mnemonic,
+    Verify,
+    Submission,
+}
+
 impl AppView {
     fn account_kind(&self) -> Option<&'static str> {
         self.descriptor
@@ -3347,6 +3484,7 @@ impl Render for AppView {
             Section::Dao => render_dao(self, cx),
             Section::History => render_history(self, cx),
             Section::Messages => render_messages(self, cx),
+            Section::WalletWizard => render_wallet_wizard(self, cx),
             Section::Settings => render_settings(self, cx),
         };
         let tone = status_tone(&self.status);
@@ -4377,10 +4515,8 @@ fn render_keys(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement {
             .child(
                 Button::new("generate-mnemonic")
                     .icon(AssetIcon::Plus)
-                    .label("Create new phrase")
-                    .on_click(
-                        cx.listener(|view, _, window, cx| view.generate_mnemonic(window, cx)),
-                    ),
+                    .label("Create a wallet")
+                    .on_click(cx.listener(|view, _, _, cx| view.open_wallet_wizard(cx))),
             )
             .into_any_element(),
     ];
@@ -6324,6 +6460,348 @@ fn render_history(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement {
         .into_any_element()
 }
 
+fn wizard_steps(step: WizardStep, cx: &App) -> AnyElement {
+    let index = match step {
+        WizardStep::Welcome => 0,
+        WizardStep::Mnemonic => 0,
+        WizardStep::Verify => 1,
+        WizardStep::Submission => 2,
+    };
+    h_flex()
+        .gap_2()
+        .children((0..3).map(|step| {
+            div()
+                .w(px(48.0))
+                .h(px(4.0))
+                .rounded(px(999.0))
+                .bg(if step <= index {
+                    cx.theme().primary
+                } else {
+                    cx.theme().border
+                })
+                .into_any_element()
+        }))
+        .into_any_element()
+}
+
+fn seed_word_grid(
+    phrase: &str,
+    blanks: &[usize],
+    words: Option<&[Entity<InputState>]>,
+    cx: &App,
+) -> AnyElement {
+    let phrase_words = phrase.split_whitespace().collect::<Vec<_>>();
+    let mut tiles: Vec<AnyElement> = Vec::new();
+    for (index, word) in phrase_words.iter().enumerate() {
+        let blank_position = blanks.iter().position(|blank| *blank == index);
+        let mut tile = v_flex()
+            .id(("seed-word", index))
+            .gap_1()
+            .p_2()
+            .rounded(cx.theme().radius)
+            .bg(cx.theme().background)
+            .border_1()
+            .border_color(cx.theme().border)
+            .child(muted(cx, (index + 1).to_string()));
+        match (blank_position, words) {
+            (Some(position), Some(words)) if words.len() > position => {
+                tile = tile.child(Input::new(&words[position]).id(("seed-word-input", position)));
+            }
+            _ => {
+                tile = tile.child(
+                    Label::new((*word).to_owned())
+                        .text_sm()
+                        .font_family(cx.theme().mono_font_family.clone()),
+                );
+            }
+        }
+        tiles.push(tile.into_any_element());
+    }
+    div()
+        .grid()
+        .grid_cols(4)
+        .gap_2()
+        .children(tiles)
+        .into_any_element()
+}
+
+fn render_wallet_wizard(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement {
+    let name = view.wizard_name.read(cx).value().trim().to_owned();
+    let password = view.wizard_password.read(cx).value().to_string();
+    let confirm = view.wizard_password_confirm.read(cx).value().to_string();
+    let name_ok = wallet_name_available(&name, view.portfolio.accounts().len());
+    let password_ok = password_complexity_ok(&password);
+    let confirm_ok = !confirm.is_empty() && password == confirm;
+
+    let content = match view.wizard_step {
+        WizardStep::Welcome => {
+            let mut actions: Vec<AnyElement> = vec![
+                Button::new("wizard-import-seed")
+                    .label("Import Wallet Seed")
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.section = Section::Keys;
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+                Button::new("wizard-import-keystore")
+                    .label("Import Keystore")
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.section = Section::Keys;
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+                Button::new("wizard-import-hardware")
+                    .label("Import Hardware Wallet")
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.status = "Hardware wallet import is not implemented in this preview; the CLI can export a watch-only Ledger descriptor.".into();
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().flex_1().h(px(1.0)).bg(cx.theme().border))
+                    .child(muted(cx, "or"))
+                    .child(div().flex_1().h(px(1.0)).bg(cx.theme().border))
+                    .into_any_element(),
+                Button::new("wizard-create")
+                    .primary()
+                    .label("Create a New Wallet")
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        view.wizard_generate(window, cx)
+                    }))
+                    .into_any_element(),
+            ];
+            actions.insert(
+                0,
+                v_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .size(px(58.0))
+                            .rounded(cx.theme().radius_lg)
+                            .bg(cx.theme().primary)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                Label::new("N")
+                                    .text_lg()
+                                    .text_color(cx.theme().primary_foreground)
+                                    .font_weight(gpui::FontWeight::BOLD),
+                            ),
+                    )
+                    .child(
+                        Label::new("Welcome to Nervos Neuron")
+                            .text_lg()
+                            .font_weight(gpui::FontWeight::SEMIBOLD),
+                    )
+                    .child(muted(
+                        cx,
+                        "Testnet preview. Import an existing seed or create a new wallet.",
+                    ))
+                    .into_any_element(),
+            );
+            v_flex()
+                .w(px(420.0))
+                .gap_3()
+                .p_6()
+                .rounded(cx.theme().radius_lg)
+                .bg(cx.theme().group_box)
+                .border_1()
+                .border_color(cx.theme().border)
+                .children(actions)
+                .into_any_element()
+        }
+        WizardStep::Mnemonic | WizardStep::Verify => {
+            let Some(phrase) = view.wizard_phrase.clone() else {
+                return empty_state("wizard-no-phrase", "Generate a wallet seed first.", cx);
+            };
+            let verify = view.wizard_step == WizardStep::Verify;
+            let mut rows: Vec<AnyElement> = vec![
+                wizard_steps(view.wizard_step, cx),
+                Label::new(if verify {
+                    "Replenish your seed"
+                } else {
+                    "Your wallet seed is"
+                })
+                .text_lg()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .into_any_element(),
+            ];
+            if verify {
+                rows.push(muted(cx, "Fill in the missing seed words in order."));
+            } else {
+                rows.push(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            div()
+                                .text_color(cx.theme().success)
+                                .child(AssetIcon::CircleCheck),
+                        )
+                        .child(muted(cx, "Write it down by hand and keep it offline."))
+                        .into_any_element(),
+                );
+                rows.push(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            div()
+                                .text_color(cx.theme().danger)
+                                .child(AssetIcon::CircleX),
+                        )
+                        .child(muted(cx, "Do not copy it into a chat or a note."))
+                        .into_any_element(),
+                );
+                rows.push(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            div()
+                                .text_color(cx.theme().danger)
+                                .child(AssetIcon::CircleX),
+                        )
+                        .child(muted(cx, "Do not save screenshots of the seed."))
+                        .into_any_element(),
+                );
+            }
+            rows.push(seed_word_grid(
+                &phrase,
+                &view.wizard_blank_indexes,
+                if verify {
+                    Some(&view.wizard_word_inputs)
+                } else {
+                    None
+                },
+                cx,
+            ));
+            rows.push(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("wizard-next")
+                            .primary()
+                            .label(if verify { "Next" } else { "I wrote it down" })
+                            .on_click(
+                                cx.listener(|view, _, window, cx| view.wizard_advance(window, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("wizard-back")
+                            .label("Back")
+                            .on_click(cx.listener(|view, _, _, cx| view.wizard_back(cx))),
+                    )
+                    .into_any_element(),
+            );
+            v_flex()
+                .w(px(680.0))
+                .gap_3()
+                .p_5()
+                .rounded(cx.theme().radius_lg)
+                .bg(cx.theme().group_box)
+                .border_1()
+                .border_color(cx.theme().border)
+                .children(rows)
+                .into_any_element()
+        }
+        WizardStep::Submission => {
+            let alert = |label: &'static str, ok: bool, cx: &App| {
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_color(if ok {
+                                cx.theme().success
+                            } else {
+                                cx.theme().muted_foreground
+                            })
+                            .child(if ok {
+                                AssetIcon::CircleCheck
+                            } else {
+                                AssetIcon::Circle
+                            }),
+                    )
+                    .child(muted(cx, label))
+                    .into_any_element()
+            };
+            let vault_path = wizard_vault_path(if name.is_empty() { "wallet" } else { &name });
+            v_flex()
+                .w(px(520.0))
+                .gap_3()
+                .p_5()
+                .rounded(cx.theme().radius_lg)
+                .bg(cx.theme().group_box)
+                .border_1()
+                .border_color(cx.theme().border)
+                .child(wizard_steps(view.wizard_step, cx))
+                .child(
+                    Label::new("Set wallet name and password")
+                        .text_lg()
+                        .font_weight(gpui::FontWeight::SEMIBOLD),
+                )
+                .child(field(
+                    cx,
+                    "Wallet name",
+                    Input::new(&view.wizard_name).id("wizard-name"),
+                ))
+                .child(field(
+                    cx,
+                    "Password",
+                    Input::new(&view.wizard_password).id("wizard-password"),
+                ))
+                .child(field(
+                    cx,
+                    "Repeat password",
+                    Input::new(&view.wizard_password_confirm).id("wizard-password-confirm"),
+                ))
+                .child(alert("New wallet name", name_ok, cx))
+                .child(alert(
+                    "At least 8 characters with three of: digits, lowercase, uppercase, symbols",
+                    password_ok,
+                    cx,
+                ))
+                .child(alert("Passwords match", confirm_ok, cx))
+                .child(muted(
+                    cx,
+                    "The encrypted vault is written to the local data directory.",
+                ))
+                .child(mono_value(vault_path.display().to_string(), cx))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("wizard-finish")
+                                .primary()
+                                .label("Finish Create")
+                                .on_click(cx.listener(|view, _, window, cx| {
+                                    view.wizard_advance(window, cx)
+                                })),
+                        )
+                        .child(
+                            Button::new("wizard-back")
+                                .label("Back")
+                                .on_click(cx.listener(|view, _, _, cx| view.wizard_back(cx))),
+                        )
+                        .into_any_element(),
+                )
+                .into_any_element()
+        }
+    };
+
+    v_flex()
+        .w_full()
+        .items_center()
+        .py_6()
+        .child(content)
+        .into_any_element()
+}
+
 fn render_messages(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement {
     let mut verify: Vec<AnyElement> = vec![
         Label::new("Message text").text_xs().into_any_element(),
@@ -6591,7 +7069,12 @@ fn render_settings(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement 
                 .into_any_element()
         };
         let panel = vec![
-            menu_item("add-wallet-create", "Create a Wallet", cx),
+            Button::new("add-wallet-create")
+                .ghost()
+                .w_full()
+                .label("Create a Wallet")
+                .on_click(cx.listener(|view, _, _, cx| view.open_wallet_wizard(cx)))
+                .into_any_element(),
             menu_item("add-wallet-seed", "Import Wallet Seed", cx),
             menu_item("add-wallet-keystore", "Import from Keystore", cx),
             Button::new("add-wallet-hardware")
@@ -6996,6 +7479,23 @@ fn main() {
                             .placeholder("Vault password")
                             .masked(true)
                     });
+                    let mut wizard_word_inputs = Vec::new();
+                    for _ in 0..3 {
+                        wizard_word_inputs
+                            .push(cx.new(|cx| InputState::new(window, cx).placeholder("word")));
+                    }
+                    let wizard_name =
+                        cx.new(|cx| InputState::new(window, cx).placeholder("Wallet name"));
+                    let wizard_password = cx.new(|cx| {
+                        InputState::new(window, cx)
+                            .placeholder("Set a strong password to protect your wallet")
+                            .masked(true)
+                    });
+                    let wizard_password_confirm = cx.new(|cx| {
+                        InputState::new(window, cx)
+                            .placeholder("Repeat password")
+                            .masked(true)
+                    });
                     let offline_unsigned_path = cx.new(|cx| {
                         InputState::new(window, cx).placeholder("/path/to/unsigned-package.json")
                     });
@@ -7160,6 +7660,14 @@ fn main() {
                         quick_result: None,
                         send_advanced: false,
                         settings_add_wallet: false,
+                        wizard_step: WizardStep::Welcome,
+                        wizard_phrase: None,
+                        wizard_blank_indexes: Vec::new(),
+                        wizard_word_inputs,
+                        wizard_name,
+                        wizard_password,
+                        wizard_password_confirm,
+                        wizard_busy: false,
                         settings_add_network: false,
                         sync_banner_dismissed: false,
                         plan_busy: false,
