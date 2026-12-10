@@ -59,21 +59,13 @@ use wizard_rules::{
     password_complexity_ok, wallet_name_available, wizard_vault_path, wizard_words_match,
 };
 
-fn watch_address(descriptor: &AccountDescriptor) -> Result<String, String> {
-    match descriptor.recovery_requirement() {
-        RecoveryRequirement::NeuronMnemonicOrMasterKey => descriptor
-            .address(Branch::Receiving, 0)
-            .map_err(|error| error.to_string()),
-        RecoveryRequirement::SeparatePostQuantumSecretKey => descriptor
-            .post_quantum_address()
-            .map_err(|error| error.to_string()),
-        RecoveryRequirement::MultisigSignerKeysAndPolicy => descriptor
-            .multisig_address()
-            .map_err(|error| error.to_string()),
-        RecoveryRequirement::LedgerDeviceOrRecoveryPhrase => descriptor
-            .ledger_address()
-            .map_err(|error| error.to_string()),
-    }
+fn watch_address(
+    descriptor: &AccountDescriptor,
+    network: ckb_sdk::types::NetworkType,
+) -> Result<String, String> {
+    descriptor
+        .primary_address_on(network)
+        .map_err(|error| error.to_string())
 }
 
 #[derive(Clone, Copy)]
@@ -95,6 +87,7 @@ enum ReadResult {
 
 struct AppView {
     section: Section,
+    address_network: ckb_sdk::types::NetworkType,
     node_url: Entity<InputState>,
     address: Entity<InputState>,
     descriptor_path: Entity<InputState>,
@@ -224,7 +217,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let address = watch_address(&descriptor)?;
+        let address = watch_address(&descriptor, descriptor.network().into())?;
         let mut portfolio = self.portfolio.clone();
         portfolio.add(descriptor.clone())?;
         WatchStore::default()?.save(&portfolio)?;
@@ -778,7 +771,9 @@ impl AppView {
                 self.wizard_busy = false;
                 match created {
                     Ok(descriptor) => {
-                        let address = watch_address(&descriptor).unwrap_or_default();
+                        let address =
+                            watch_address(&descriptor, ckb_sdk::types::NetworkType::Testnet)
+                                .unwrap_or_default();
                         let mut portfolio = self.portfolio.clone();
                         match portfolio.add(descriptor.clone()) {
                             Ok(()) => {
@@ -1927,7 +1922,12 @@ impl AppView {
         let path = self.descriptor_path.read(cx).value().to_string();
         let loaded = (|| {
             let descriptor = WatchStore::read_descriptor(std::path::Path::new(&path))?;
-            let address = watch_address(&descriptor)?;
+            let network = if descriptor.supports_network(self.network) {
+                self.network
+            } else {
+                descriptor.network().into()
+            };
+            let address = watch_address(&descriptor, network)?;
             let mut portfolio = self.portfolio.clone();
             portfolio.add(descriptor.clone())?;
             WatchStore::default()?.save(&portfolio)?;
@@ -1936,7 +1936,6 @@ impl AppView {
         match loaded {
             Ok((descriptor, address, portfolio)) => {
                 self.portfolio = portfolio;
-                self.network = descriptor.network().into();
                 self.descriptor = Some(descriptor);
                 self.address.update(cx, |input, cx| {
                     input.set_value(address, window, cx);
@@ -1964,19 +1963,18 @@ impl AppView {
             let descriptor = portfolio
                 .selected_descriptor()
                 .ok_or("Saved account is missing")?;
-            let address = watch_address(descriptor)?;
+            let network = if descriptor.supports_network(self.network) {
+                self.network
+            } else {
+                descriptor.network().into()
+            };
+            let address = watch_address(descriptor, network)?;
             WatchStore::default()?.save(&portfolio)?;
             Ok::<_, String>((portfolio, address))
         })();
         match selected {
             Ok((portfolio, address)) => {
                 self.descriptor = portfolio.selected_descriptor().cloned();
-                self.network = self
-                    .descriptor
-                    .as_ref()
-                    .expect("selected descriptor")
-                    .network()
-                    .into();
                 self.portfolio = portfolio;
                 self.address
                     .update(cx, |input, cx| input.set_value(address, window, cx));
@@ -2014,10 +2012,6 @@ impl AppView {
             ckb_sdk::types::NetworkType::Mainnet => ckb_sdk::types::NetworkType::Testnet,
             _ => ckb_sdk::types::NetworkType::Mainnet,
         };
-        let account_network = self
-            .descriptor
-            .as_ref()
-            .map(|descriptor| descriptor.network());
         self.status = "Checking the node's genesis block...".into();
         cx.notify();
         let check_url = url.clone();
@@ -2042,11 +2036,12 @@ impl AppView {
                 match result {
                     Ok((network, progress)) => {
                         if network != view.network {
-                            if let Some(bound) = account_network {
-                                view.status = format!(
-                                    "This node serves {:?}, but the saved account is bound to {bound:?}. Forget the account before switching.",
-                                    network
-                                );
+                            if view
+                                .descriptor
+                                .as_ref()
+                                .is_some_and(|descriptor| !descriptor.supports_network(network))
+                            {
+                                view.status = "This post-quantum account is tied to the network it was created for. Select a different account first.".into();
                                 cx.notify();
                                 return;
                             }
@@ -2148,7 +2143,7 @@ impl AppView {
         let owns_address = self
             .descriptor
             .as_ref()
-            .and_then(|descriptor| watch_address(descriptor).ok())
+            .and_then(|descriptor| watch_address(descriptor, self.network).ok())
             .is_some_and(|selected| selected == address);
         if !owns_address {
             self.status = "Select the account's first address to manage its cells.".into();
@@ -2438,7 +2433,7 @@ impl AppView {
             cx.notify();
             return;
         };
-        match watch_address(descriptor) {
+        match watch_address(descriptor, self.network) {
             Ok(address) => {
                 self.address.update(cx, |input, cx| {
                     input.set_value(address, window, cx);
@@ -2503,7 +2498,7 @@ impl AppView {
                 let address = self
                     .descriptor
                     .as_ref()
-                    .and_then(|d| watch_address(d).ok())
+                    .and_then(|d| watch_address(d, self.network).ok())
                     .unwrap_or_default();
                 self.address
                     .update(cx, |input, cx| input.set_value(address, window, cx));
@@ -3397,6 +3392,30 @@ enum WizardStep {
 }
 
 impl AppView {
+    /// Re-derive the watch address for the current network when the network
+    /// changes. Called from render, which has a window to update the input.
+    fn sync_address_network(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.address_network == self.network {
+            return;
+        }
+        let Some(descriptor) = self.descriptor.clone() else {
+            self.address_network = self.network;
+            return;
+        };
+        match watch_address(&descriptor, self.network) {
+            Ok(address) => {
+                self.address
+                    .update(cx, |input, cx| input.set_value(address, window, cx));
+                self.address_network = self.network;
+                self.clear_results();
+            }
+            Err(error) => {
+                self.status = format!("This account cannot be used on {:?}: {error}", self.network);
+                self.address_network = self.network;
+            }
+        }
+    }
+
     fn account_kind(&self) -> Option<&'static str> {
         self.descriptor
             .as_ref()
@@ -3424,7 +3443,8 @@ impl AppView {
 }
 
 impl Render for AppView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_address_network(window, cx);
         if !self.sync_polling {
             self.sync_polling = true;
             cx.spawn(async move |view, cx| {
@@ -3713,9 +3733,9 @@ fn render_sidebar(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement {
 
     let account_chip = match view.descriptor.as_ref() {
         Some(descriptor) => {
-            let address = watch_address(descriptor).unwrap_or_default();
+            let address = watch_address(descriptor, view.network).unwrap_or_default();
             let kind = view.account_kind().unwrap_or("Account");
-            let network = format!("{:?}", descriptor.network());
+            let network = format!("{:?}", view.network);
             v_flex()
                 .gap_2()
                 .p_3()
@@ -4070,7 +4090,7 @@ fn render_overview(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement 
 
     let mut wallets: Vec<AnyElement> = Vec::new();
     for (index, descriptor) in view.portfolio.accounts().iter().enumerate() {
-        let address = watch_address(descriptor).unwrap_or_default();
+        let address = watch_address(descriptor, view.network).unwrap_or_default();
         let selected = view.portfolio.selected_index() == Some(index);
         let balance_text = if selected {
             view.balance
@@ -4116,11 +4136,7 @@ fn render_overview(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement 
                         .child(mono_value(short_middle(&address, 14, 8), cx)),
                 )
                 .child(mono_value(balance_text, cx))
-                .child(pill(
-                    format!("{:?}", descriptor.network()),
-                    view.network_tone(),
-                    cx,
-                ))
+                .child(pill(format!("{:?}", view.network), view.network_tone(), cx))
                 .child(if selected {
                     Button::new(format!("overview-wallet-{index}"))
                         .label("Selected")
@@ -4218,7 +4234,7 @@ fn render_overview(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement 
 fn render_accounts(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement {
     let mut account_rows: Vec<AnyElement> = Vec::new();
     for (index, descriptor) in view.portfolio.accounts().iter().enumerate() {
-        let address = watch_address(descriptor).unwrap_or_default();
+        let address = watch_address(descriptor, view.network).unwrap_or_default();
         let selected = view.portfolio.selected_index() == Some(index);
         let row = h_flex()
             .id(("account-row", index))
@@ -4261,11 +4277,7 @@ fn render_accounts(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement 
                                     .text_sm()
                                     .font_weight(gpui::FontWeight::MEDIUM),
                             )
-                            .child(pill(
-                                format!("{:?}", descriptor.network()),
-                                view.network_tone(),
-                                cx,
-                            ))
+                            .child(pill(format!("{:?}", view.network), view.network_tone(), cx))
                             .child(if selected {
                                 pill("active", Tone::Accent, cx)
                             } else {
@@ -5809,7 +5821,7 @@ fn render_assets(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement {
     let owns_current_address = view
         .descriptor
         .as_ref()
-        .and_then(|descriptor| watch_address(descriptor).ok())
+        .and_then(|descriptor| watch_address(descriptor, view.network).ok())
         .is_some_and(|address| address == current_address);
     let mut cells: Vec<AnyElement> = vec![
         h_flex()
@@ -7372,7 +7384,7 @@ fn main() {
                         .unwrap_or(ckb_sdk::types::NetworkType::Testnet);
                     let initial_address = descriptor
                         .as_ref()
-                        .and_then(|descriptor| watch_address(descriptor).ok())
+                        .and_then(|descriptor| watch_address(descriptor, network).ok())
                         .unwrap_or_default();
                     let initial_url = portfolio.node_url(network).to_owned();
                     let node_url = cx.new(|cx| {
@@ -7622,6 +7634,7 @@ fn main() {
                     ];
                     AppView {
                         section: Section::Overview,
+                        address_network: network,
                         node_url,
                         address,
                         descriptor_path,
