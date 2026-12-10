@@ -58,6 +58,9 @@ inspected interactively.
   `tip / best known` from the remote node's `get_sync_state`; unlike the
   original there is no bundled node, built-in light client, or local block
   cache, so local caching is not represented yet.
+- Removed the account/network binding for mnemonic, multisig, and Ledger accounts:
+  addresses re-derive from the current network, switching nodes keeps the
+  selected account, and only post-quantum accounts refuse a network switch.
 - Create-wallet wizard matching the reference: welcome → generated seed (write it
   down) → verify three blanked words → name + password (8+ chars, three of
   digit/lower/upper/symbol) → encrypted vault under the data directory. Rules

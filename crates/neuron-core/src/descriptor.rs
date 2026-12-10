@@ -97,6 +97,8 @@ pub enum DescriptorError {
     NoLedgerHdBranch,
     #[error("Account is not a Ledger hardware account")]
     NotLedger,
+    #[error("This post-quantum lock is deployed only on the network it was created for")]
+    PostQuantumNetworkBound,
     #[error("Could not derive a public address: {0}")]
     Derivation(#[from] crate::DeriveError),
     #[error("Could not decode account descriptor: {0}")]
@@ -202,6 +204,61 @@ impl AccountDescriptor {
             AccountIdentity::SphincsPlusSingle { .. } => Ok(None),
             AccountIdentity::Secp256k1Multisig { .. } => Ok(None),
             AccountIdentity::LedgerSecp256k1Single { .. } => Ok(None),
+        }
+    }
+
+    /// Whether this account can be used on `network`. Post-quantum locks are
+    /// deployed with a different code hash per network, so those accounts stay
+    /// bound to the network they were created for. Mnemonic, multisig, and
+    /// Ledger accounts share one lock script and only differ in the address
+    /// prefix.
+    pub fn supports_network(&self, network: NetworkType) -> bool {
+        match &self.account {
+            AccountIdentity::SphincsPlusSingle { .. } => NetworkType::from(self.network) == network,
+            _ => true,
+        }
+    }
+
+    /// Derive an HD address for any supported network. The descriptor's own
+    /// network stays the default it was loaded with.
+    pub fn address_on(
+        &self,
+        network: NetworkType,
+        branch: Branch,
+        index: u32,
+    ) -> Result<String, DescriptorError> {
+        self.validate()?;
+        match &self.account {
+            AccountIdentity::NeuronSecp256k1 { account_xpub } => {
+                let public = Xpub::from_str(account_xpub)
+                    .map_err(|_| DescriptorError::InvalidNeuronAccountKey)?;
+                Ok(NeuronAccount::from_xpub(public).address(branch, index, network)?)
+            }
+            AccountIdentity::SphincsPlusSingle { .. } => Err(DescriptorError::NoHdBranch),
+            AccountIdentity::Secp256k1Multisig { .. } => Err(DescriptorError::NoMultisigHdBranch),
+            AccountIdentity::LedgerSecp256k1Single { .. } => Err(DescriptorError::NoLedgerHdBranch),
+        }
+    }
+
+    /// The account's single watch address for the given network.
+    pub fn primary_address_on(&self, network: NetworkType) -> Result<String, DescriptorError> {
+        if !self.supports_network(network) {
+            return Err(DescriptorError::PostQuantumNetworkBound);
+        }
+        self.validate()?;
+        match &self.account {
+            AccountIdentity::NeuronSecp256k1 { .. } => {
+                self.address_on(network, Branch::Receiving, 0)
+            }
+            AccountIdentity::SphincsPlusSingle { .. } => self.post_quantum_address(),
+            AccountIdentity::Secp256k1Multisig { policy } => Ok(policy.address(network)?),
+            AccountIdentity::LedgerSecp256k1Single { public_key, .. } => {
+                let public = PublicKey::from_slice(
+                    &hex::decode(public_key).map_err(|_| DescriptorError::InvalidLedgerIdentity)?,
+                )
+                .map_err(|_| DescriptorError::InvalidLedgerIdentity)?;
+                Ok(Address::new(network, AddressPayload::from_pubkey(&public), true).to_string())
+            }
         }
     }
 
@@ -368,6 +425,37 @@ fn validate_pq_key(parameter_id: u8, public_key: &[u8]) -> Result<(), Descriptor
         return Err(DescriptorError::InvalidPostQuantumPublicKey);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod network_free_tests {
+    use super::*;
+    use crate::NeuronAccount;
+
+    const PHRASE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+    #[test]
+    fn one_descriptor_derives_both_networks() {
+        let account = NeuronAccount::from_mnemonic(PHRASE).unwrap();
+        let descriptor = AccountDescriptor::neuron(&account, DescriptorNetwork::Testnet);
+        let testnet = descriptor.primary_address_on(NetworkType::Testnet).unwrap();
+        let mainnet = descriptor.primary_address_on(NetworkType::Mainnet).unwrap();
+        assert!(testnet.starts_with("ckt1"));
+        assert!(mainnet.starts_with("ckb1"));
+        let testnet_lock: ckb_types::packed::Script = ckb_sdk::types::Address::from_str(&testnet)
+            .unwrap()
+            .payload()
+            .into();
+        let mainnet_lock: ckb_types::packed::Script = ckb_sdk::types::Address::from_str(&mainnet)
+            .unwrap()
+            .payload()
+            .into();
+        assert_eq!(
+            testnet_lock.calc_script_hash(),
+            mainnet_lock.calc_script_hash()
+        );
+        assert!(descriptor.supports_network(NetworkType::Mainnet));
+    }
 }
 
 #[cfg(test)]
