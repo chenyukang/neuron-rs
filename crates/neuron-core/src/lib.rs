@@ -36,6 +36,7 @@ mod post_quantum;
 mod post_quantum_tx;
 mod signing;
 mod status;
+mod sync;
 mod transfer;
 mod xudt;
 
@@ -122,6 +123,7 @@ pub use signing::{
 pub use status::{
     TransactionStatusError, TransactionStatusReport, TransactionStatusSource, transaction_status,
 };
+pub use sync::{SyncError, SyncProgress, node_sync_progress, sync_percent};
 pub use transfer::{
     PreparedTransfer, SendAllRequest, TransferError, TransferRequest,
     prepare_acp_creation_selected, prepare_multisig_funding, prepare_post_quantum_transfer,

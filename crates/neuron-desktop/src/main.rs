@@ -15,9 +15,10 @@ use neuron_core::{
     DiscoveryOptions, DiscoveryReport, FeeQuote, IndexerAddressSource, OfflinePlainReview,
     OfflinePlainTransferPackage, OfflinePostQuantumPackage, OfflinePostQuantumReview,
     OfflineSignedPlainTransfer, OfflineSignedTokenTransfer, OfflineTokenReview,
-    OfflineTokenStandard, OfflineTokenTransferPackage, RecoveryRequirement,
+    OfflineTokenStandard, OfflineTokenTransferPackage, RecoveryRequirement, SyncProgress,
     TransactionStatusSource, acp_address_for_standard, fee_quote, merge_account_dao,
-    merge_account_history, merge_account_inventories, parse_token_amount, transaction_status,
+    merge_account_history, merge_account_inventories, node_sync_progress, parse_token_amount,
+    transaction_status,
 };
 use neuron_journal::{CellProtection, Journal, JournalRecord, ProtectedCell};
 use zeroize::Zeroizing;
@@ -193,6 +194,8 @@ struct AppView {
     account_dao: Option<AccountDaoPositions>,
     discovery: Option<DiscoveryReport>,
     journal: Vec<JournalRecord>,
+    sync_progress: Option<SyncProgress>,
+    sync_polling: bool,
     journal_request_id: u64,
     request_id: u64,
     _subscriptions: Vec<Subscription>,
@@ -634,6 +637,52 @@ impl AppView {
                         }
                     }
                     Err(error) => view.status = format!("Could not plan transfer: {error}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn refresh_sync_now(&mut self, cx: &mut Context<Self>) {
+        let node_url = self.node_url.read(cx).value().to_string();
+        if node_url.trim().is_empty() {
+            self.status = "Enter a full-node RPC URL first.".into();
+            cx.notify();
+            return;
+        }
+        let network = self.network;
+        let work = cx
+            .background_executor()
+            .spawn(async move { node_sync_progress(&node_url, network) });
+        cx.spawn(async move |view, cx| {
+            let result = work.await;
+            let _ = view.update(cx, |view, cx| {
+                match result {
+                    Ok(progress) => {
+                        view.status = if progress.synced {
+                            format!(
+                                "Node is synced at block {} (indexer tip {}).",
+                                progress.tip_number,
+                                progress
+                                    .indexer_tip
+                                    .map(|tip| tip.to_string())
+                                    .unwrap_or_else(|| "unavailable".into())
+                            )
+                        } else {
+                            format!(
+                                "Node is syncing: {}% · {} blocks behind · indexer {}.",
+                                progress.percent,
+                                progress.blocks_behind,
+                                progress
+                                    .indexer_tip
+                                    .map(|tip| tip.to_string())
+                                    .unwrap_or_else(|| "unavailable".into())
+                            )
+                        };
+                        view.sync_progress = Some(progress);
+                    }
+                    Err(error) => view.status = format!("Could not read node sync state: {error}"),
                 }
                 cx.notify();
             });
@@ -3161,6 +3210,40 @@ impl AppView {
 
 impl Render for AppView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.sync_polling {
+            self.sync_polling = true;
+            cx.spawn(async move |view, cx| {
+                loop {
+                    let target = view
+                        .update(cx, |view, cx| {
+                            (view.node_url.read(cx).value().to_string(), view.network)
+                        })
+                        .ok();
+                    let Some((node_url, network)) = target else {
+                        break;
+                    };
+                    if !node_url.trim().is_empty() {
+                        let result = cx
+                            .background_executor()
+                            .spawn(async move { node_sync_progress(&node_url, network) })
+                            .await;
+                        if view
+                            .update(cx, |view, cx| {
+                                view.sync_progress = result.ok();
+                                cx.notify();
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_secs(20))
+                        .await;
+                }
+            })
+            .detach();
+        }
         let sidebar = render_sidebar(self, cx);
         let content = match self.section {
             Section::Overview => render_overview(self, cx),
@@ -3198,6 +3281,7 @@ impl Render for AppView {
                 h_flex()
                     .gap_2()
                     .items_center()
+                    .child(sync_pill(self, cx))
                     .child(pill(self.network_name(), self.network_tone(), cx))
                     .child(
                         Button::new("header-theme")
@@ -3260,6 +3344,42 @@ impl Render for AppView {
                     ),
             )
     }
+}
+
+fn sync_pill(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement {
+    let (label, tone) = match &view.sync_progress {
+        Some(progress) if progress.synced => {
+            (format!("Synced {}%", progress.percent), Tone::Success)
+        }
+        Some(progress) => (
+            format!(
+                "Syncing {}% · {} behind",
+                progress.percent,
+                format_shannons(progress.blocks_behind)
+            ),
+            Tone::Warning,
+        ),
+        None => ("Sync unknown".to_owned(), Tone::Neutral),
+    };
+    let (background, foreground) = tone_colors(tone, cx);
+    h_flex()
+        .id("header-sync")
+        .gap_2()
+        .items_center()
+        .px_3()
+        .py_1()
+        .rounded(px(999.0))
+        .bg(background)
+        .cursor_pointer()
+        .on_click(cx.listener(|view, _, _, cx| view.refresh_sync_now(cx)))
+        .child(div().size(px(7.0)).rounded(px(999.0)).bg(foreground))
+        .child(
+            Label::new(label)
+                .text_xs()
+                .text_color(foreground)
+                .font_family(cx.theme().mono_font_family.clone()),
+        )
+        .into_any_element()
 }
 
 fn render_sidebar(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement {
@@ -4675,6 +4795,39 @@ fn render_send(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement {
             ]))
             .into_any_element(),
     ];
+    if let Some(progress) = view
+        .sync_progress
+        .as_ref()
+        .filter(|progress| !progress.synced)
+    {
+        {
+            quick.insert(
+                0,
+                h_flex()
+                    .gap_3()
+                    .items_center()
+                    .p_3()
+                    .rounded(cx.theme().radius)
+                    .bg(cx.theme().warning.opacity(0.12))
+                    .border_1()
+                    .border_color(cx.theme().warning.opacity(0.35))
+                    .child(
+                        div()
+                            .text_color(cx.theme().warning)
+                            .child(AssetIcon::TriangleAlert),
+                    )
+                    .child(muted(
+                        cx,
+                        format!(
+                            "The selected node is still syncing ({}%, {} blocks behind). Balances, cell selection, and sends may be incomplete.",
+                            progress.percent,
+                            format_shannons(progress.blocks_behind)
+                        ),
+                    ))
+                    .into_any_element(),
+            );
+        }
+    }
     if let Some(plan) = &view.quick_plan {
         quick.push(inset(
             "quick-send-review",
@@ -6112,6 +6265,78 @@ fn render_settings(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement 
                 .into_any_element(),
         );
     }
+    match &view.sync_progress {
+        Some(progress) => {
+            networks.push(inset(
+                "settings-sync",
+                cx,
+                vec![
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(pill(
+                            if progress.synced {
+                                format!("synced {}%", progress.percent)
+                            } else {
+                                format!("syncing {}%", progress.percent)
+                            },
+                            if progress.synced {
+                                Tone::Success
+                            } else {
+                                Tone::Warning
+                            },
+                            cx,
+                        ))
+                        .child(mono_value(
+                            format!(
+                                "tip {} / best known {}",
+                                format_shannons(progress.tip_number),
+                                format_shannons(progress.best_known_block_number)
+                            ),
+                            cx,
+                        ))
+                        .into_any_element(),
+                    kv_row(
+                        "settings-sync-indexer",
+                        "Indexer tip",
+                        progress
+                            .indexer_tip
+                            .map(format_shannons)
+                            .unwrap_or_else(|| "unavailable".into()),
+                        cx,
+                    ),
+                    kv_row(
+                        "settings-sync-lag",
+                        "Indexer lag",
+                        progress
+                            .indexer_lag
+                            .map(|lag| format!("{} blocks", format_shannons(lag)))
+                            .unwrap_or_else(|| "unknown".into()),
+                        cx,
+                    ),
+                    kv_row(
+                        "settings-sync-ibd",
+                        "Initial block download",
+                        if progress.ibd { "yes" } else { "no" }.to_owned(),
+                        cx,
+                    ),
+                ],
+            ));
+        }
+        None => networks.push(
+            h_flex()
+                .gap_2()
+                .items_center()
+                .child(
+                    Button::new("settings-sync-check")
+                        .icon(AssetIcon::RefreshCw)
+                        .label("Check node sync")
+                        .on_click(cx.listener(|view, _, _, cx| view.refresh_sync_now(cx))),
+                )
+                .child(muted(cx, "Reads get_sync_state from the configured node."))
+                .into_any_element(),
+        ),
+    }
     networks.push(muted(
         cx,
         "Stored per network; Reset restores the built-in URL for the selected network.",
@@ -6655,6 +6880,8 @@ fn main() {
                         account_dao: None,
                         discovery: None,
                         journal: Vec::new(),
+                        sync_progress: None,
+                        sync_polling: false,
                         journal_request_id: 0,
                         request_id: 0,
                         _subscriptions: subscriptions,
