@@ -16,12 +16,6 @@ pub fn import_testnet_mnemonic(
     ))
 }
 
-/// Generate a new Neuron-compatible phrase without placing it in desktop UI state.
-pub fn generate_testnet_mnemonic(path: &Path, password: &str) -> Result<AccountDescriptor, String> {
-    let phrase = neuron_vault::generate_phrase().map_err(|error| error.to_string())?;
-    import_testnet_mnemonic(path, &phrase, password)
-}
-
 /// Restore an independent post-quantum key from an existing offline backup.
 pub fn import_testnet_post_quantum_key(
     path: &Path,
@@ -104,25 +98,6 @@ mod tests {
         let path = temp.path().join("wallet.json");
         assert!(import_testnet_mnemonic(&path, "invalid phrase", "long test password").is_err());
         assert!(!path.exists());
-    }
-
-    #[test]
-    fn generated_mnemonic_vault_recovers_same_public_account() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("generated.json");
-        let descriptor = generate_testnet_mnemonic(&path, "long test password").unwrap();
-        let phrase = neuron_vault::unlock(&path, "long test password").unwrap();
-        assert_eq!(phrase.split_whitespace().count(), 24);
-        let recovered = NeuronAccount::from_mnemonic(&phrase).unwrap();
-        assert_eq!(
-            descriptor.to_json().unwrap(),
-            AccountDescriptor::neuron(&recovered, DescriptorNetwork::Testnet)
-                .to_json()
-                .unwrap()
-        );
-        let before = std::fs::read(&path).unwrap();
-        assert!(generate_testnet_mnemonic(&path, "long test password").is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 
     #[test]
