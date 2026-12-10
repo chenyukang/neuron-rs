@@ -49,6 +49,10 @@ icon set, and a light/dark switch. Send keeps plan, review/sign, and submit
 steps grouped per asset type. Every control from the previous single-page
 layout is still reachable; the layout compiles and lints but has not been
 inspected interactively.
+- Fixed network preset selection: presets are validated by genesis hash and
+  stored under the detected network, switching the wallet network only when no
+  account is bound; a mismatched stored URL now shows a red pill. The earlier
+  behavior saved a mainnet URL into the testnet slot without changing labels.
 - Added a node sync read (`node-sync` CLI, desktop header pill polling every
   20s, Settings → Network detail, and a Send warning). The percentage is
   `tip / best known` from the remote node's `get_sync_state`; unlike the
