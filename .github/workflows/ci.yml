@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 jobs:
-  desktop-and-core:
+  core-and-cli:
     strategy:
       fail-fast: false
       matrix:
@@ -18,21 +18,26 @@ jobs:
       CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@v4
-      - name: Install Linux desktop build dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc g++ clang libfontconfig-dev libwayland-dev libwebkit2gtk-4.1-dev libxkbcommon-x11-dev libx11-xcb-dev libssl-dev libzstd-dev libasound2-dev vulkan-validationlayers libvulkan1
-      - name: Install macOS Metal toolchain
-        if: runner.os == 'macOS'
-        run: xcodebuild -downloadComponent MetalToolchain
       - name: Check formatting
         if: matrix.os == 'macos-15'
         run: cargo fmt --all -- --check
       - name: Test workspace
         run: cargo test --workspace --locked
-      - name: Build desktop
-        run: cargo build -p neuron-desktop --locked
       - name: Lint workspace
         if: matrix.os == 'macos-15'
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  nsh-app:
+    # The Native Shell app is a standalone crate (apps/neuron-nsh); it is built
+    # on macOS only for now, with the AppKit backend.
+    runs-on: macos-15
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test the nsh app
+        working-directory: apps/neuron-nsh
+        run: cargo test --locked
+      - name: Build the nsh app
+        working-directory: apps/neuron-nsh
+        run: cargo build --locked

@@ -2299,6 +2299,44 @@ pub fn App() -> impl IntoElement {
         });
     };
 
+    let forget_account = move || {
+        let path = descriptor_path.get();
+        let mut paths = descriptors.get();
+        paths.retain(|candidate| candidate != &path);
+        descriptors.set(paths.clone());
+        if let Some(next) = paths.first().cloned() {
+            match descriptor_address(&next) {
+                Ok(new_address) => {
+                    descriptor_path.set(next);
+                    address.set(new_address);
+                    descriptor_index.set(0);
+                    persist_accounts();
+                    status.set("Saved account forgotten.".to_owned());
+                    return;
+                }
+                Err(error) => status.set(format!("Could not read the next descriptor: {error}")),
+            }
+        } else {
+            address.set(String::new());
+            descriptor_path.set(String::new());
+            descriptor_index.set(0);
+            persist_accounts();
+            status.set("Saved account forgotten; no accounts left.".to_owned());
+        }
+    };
+
+    let reset_node = move || {
+        node.set("https://testnet.ckb.dev".to_owned());
+        let settings = SavedSettings {
+            node: Some(node.get()),
+            descriptor: Some(descriptor_path.get()),
+            descriptors: descriptors.get(),
+            descriptor_index: descriptor_index.get(),
+        };
+        let _ = save_settings(&settings);
+        status.set("Node URL reset to the testnet default.".to_owned());
+    };
+
     let manage_accounts = move || page.set(ACCOUNTS_PAGE);
 
     refresh_sync();
@@ -2477,6 +2515,7 @@ pub fn App() -> impl IntoElement {
                             backup_result,
                             check_backup_action.clone(),
                             node,
+                            reset_node.clone(),
                         )))
                         .child(when(move || page.get() == ACCOUNTS_PAGE, move || {
                             let load = load_descriptor.clone();
@@ -2491,6 +2530,7 @@ pub fn App() -> impl IntoElement {
                                 load,
                                 scan,
                                 switch,
+                                forget_account.clone(),
                             )
                         }))
                         .child(when(move || page.get() == OFFLINE_PAGE, move || {
@@ -3261,6 +3301,7 @@ fn accounts_page(
     load: impl Fn() + Clone + 'static,
     scan: impl Fn() + Clone + 'static,
     switch: impl Fn(usize) + Clone + 'static,
+    forget: impl Fn() + 'static,
 ) -> View {
     let load_button = load.clone();
     let scan_button = scan.clone();
@@ -3289,7 +3330,8 @@ fn accounts_page(
                 .flex_row()
                 .gap(px(8.0))
                 .child(primary_button("Load descriptor", move || load_button()))
-                .child(secondary_button("Scan account", move || scan_button())),
+                .child(secondary_button("Scan account", move || scan_button()))
+                .child(secondary_button("Forget account", forget)),
         )
         .child(rows)
         .child(muted(move || {
@@ -3394,6 +3436,7 @@ fn settings_page(
     backup_result: Signal<String>,
     check_backup: impl Fn() + 'static,
     node_signal: Signal<String>,
+    reset_node: impl Fn() + 'static,
 ) -> View {
     view()
         .gap(px(12.0))
@@ -3483,6 +3526,7 @@ fn settings_page(
                         .flex_row()
                         .gap(px(8.0))
                         .child(primary_button("Save settings", save))
+                        .child(secondary_button("Reset URL", reset_node))
                         .child(muted("Node and descriptor path persist for this app.")),
                 )
                 .child(muted("The node can see every address you query. Network is testnet.")),
