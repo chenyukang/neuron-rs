@@ -31,6 +31,7 @@ fn page_title(page: usize) -> &'static str {
         8 => "Import a Wallet",
         9 => "Messages",
         10 => "Post-quantum",
+        11 => "Offline packages",
         _ => "Neuron",
     }
 }
@@ -413,6 +414,15 @@ pub fn App() -> impl IntoElement {
     let pq_plan = signal(String::new());
     let pq_hash = signal(String::new());
     let pending_pq = stored(Option::<PreparedTransfer>::None);
+    let plain_pkg_path = signal(String::new());
+    let plain_signed_path = signal(String::new());
+    let plain_pkg_text = signal(String::new());
+    let token_pkg_path = signal(String::new());
+    let token_signed_path = signal(String::new());
+    let token_pkg_text = signal(String::new());
+    let pq_pkg_path = signal(String::new());
+    let pq_signed_path = signal(String::new());
+    let pq_pkg_text = signal(String::new());
 
     let refresh_balance = move || {
         let watch = address.get();
@@ -1953,6 +1963,184 @@ pub fn App() -> impl IntoElement {
         });
     };
 
+    let plain_pkg_plan = move || {
+        let watch = address.get();
+        let url = node.get();
+        let to = receiver.get();
+        let path = plain_pkg_path.get();
+        let Some(amount_shannons) = parse_ckb(&amount.get()) else {
+            plain_pkg_text.set("Enter a CKB amount.".to_owned());
+            return;
+        };
+        if watch.is_empty() || to.is_empty() || path.is_empty() || busy.get() {
+            plain_pkg_text.set("Fill in the receiver, amount, and output path.".to_owned());
+            return;
+        }
+        let selected = selected_cells.get();
+        let rate = fee_rate.get().parse::<u64>().unwrap_or(1_000);
+        busy.set(true);
+        spawn(async move {
+            let joined = blocking(move || {
+                plan_plain_package(&url, &watch, &to, amount_shannons, rate, &selected, &path)
+            })
+            .await;
+            busy.set(false);
+            match joined {
+                Ok(Ok(review)) => plain_pkg_text.set(review),
+                Ok(Err(error)) => plain_pkg_text.set(format!("Could not plan: {error}")),
+                Err(error) => plain_pkg_text.set(format!("Could not plan: {error}")),
+            }
+        });
+    };
+
+    let plain_pkg_verify = move || {
+        let path = plain_pkg_path.get();
+        match verify_plain_package(&path) {
+            Ok(text) => plain_pkg_text.set(text),
+            Err(error) => plain_pkg_text.set(format!("Could not verify: {error}")),
+        }
+    };
+
+    let plain_pkg_sign = move || {
+        let unsigned = plain_pkg_path.get();
+        let output = plain_signed_path.get();
+        match sign_plain_package(&unsigned, &vault_path.get(), &vault_password.get(), &output) {
+            Ok(text) => plain_pkg_text.set(text),
+            Err(error) => plain_pkg_text.set(format!("Could not sign: {error}")),
+        }
+    };
+
+    let plain_pkg_submit = move || {
+        let path = plain_signed_path.get();
+        let url = node.get();
+        spawn(async move {
+            let joined = blocking(move || submit_plain_package(&path, &url)).await;
+            match joined {
+                Ok(Ok(hash)) => plain_pkg_text.set(format!("submitted {hash}")),
+                Ok(Err(error)) => plain_pkg_text.set(format!("Could not submit: {error}")),
+                Err(error) => plain_pkg_text.set(format!("Could not submit: {error}")),
+            }
+        });
+    };
+
+    let token_pkg_plan = move || {
+        let watch = address.get();
+        let url = node.get();
+        let path = token_pkg_path.get();
+        let Ok(amount) = token_amount.get().trim().parse::<u128>() else {
+            token_pkg_text.set("Token units must be an unsigned integer.".to_owned());
+            return;
+        };
+        if watch.is_empty() || token_receiver.get().is_empty() || path.is_empty() || busy.get() {
+            token_pkg_text.set("Fill in the receiver, units, and output path.".to_owned());
+            return;
+        }
+        let standard = token_standard.get();
+        let args = token_args.get();
+        let to = token_receiver.get();
+        busy.set(true);
+        spawn(async move {
+            let joined = blocking(move || {
+                plan_token_package(&url, standard, &args, &watch, &to, amount, 1_000, &path)
+            })
+            .await;
+            busy.set(false);
+            match joined {
+                Ok(Ok(review)) => token_pkg_text.set(review),
+                Ok(Err(error)) => token_pkg_text.set(format!("Could not plan: {error}")),
+                Err(error) => token_pkg_text.set(format!("Could not plan: {error}")),
+            }
+        });
+    };
+
+    let token_pkg_verify = move || {
+        let path = token_pkg_path.get();
+        match verify_token_package(&path) {
+            Ok(text) => token_pkg_text.set(text),
+            Err(error) => token_pkg_text.set(format!("Could not verify: {error}")),
+        }
+    };
+
+    let token_pkg_sign = move || {
+        let unsigned = token_pkg_path.get();
+        let output = token_signed_path.get();
+        match sign_token_package(&unsigned, &vault_path.get(), &vault_password.get(), &output) {
+            Ok(text) => token_pkg_text.set(text),
+            Err(error) => token_pkg_text.set(format!("Could not sign: {error}")),
+        }
+    };
+
+    let token_pkg_submit = move || {
+        let path = token_signed_path.get();
+        let url = node.get();
+        spawn(async move {
+            let joined = blocking(move || submit_token_package(&path, &url)).await;
+            match joined {
+                Ok(Ok(hash)) => token_pkg_text.set(format!("submitted {hash}")),
+                Ok(Err(error)) => token_pkg_text.set(format!("Could not submit: {error}")),
+                Err(error) => token_pkg_text.set(format!("Could not submit: {error}")),
+            }
+        });
+    };
+
+    let pq_pkg_plan = move || {
+        let watch = pq_address.get();
+        let url = node.get();
+        let path = pq_pkg_path.get();
+        let Some(amount_shannons) = parse_ckb(&pq_amount.get()) else {
+            pq_pkg_text.set("Enter a CKB amount.".to_owned());
+            return;
+        };
+        if watch.is_empty() || pq_receiver.get().is_empty() || path.is_empty() || busy.get() {
+            pq_pkg_text.set("Create a PQ account, then fill the receiver and output path.".to_owned());
+            return;
+        }
+        let to = pq_receiver.get();
+        busy.set(true);
+        spawn(async move {
+            let joined = blocking(move || {
+                plan_pq_package(&url, &watch, &to, amount_shannons, 1_000, &path)
+            })
+            .await;
+            busy.set(false);
+            match joined {
+                Ok(Ok(review)) => pq_pkg_text.set(review),
+                Ok(Err(error)) => pq_pkg_text.set(format!("Could not plan: {error}")),
+                Err(error) => pq_pkg_text.set(format!("Could not plan: {error}")),
+            }
+        });
+    };
+
+    let pq_pkg_verify = move || {
+        let path = pq_pkg_path.get();
+        match verify_pq_package(&path) {
+            Ok(text) => pq_pkg_text.set(text),
+            Err(error) => pq_pkg_text.set(format!("Could not verify: {error}")),
+        }
+    };
+
+    let pq_pkg_sign = move || {
+        let unsigned = pq_pkg_path.get();
+        let output = pq_signed_path.get();
+        match sign_pq_package(&unsigned, &pq_vault_path.get(), &pq_password.get(), &output) {
+            Ok(text) => pq_pkg_text.set(text),
+            Err(error) => pq_pkg_text.set(format!("Could not sign: {error}")),
+        }
+    };
+
+    let pq_pkg_submit = move || {
+        let path = pq_signed_path.get();
+        let url = node.get();
+        spawn(async move {
+            let joined = blocking(move || submit_pq_package(&path, &url)).await;
+            match joined {
+                Ok(Ok(hash)) => pq_pkg_text.set(format!("submitted {hash}")),
+                Ok(Err(error)) => pq_pkg_text.set(format!("Could not submit: {error}")),
+                Err(error) => pq_pkg_text.set(format!("Could not submit: {error}")),
+            }
+        });
+    };
+
     let manage_accounts = move || page.set(ACCOUNTS_PAGE);
 
     refresh_sync();
@@ -2116,6 +2304,7 @@ pub fn App() -> impl IntoElement {
                             use_baseline.clone(),
                             move || page.set(MESSAGES_PAGE),
                             move || page.set(PQ_PAGE),
+                            move || page.set(OFFLINE_PAGE),
                         )))
                         .child(when(move || page.get() == ACCOUNTS_PAGE, move || {
                             let load = load_descriptor.clone();
@@ -2131,6 +2320,31 @@ pub fn App() -> impl IntoElement {
                                 scan,
                                 switch,
                             )
+                        }))
+                        .child(when(move || page.get() == OFFLINE_PAGE, move || {
+                            offline_page(OfflineActions {
+                                plain_path: plain_pkg_path,
+                                plain_signed: plain_signed_path,
+                                plain_text: plain_pkg_text,
+                                token_path: token_pkg_path,
+                                token_signed: token_signed_path,
+                                token_text: token_pkg_text,
+                                pq_path: pq_pkg_path,
+                                pq_signed: pq_signed_path,
+                                pq_text: pq_pkg_text,
+                                plain_plan: std::rc::Rc::new(plain_pkg_plan.clone()),
+                                plain_verify: std::rc::Rc::new(plain_pkg_verify.clone()),
+                                plain_sign: std::rc::Rc::new(plain_pkg_sign.clone()),
+                                plain_submit: std::rc::Rc::new(plain_pkg_submit.clone()),
+                                token_plan: std::rc::Rc::new(token_pkg_plan.clone()),
+                                token_verify: std::rc::Rc::new(token_pkg_verify.clone()),
+                                token_sign: std::rc::Rc::new(token_pkg_sign.clone()),
+                                token_submit: std::rc::Rc::new(token_pkg_submit.clone()),
+                                pq_plan: std::rc::Rc::new(pq_pkg_plan.clone()),
+                                pq_verify: std::rc::Rc::new(pq_pkg_verify.clone()),
+                                pq_sign: std::rc::Rc::new(pq_pkg_sign.clone()),
+                                pq_submit: std::rc::Rc::new(pq_pkg_submit.clone()),
+                            })
                         }))
                         .child(when(move || page.get() == PQ_PAGE, move || {
                             let generate = pq_generate.clone();
@@ -2579,6 +2793,105 @@ fn assets_page(
         )
 }
 
+struct OfflineActions {
+    plain_path: Signal<String>,
+    plain_signed: Signal<String>,
+    plain_text: Signal<String>,
+    token_path: Signal<String>,
+    token_signed: Signal<String>,
+    token_text: Signal<String>,
+    pq_path: Signal<String>,
+    pq_signed: Signal<String>,
+    pq_text: Signal<String>,
+    plain_plan: std::rc::Rc<dyn Fn()>,
+    plain_verify: std::rc::Rc<dyn Fn()>,
+    plain_sign: std::rc::Rc<dyn Fn()>,
+    plain_submit: std::rc::Rc<dyn Fn()>,
+    token_plan: std::rc::Rc<dyn Fn()>,
+    token_verify: std::rc::Rc<dyn Fn()>,
+    token_sign: std::rc::Rc<dyn Fn()>,
+    token_submit: std::rc::Rc<dyn Fn()>,
+    pq_plan: std::rc::Rc<dyn Fn()>,
+    pq_verify: std::rc::Rc<dyn Fn()>,
+    pq_sign: std::rc::Rc<dyn Fn()>,
+    pq_submit: std::rc::Rc<dyn Fn()>,
+}
+
+fn package_card(
+    title: &'static str,
+    unsigned: Signal<String>,
+    signed: Signal<String>,
+    text: Signal<String>,
+    plan: std::rc::Rc<dyn Fn()>,
+    verify: std::rc::Rc<dyn Fn()>,
+    sign: std::rc::Rc<dyn Fn()>,
+    submit: std::rc::Rc<dyn Fn()>,
+    unsigned_hint: &'static str,
+    signed_hint: &'static str,
+) -> View {
+    card()
+        .child(body(title))
+        .child(field(unsigned, unsigned_hint))
+        .child(field(signed, signed_hint))
+        .child(
+            view()
+                .flex_row()
+                .gap(px(8.0))
+                .child(primary_button("Plan", move || plan()))
+                .child(secondary_button("Verify", move || verify()))
+                .child(secondary_button("Sign", move || sign()))
+                .child(secondary_button("Submit", move || submit())),
+        )
+        .child(mono(move || text.get()))
+}
+
+fn offline_page(actions: OfflineActions) -> View {
+    view()
+        .gap(px(12.0))
+        .child(
+            card()
+                .child(muted(
+                    "Plan in memory, write an unsigned package, verify it, sign it with a vault, then submit the signed file. Plain and token packages use the vault on the Send page; the PQ package uses the PQ vault.",
+                )),
+        )
+        .child(package_card(
+            "Plain CKB package",
+            actions.plain_path,
+            actions.plain_signed,
+            actions.plain_text,
+            actions.plain_plan,
+            actions.plain_verify,
+            actions.plain_sign,
+            actions.plain_submit,
+            "Unsigned package path",
+            "Signed package path",
+        ))
+        .child(package_card(
+            "Token package",
+            actions.token_path,
+            actions.token_signed,
+            actions.token_text,
+            actions.token_plan,
+            actions.token_verify,
+            actions.token_sign,
+            actions.token_submit,
+            "Unsigned token package path",
+            "Signed token package path",
+        ))
+        .child(package_card(
+            "Post-quantum package",
+            actions.pq_path,
+            actions.pq_signed,
+            actions.pq_text,
+            actions.pq_plan,
+            actions.pq_verify,
+            actions.pq_sign,
+            actions.pq_submit,
+            "Unsigned PQ package path",
+            "Signed PQ package path",
+        ))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn pq_page(
     pq_vault_path: Signal<String>,
@@ -2843,6 +3156,7 @@ fn settings_page(
     use_baseline: impl Fn() + 'static,
     open_messages: impl Fn() + 'static,
     open_pq: impl Fn() + 'static,
+    open_offline: impl Fn() + 'static,
 ) -> View {
     view()
         .gap(px(12.0))
@@ -2871,7 +3185,8 @@ fn settings_page(
                 }))
                 .child(secondary_button("Switch appearance", toggle_theme))
                 .child(secondary_button("Sign / verify message", open_messages))
-                .child(secondary_button("Post-quantum account", open_pq)),
+                .child(secondary_button("Post-quantum account", open_pq))
+                .child(secondary_button("Offline packages", open_offline)),
         )
         .child(
             card()
@@ -3066,6 +3381,7 @@ const ACCOUNTS_PAGE: usize = 7;
 const IMPORT_PAGE: usize = 8;
 const MESSAGES_PAGE: usize = 9;
 const PQ_PAGE: usize = 10;
+const OFFLINE_PAGE: usize = 11;
 
 fn password_ok(password: &str) -> bool {
     if password.len() < 8 || password.len() > 128 {
@@ -3349,6 +3665,275 @@ fn sign_and_send(
     }
     .map_err(|error| error.to_string())?;
     submit_signed(signed.transaction, node_url)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn plan_plain_package(
+    node_url: &str,
+    sender: &str,
+    receiver: &str,
+    amount_shannons: u64,
+    fee_rate: u64,
+    selected: &[ckb_types::packed::OutPoint],
+    output: &str,
+) -> Result<String, String> {
+    let excluded = neuron_journal::CellProtection::open_local()
+        .and_then(|protection| protection.excluded_outpoints("testnet"))
+        .map_err(|error| error.to_string())?;
+    let prepared = neuron_core::prepare_transfer_selected(
+        &TransferRequest {
+            node_url,
+            network: NETWORK,
+            sender,
+            receiver,
+            amount_shannons,
+            fee_rate,
+            max_fee_shannons: 100_000_000,
+        },
+        &excluded,
+        selected,
+    )
+    .map_err(|error| error.to_string())?;
+    let package = neuron_core::create_offline_plain_package(
+        &prepared,
+        DescriptorNetwork::Testnet,
+        sender,
+        receiver,
+        Branch::Receiving,
+        0,
+        amount_shannons,
+        node_url,
+    )
+    .map_err(|error| error.to_string())?;
+    let review = package.review().map_err(|error| error.to_string())?;
+    write_json(output, &package)?;
+    Ok(format!(
+        "plain package {} · amount {} CKB · fee {} · {:#x}",
+        output,
+        dump_ckb(review.amount_shannons),
+        review.fee_shannons,
+        review.transaction_hash
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn plan_token_package(
+    node_url: &str,
+    standard: usize,
+    type_args: &str,
+    sender: &str,
+    receiver: &str,
+    amount: u128,
+    fee_rate: u64,
+    output: &str,
+) -> Result<String, String> {
+    let request = neuron_core::XudtTransferRequest {
+        node_url,
+        network: NETWORK,
+        sender,
+        receiver,
+        type_args,
+        amount,
+        fee_rate,
+        max_fee_shannons: 100_000_000,
+        max_cells: 10_000,
+    };
+    let prepared = if standard == 0 {
+        neuron_core::prepare_basic_sudt_transfer(&request)
+    } else {
+        neuron_core::prepare_basic_xudt_transfer(&request)
+    }
+    .map_err(|error| error.to_string())?;
+    let token_standard = if standard == 0 {
+        neuron_core::OfflineTokenStandard::Sudt
+    } else {
+        neuron_core::OfflineTokenStandard::Xudt
+    };
+    let package = neuron_core::create_offline_token_package(
+        &prepared,
+        token_standard,
+        DescriptorNetwork::Testnet,
+        type_args,
+        sender,
+        receiver,
+        Branch::Receiving,
+        0,
+        amount,
+        fee_rate,
+        node_url,
+    )
+    .map_err(|error| error.to_string())?;
+    let review = package.review().map_err(|error| error.to_string())?;
+    write_json(output, &package)?;
+    Ok(format!(
+        "token package {} · {} units · fee {} · {:#x}",
+        output, review.amount, review.fee_shannons, review.transaction_hash
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn plan_pq_package(
+    node_url: &str,
+    sender: &str,
+    receiver: &str,
+    amount_shannons: u64,
+    fee_rate: u64,
+    output: &str,
+) -> Result<String, String> {
+    let excluded = neuron_journal::CellProtection::open_local()
+        .and_then(|protection| protection.excluded_outpoints("testnet"))
+        .map_err(|error| error.to_string())?;
+    let prepared = neuron_core::prepare_post_quantum_transfer_excluding(
+        &TransferRequest {
+            node_url,
+            network: NETWORK,
+            sender,
+            receiver,
+            amount_shannons,
+            fee_rate,
+            max_fee_shannons: 100_000_000,
+        },
+        &excluded,
+    )
+    .map_err(|error| error.to_string())?;
+    let package = neuron_core::create_offline_post_quantum_package(
+        &prepared,
+        DescriptorNetwork::Testnet,
+        sender,
+        receiver,
+        amount_shannons,
+        node_url,
+    )
+    .map_err(|error| error.to_string())?;
+    let review = package.review().map_err(|error| error.to_string())?;
+    write_json(output, &package)?;
+    Ok(format!(
+        "PQ package {} · amount {} CKB · fee {} · {:#x}",
+        output,
+        dump_ckb(review.amount_shannons),
+        review.fee_shannons,
+        review.transaction_hash
+    ))
+}
+
+fn verify_plain_package(path: &str) -> Result<String, String> {
+    let package: neuron_core::OfflinePlainTransferPackage = read_json(path)?;
+    let review = package.review().map_err(|error| error.to_string())?;
+    Ok(format!(
+        "plain review · {} → {} · {} CKB · fee {} · {:#x}",
+        short(&review.sender, 10, 8),
+        short(&review.receiver, 10, 8),
+        dump_ckb(review.amount_shannons),
+        review.fee_shannons,
+        review.transaction_hash
+    ))
+}
+
+fn verify_token_package(path: &str) -> Result<String, String> {
+    let package: neuron_core::OfflineTokenTransferPackage = read_json(path)?;
+    let review = package.review().map_err(|error| error.to_string())?;
+    Ok(format!(
+        "token review · {} → {} · {} units · fee {} · {:#x}",
+        short(&review.sender, 10, 8),
+        short(&review.receiver, 10, 8),
+        review.amount,
+        review.fee_shannons,
+        review.transaction_hash
+    ))
+}
+
+fn verify_pq_package(path: &str) -> Result<String, String> {
+    let package: neuron_core::OfflinePostQuantumPackage = read_json(path)?;
+    let review = package.review().map_err(|error| error.to_string())?;
+    Ok(format!(
+        "PQ review · {} → {} · {} CKB · fee {} · {:#x} · signed {}",
+        short(&review.sender, 10, 8),
+        short(&review.receiver, 10, 8),
+        dump_ckb(review.amount_shannons),
+        review.fee_shannons,
+        review.transaction_hash,
+        review.signed
+    ))
+}
+
+fn sign_plain_package(unsigned: &str, vault: &str, password: &str, output: &str) -> Result<String, String> {
+    let package: neuron_core::OfflinePlainTransferPackage = read_json(unsigned)?;
+    let signed = match unlock(std::path::Path::new(vault), password) {
+        Ok(phrase) => package.sign_with_mnemonic(&phrase),
+        Err(VaultError::InvalidFormat) => {
+            let master = unlock_neuron_master_key(std::path::Path::new(vault), password)
+                .map_err(|error| error.to_string())?;
+            package.sign_with_master(&master)
+        }
+        Err(error) => return Err(error.to_string()),
+    }
+    .map_err(|error| error.to_string())?;
+    signed.review().map_err(|error| error.to_string())?;
+    write_json(output, &signed)?;
+    Ok(format!("signed plain package {output}"))
+}
+
+fn sign_token_package(unsigned: &str, vault: &str, password: &str, output: &str) -> Result<String, String> {
+    let package: neuron_core::OfflineTokenTransferPackage = read_json(unsigned)?;
+    let signed = match unlock(std::path::Path::new(vault), password) {
+        Ok(phrase) => package.sign_with_mnemonic(&phrase),
+        Err(VaultError::InvalidFormat) => {
+            let master = unlock_neuron_master_key(std::path::Path::new(vault), password)
+                .map_err(|error| error.to_string())?;
+            package.sign_with_master(&master)
+        }
+        Err(error) => return Err(error.to_string()),
+    }
+    .map_err(|error| error.to_string())?;
+    signed.review().map_err(|error| error.to_string())?;
+    write_json(output, &signed)?;
+    Ok(format!("signed token package {output}"))
+}
+
+fn sign_pq_package(unsigned: &str, vault: &str, password: &str, output: &str) -> Result<String, String> {
+    let package: neuron_core::OfflinePostQuantumPackage = read_json(unsigned)?;
+    let secret = neuron_vault::unlock_post_quantum_key(std::path::Path::new(vault), password)
+        .map_err(|error| error.to_string())?;
+    let key = neuron_core::PostQuantumKey::from_secret_bytes(&secret)
+        .map_err(|error| error.to_string())?;
+    let signed = package.sign(&key).map_err(|error| error.to_string())?;
+    signed.review().map_err(|error| error.to_string())?;
+    write_json(output, &signed)?;
+    Ok(format!("signed PQ package {output}"))
+}
+
+fn submit_plain_package(path: &str, node_url: &str) -> Result<String, String> {
+    let signed: neuron_core::OfflineSignedPlainTransfer = read_json(path)?;
+    signed.review().map_err(|error| error.to_string())?;
+    submit_signed(signed.signed_transaction, node_url)
+}
+
+fn submit_token_package(path: &str, node_url: &str) -> Result<String, String> {
+    let signed: neuron_core::OfflineSignedTokenTransfer = read_json(path)?;
+    signed.review().map_err(|error| error.to_string())?;
+    submit_signed(signed.signed_transaction, node_url)
+}
+
+fn submit_pq_package(path: &str, node_url: &str) -> Result<String, String> {
+    let package: neuron_core::OfflinePostQuantumPackage = read_json(path)?;
+    package.review().map_err(|error| error.to_string())?;
+    let transaction = package.signed_transaction().map_err(|error| error.to_string())?;
+    submit_signed(transaction, node_url)
+}
+
+fn write_json<T: serde::Serialize>(path: &str, value: &T) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(value).map_err(|error| error.to_string())?;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .and_then(|mut file| std::io::Write::write_all(&mut file, &bytes))
+        .map_err(|error| error.to_string())
+}
+
+fn read_json<T: serde::de::DeserializeOwned>(path: &str) -> Result<T, String> {
+    let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+    serde_json::from_slice(&bytes).map_err(|error| error.to_string())
 }
 
 /// Validate the signed transaction on the node, journal its hash, broadcast it,
