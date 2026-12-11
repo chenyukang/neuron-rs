@@ -15,6 +15,7 @@ nsh-base = "0.9"
 neuron-core = { path = "../../crates/neuron-core" }
 ckb-sdk = "5"
 ckb-jsonrpc-types = "1"
+ckb-types = "1.1"
 neuron-vault = { path = "../../crates/neuron-vault" }
 neuron-journal = { path = "../../crates/neuron-journal" }
 dirs = "6"

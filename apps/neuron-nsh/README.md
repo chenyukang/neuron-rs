@@ -20,6 +20,13 @@ build Native Shell's dependency tree.
   planner, then signs it with an encrypted vault (mnemonic or imported master
   key), validates it with `estimate_cycles`, records the expected hash in the
   local journal, and broadcasts it on testnet.
+- **Assets** reads sUDT/xUDT balances and every live cell, and lets you
+  Protect/Unprotect a cell (a local spending preference) or select it for the
+  next transfer. Send passes both the protected exclusions and the selected
+  outpoints to the planner.
+- **Accounts** (Settings → Manage accounts) loads public descriptors, keeps a
+  saved list, switches between them, scans both HD branches, and reports the
+  next unused receiving address.
 - History also lists the local transaction journal and can refresh every
   recorded status against the node in one pass.
 - Settings persists the node URL and descriptor path under the local data

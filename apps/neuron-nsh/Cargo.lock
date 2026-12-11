@@ -3425,6 +3425,7 @@ version = "0.1.0"
 dependencies = [
  "ckb-jsonrpc-types",
  "ckb-sdk",
+ "ckb-types",
  "dirs",
  "neuron-core",
  "neuron-journal",
