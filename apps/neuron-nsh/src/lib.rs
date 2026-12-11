@@ -6,6 +6,7 @@
 //! this UI grows a review flow.
 
 use nsh_base::{button, theme};
+use nsh_core::element::desktop::window as app_window;
 use nsh_core::prelude::*;
 use neuron_core::{
     AccountDescriptor, Branch, DescriptorNetwork, IndexerAddressSource, NeuronAccount,
@@ -307,6 +308,14 @@ fn save_settings(settings: &SavedSettings) -> Result<(), String> {
 
 #[component]
 pub fn App() -> impl IntoElement {
+    app_window().id("main").content(shell)
+}
+
+/// The window's content. Native Shell's window model v2 keeps the host window
+/// invisible until the app declares its windows, so `App` mounts this component
+/// inside a `window()` element.
+#[component]
+pub fn Shell() -> impl IntoElement {
     let page = signal(0usize);
     let saved = load_settings();
     let node = signal(
