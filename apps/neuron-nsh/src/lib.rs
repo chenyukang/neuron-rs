@@ -205,6 +205,29 @@ fn card() -> View {
         .border_color(move || theme().border)
 }
 
+fn field_changed(
+    value: Signal<String>,
+    placeholder: impl Into<String>,
+    changed: impl Fn() + 'static,
+) -> Input {
+    nsh_base::input()
+        .flex_1()
+        .h(px(34.0))
+        .px(px(10.0))
+        .text_size(px(13.0))
+        .bg(move || theme().background)
+        .border_1()
+        .border_color(move || theme().input)
+        .rounded(move || theme().radius)
+        .text_color(move || theme().foreground)
+        .placeholder(placeholder.into())
+        .value(move || value.get())
+        .on_change(move |typed: &str| {
+            value.set(typed.to_owned());
+            changed();
+        })
+}
+
 fn field(value: Signal<String>, placeholder: impl Into<String>) -> Input {
     nsh_base::input()
         .flex_1()
@@ -581,6 +604,7 @@ pub fn Shell() -> impl IntoElement {
     let load_path = signal(descriptor_path.get());
     let account_rows = signal(Vec::<String>::new());
     let next_receive = signal(String::new());
+    let next_receive_address = signal(String::new());
     let token_rows = signal(Vec::<TokenRow>::new());
     let cell_rows = signal(Vec::<CellRow>::new());
     let selected_cells = stored(Vec::<ckb_types::packed::OutPoint>::new());
@@ -1146,7 +1170,7 @@ pub fn Shell() -> impl IntoElement {
                     .ok_or("Only Neuron mnemonic accounts scan HD branches")?;
                 let source = IndexerAddressSource::connect(&url, network(), 10)
                     .map_err(|error| error.to_string())?;
-                neuron_core::discover_account(
+                let report = neuron_core::discover_account(
                     &account,
                     &source,
                     network(),
@@ -1155,7 +1179,16 @@ pub fn Shell() -> impl IntoElement {
                         max_addresses_per_branch: 200,
                     },
                 )
-                .map_err(|error| error.to_string())
+                .map_err(|error| error.to_string())?;
+                let next_address = report
+                    .next_receiving_index()
+                    .and_then(|index| {
+                        descriptor
+                            .address_on(network(), Branch::Receiving, index)
+                            .ok()
+                    })
+                    .unwrap_or_default();
+                Ok::<_, String>((report, next_address))
             })
             .await;
             let result = match joined {
@@ -1164,7 +1197,7 @@ pub fn Shell() -> impl IntoElement {
             };
             busy.set(false);
             match result {
-                Ok(report) => {
+                Ok((report, next_address)) => {
                     account_rows.set(
                         report
                             .receiving
@@ -1185,6 +1218,7 @@ pub fn Shell() -> impl IntoElement {
                     if let Some(index) = report.next_receiving_index() {
                         next_receive.set(index.to_string());
                     }
+                    next_receive_address.set(next_address);
                     status.set(format!(
                         "Scan {} · {} used addresses · {} CKB live.",
                         if report.complete() {
@@ -2783,6 +2817,12 @@ pub fn Shell() -> impl IntoElement {
         status.set("Network switched; reads reload for the new network.".to_owned());
     };
 
+    let invalidate_send = move || {
+        plan.set(String::new());
+        signed_hash.set(String::new());
+        pending_plan.with(|slot| slot.take());
+    };
+
     let manage_accounts = move || page.set(ACCOUNTS_PAGE);
 
     refresh_sync();
@@ -2918,6 +2958,7 @@ pub fn Shell() -> impl IntoElement {
                             move || page.set(SEND_PAGE),
                             move || page.set(2),
                             move || page.set(1),
+                            next_receive_address,
                         )))
 
                         .child(when(move || page.get() == 6, move || send_page(
@@ -2942,6 +2983,7 @@ pub fn Shell() -> impl IntoElement {
                             review_token.clone(),
                             send_token.clone(),
                             advanced_open,
+                            invalidate_send.clone(),
                         )))
                         .child(when(move || page.get() == TOKENS_PAGE, move || {
                             let load = tokens_load.clone();
@@ -3194,6 +3236,7 @@ fn overview(
     open_send: impl Fn() + 'static,
     open_dao: impl Fn() + 'static,
     open_history: impl Fn() + 'static,
+    next_receive_address: Signal<String>,
 ) -> View {
     let activities = move || {
         let rows = history.get();
@@ -3348,6 +3391,14 @@ fn overview(
                 .child(body("Receive"))
                 .child(muted("Share this address only after confirming the network and account."))
                 .child(mono(move || address.get()))
+                .child(muted(move || {
+                    let next = next_receive_address.get();
+                    if next.is_empty() {
+                        "Scan the account to derive the next unused receiving address.".to_owned()
+                    } else {
+                        format!("Next unused receiving address: {next}")
+                    }
+                }))
                 .child(
                     view()
                         .flex_row()
@@ -3402,8 +3453,17 @@ fn send_page(
     review_token: impl Fn() + Clone + 'static,
     send_token: impl Fn() + Clone + 'static,
     advanced_open: Signal<bool>,
+    invalidate: impl Fn() + Clone + 'static,
 ) -> View {
     let max_button = review_send_all.clone();
+    let invalid_receiver = invalidate.clone();
+    let invalid_amount = invalidate.clone();
+    let invalid_fee = invalidate.clone();
+    let reset_invalid = invalidate.clone();
+    let preset_1k = reset_invalid.clone();
+    let preset_2k = reset_invalid.clone();
+    let preset_3k = reset_invalid.clone();
+    let reset_all = reset_invalid.clone();
     let review_button = review.clone();
     let send_button = sign_send.clone();
     let token_review_button = review_token.clone();
@@ -3420,13 +3480,21 @@ fn send_page(
                         .flex_1()
                         .gap(px(10.0))
                         .child(body("Send to"))
-                        .child(field(receiver, "Please input receiving address"))
+                        .child(field_changed(
+                            receiver,
+                            "Please input receiving address",
+                            move || invalid_receiver(),
+                        ))
                         .child(
                             view()
                                 .flex_row()
                                 .gap(px(8.0))
                                 .items_end()
-                                .child(view().flex_1().child(field(amount, "Amount (CKB)")))
+                                .child(view().flex_1().child(field_changed(
+                                    amount,
+                                    "Amount (CKB)",
+                                    move || invalid_amount(),
+                                )))
                                 .child(
                                     button()
                                         .items_center()
@@ -3469,10 +3537,23 @@ fn send_page(
                                 .flex_row()
                                 .gap(px(8.0))
                                 .items_end()
-                                .child(view().flex_1().child(field(fee_rate, "shannons/kB")))
-                                .child(secondary_button("1,000", move || fee_rate.set("1000".to_owned())))
-                                .child(secondary_button("2,000", move || fee_rate.set("2000".to_owned())))
-                                .child(secondary_button("3,000", move || fee_rate.set("3000".to_owned()))),
+                                .child(view().flex_1().child(field_changed(
+                                    fee_rate,
+                                    "shannons/kB",
+                                    move || invalid_fee(),
+                                )))
+                                .child(secondary_button("1,000", move || {
+                                    fee_rate.set("1000".to_owned());
+                                    preset_1k();
+                                }))
+                                .child(secondary_button("2,000", move || {
+                                    fee_rate.set("2000".to_owned());
+                                    preset_2k();
+                                }))
+                                .child(secondary_button("3,000", move || {
+                                    fee_rate.set("3000".to_owned());
+                                    preset_3k();
+                                })),
                         )
                         .child(
                             view()
@@ -3496,8 +3577,9 @@ fn send_page(
                                         .child(secondary_button("Reset", move || {
                                             receiver.set(String::new());
                                             amount.set(String::new());
-                                            plan.set(String::new());
-                                            signed_hash.set(String::new());
+                                            description.set(String::new());
+                                            fee_rate.set("1000".to_owned());
+                                            reset_all();
                                         })),
                                 )
                                 .child(
