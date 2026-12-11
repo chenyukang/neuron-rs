@@ -2803,10 +2803,9 @@ pub fn Shell() -> impl IntoElement {
                         .child(muted(move || status.get())),
                 )
                 .child(
-                    view()
+                    scroll()
                         .flex_1()
-                        .p(px(20.0))
-                        .gap(px(12.0))
+                        .child(view().p(px(20.0)).gap(px(12.0))
                         .child(when(move || page.get() == 0, move || overview(
                             address,
                             total,
@@ -3040,6 +3039,7 @@ pub fn Shell() -> impl IntoElement {
                             verify_seed.clone(),
                             finish_wizard.clone(),
                         ))),
+                        ),
                 ),
         )
 }
