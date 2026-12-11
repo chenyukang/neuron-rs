@@ -2712,6 +2712,7 @@ pub fn Shell() -> impl IntoElement {
         let refresh = refresh_balance.clone();
         let load = load_assets.clone();
         let sync = refresh_sync.clone();
+        let history = refresh_history.clone();
         effect(move || {
             let watch = address.get();
             let _node = node.get();
@@ -2720,6 +2721,7 @@ pub fn Shell() -> impl IntoElement {
                 if !watch.is_empty() {
                     refresh();
                     load();
+                    history();
                 }
             });
         });
@@ -2807,20 +2809,17 @@ pub fn Shell() -> impl IntoElement {
                         .gap(px(12.0))
                         .child(when(move || page.get() == 0, move || overview(
                             address,
-                            descriptor_path,
                             total,
-                            plain,
-                            live_cells,
-                            tip,
-                            tokens,
-                            refresh_balance.clone(),
-                            refresh_history.clone(),
-                            descriptors,
-                            select_account.clone(),
-                            move || page.set(SEND_PAGE),
+                            dao_locked,
+                            history,
                             hide_balance,
                             receive_open,
+                            refresh_balance.clone(),
+                            move || page.set(SEND_PAGE),
+                            move || page.set(2),
+                            move || page.set(1),
                         )))
+
                         .child(when(move || page.get() == 6, move || send_page(
                             receiver,
                             amount,
@@ -3046,103 +3045,150 @@ pub fn Shell() -> impl IntoElement {
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 fn overview(
     address: Signal<String>,
-    descriptor_path: Signal<String>,
     total: Signal<String>,
-    plain: Signal<String>,
-    live_cells: Signal<String>,
-    tip: Signal<String>,
-    tokens: Signal<String>,
-    refresh_balance: impl Fn() + 'static,
-    refresh_history: impl Fn() + 'static,
-    descriptors: Signal<Vec<String>>,
-    switch: impl Fn(usize) + Clone + 'static,
-    open_send: impl Fn() + Clone + 'static,
+    locked: Signal<String>,
+    history: Signal<Vec<TxRow>>,
     hide_balance: Signal<bool>,
     receive_open: Signal<bool>,
+    refresh: impl Fn() + 'static,
+    open_send: impl Fn() + 'static,
+    open_dao: impl Fn() + 'static,
+    open_history: impl Fn() + 'static,
 ) -> View {
-    let selected_index = descriptor_path;
-    let wallets = view().gap(px(4.0)).children({
-        descriptors
-            .get()
-            .into_iter()
-            .enumerate()
-            .map(|(index, path)| {
-                let switch = switch.clone();
-                let send_switch = switch.clone();
-                let open_send = open_send.clone();
-                let current = selected_index.get() == path;
-                view()
-                    .flex_row()
-                    .gap(px(8.0))
-                    .items_center()
-                    .child(
-                        text(format!("Wallet {}", index + 1))
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(move || theme().foreground),
-                    )
-                    .child(mono(short(&path, 22, 10)))
-                    .child(mono(move || {
-                        if current {
-                            format!("{} CKB", total.get())
-                        } else {
-                            "—".to_owned()
-                        }
-                    }))
-                    .child(secondary_button("Switch", move || switch(index)))
-                    .child(secondary_button("Send", move || {
-                        send_switch(index);
-                        open_send();
-                    }))
-                    .into_element()
-            })
-    });
+    let activities = move || {
+        let rows = history.get();
+        if rows.is_empty() {
+            return view()
+                .child(muted("No Recent Activities"))
+                .into_element();
+        }
+        view().gap(px(2.0)).children(rows.iter().take(8).enumerate().map(|(position, row)| {
+            view()
+                .flex_row()
+                .gap(px(8.0))
+                .py(px(5.0))
+                .border_b_1()
+                .border_color(move || theme().border)
+                .child(view().w(px(120.0)).child(mono(format!("block {}", row.block))))
+                .child(view().w(px(120.0)).child(mono("Transaction")))
+                .child(view().flex_1().child(mono("CKB")))
+                .child(
+                    view()
+                        .w(px(110.0))
+                        .child(mono("Committed")),
+                )
+                .child(mono(short(&row.hash, 12, 6)))
+                .into_element()
+        }))
+        .into_element()
+    };
     view()
         .gap(px(12.0))
         .child(
-            card()
-                .child(body("Wallets"))
-                .child(muted("The selected account drives every read and send below."))
-                .child(wallets),
-        )
-        .child(
-            card()
-                .child(muted("Total balance"))
+            view()
+                .gap(px(10.0))
+                .p(px(18.0))
+                .rounded(move || theme().radius)
+                .bg(move || theme().card)
                 .child(
-                    text(move || format!("{} CKB", total.get()))
-                        .text_size(px(30.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(move || theme().foreground),
+                    view()
+                        .flex_row()
+                        .justify_between()
+                        .items_start()
+                        .child(
+                            view()
+                                .gap(px(8.0))
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .gap(px(8.0))
+                                        .items_center()
+                                        .child(muted("Balance").text_size(px(15.0)))
+                                        .child(secondary_button("👁", move || {
+                                            hide_balance.set(!hide_balance.get())
+                                        })),
+                                )
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .gap(px(6.0))
+                                        .items_end()
+                                        .child(
+                                            text(move || {
+                                                if hide_balance.get() {
+                                                    "••••".to_owned()
+                                                } else {
+                                                    total.get()
+                                                }
+                                            })
+                                            .text_size(px(40.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(move || theme().foreground),
+                                        )
+                                        .child(
+                                            text("CKB")
+                                                .text_size(px(16.0))
+                                                .text_color(move || theme().foreground),
+                                        ),
+                                )
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .gap(px(8.0))
+                                        .items_center()
+                                        .child(
+                                            button()
+                                                .px(px(12.0))
+                                                .py(px(6.0))
+                                                .rounded(px(999.0))
+                                                .bg(move || theme().secondary)
+                                                .on_press(move || open_dao())
+                                                .child(body(move || {
+                                                    format!("Locked Balance : {} CKB  ›", locked.get())
+                                                })),
+                                        )
+                                        .child(secondary_button("History", open_history)),
+                                ),
+                        )
+                        .child(
+                            view()
+                                .flex_row()
+                                .gap(px(10.0))
+                                .child(
+                                    button()
+                                        .px(px(22.0))
+                                        .py(px(12.0))
+                                        .rounded(move || theme().radius)
+                                        .bg(move || theme().primary)
+                                        .on_press(move || open_send())
+                                        .child(
+                                            body("Send").text_color(move || theme().primary_foreground),
+                                        ),
+                                )
+                                .child(
+                                    button()
+                                        .px(px(22.0))
+                                        .py(px(12.0))
+                                        .rounded(move || theme().radius)
+                                        .bg(move || theme().primary)
+                                        .on_press(move || receive_open.set(!receive_open.get()))
+                                        .child(
+                                            body("Receive").text_color(move || theme().primary_foreground),
+                                        ),
+                                ),
+                        ),
                 )
-                .child(muted("Reads the exact lock of the selected address.")),
-        )
-        .child(
-            view()
-                .flex_row()
-                .gap(px(8.0))
-                .child(secondary_button("Show / hide balance", move || {
-                    hide_balance.set(!hide_balance.get())
-                }))
-                .child(tile("Plain CKB", plain, "spendable"))
-                .child(tile("Live cells", live_cells, "cells"))
-                .child(tile("Tokens", tokens, "recognized"))
-                .child(tile("Indexer tip", tip, "block")),
-        )
-        .child(
-            card()
-                .child(muted("Watch address"))
-                .child(mono(move || address.get()))
-                .child(muted(move || format!("descriptor {}", descriptor_path.get()))),
-        )
-        .child(
-            view()
-                .flex_row()
-                .gap(px(8.0))
-                .child(primary_button("Check balance", refresh_balance))
-                .child(secondary_button("Check history", refresh_history))
-                .child(secondary_button("Receive", move || receive_open.set(!receive_open.get()))),
+                .child(
+                    view()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .items_center()
+                        .child(mono(move || address.get()))
+                        .child(secondary_button("Refresh", refresh)),
+                ),
         )
         .child(when(move || receive_open.get(), move || {
             card()
@@ -3161,11 +3207,21 @@ fn overview(
         }))
         .child(
             card()
-                .child(muted("Sending"))
-                .child(body("Open Send to build an unsigned CKB transfer plan."))
-                .child(muted(
-                    "Signing and broadcasting stay in the CLI until this UI has a review flow.",
-                )),
+                .child(body("Recent Activities"))
+                .child(
+                    view()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .pb(px(4.0))
+                        .border_b_1()
+                        .border_color(move || theme().border)
+                        .child(view().w(px(120.0)).child(muted("Date")))
+                        .child(view().w(px(120.0)).child(muted("Type")))
+                        .child(view().flex_1().child(muted("Asset")))
+                        .child(view().w(px(110.0)).child(muted("Status")))
+                        .child(view().w(px(130.0)).child(muted("Transaction"))),
+                )
+                .child(activities()),
         )
 }
 
