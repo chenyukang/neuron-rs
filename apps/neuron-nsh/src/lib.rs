@@ -15,16 +15,18 @@ use neuron_journal::{Journal, Submission};
 use neuron_vault::{VaultError, unlock, unlock_neuron_master_key};
 use zeroize::Zeroizing;
 
-const PAGES: [&str; 4] = ["Overview", "Send", "History", "Settings"];
+const PAGES: [&str; 5] = ["Overview", "Send", "Assets", "History", "Settings"];
 const NETWORK: ckb_sdk::types::NetworkType = ckb_sdk::types::NetworkType::Testnet;
 
 fn page_title(page: usize) -> &'static str {
     match page {
         0 => "Overview",
         1 => "Send",
-        2 => "History",
-        3 => "Settings",
-        4 => "Create a Wallet",
+        2 => "Assets",
+        3 => "History",
+        4 => "Settings",
+        5 => "Create a Wallet",
+        6 => "Accounts",
         _ => "Neuron",
     }
 }
@@ -248,6 +250,31 @@ fn sidebar(page: Signal<usize>) -> View {
 struct SavedSettings {
     node: Option<String>,
     descriptor: Option<String>,
+    #[serde(default)]
+    descriptors: Vec<String>,
+    #[serde(default)]
+    descriptor_index: usize,
+}
+
+/// One live cell row shown in the assets table.
+#[derive(Clone, PartialEq, Eq)]
+struct CellRow {
+    kind: String,
+    capacity: String,
+    outpoint: String,
+    token: String,
+    protected: bool,
+    hash: String,
+    index: u32,
+}
+
+/// One recognized token row.
+#[derive(Clone, PartialEq, Eq)]
+struct TokenRow {
+    kind: String,
+    amount: String,
+    cells: u32,
+    type_args: String,
 }
 
 fn settings_path() -> std::path::PathBuf {
@@ -321,6 +348,19 @@ pub fn App() -> impl IntoElement {
     let wallet_password = signal(String::new());
     let wallet_confirm = signal(String::new());
     let journal_rows = signal(Vec::<String>::new());
+    let descriptors = signal(if saved.descriptors.is_empty() {
+        vec![descriptor_path.get()]
+    } else {
+        saved.descriptors.clone()
+    });
+    let descriptor_index = signal(saved.descriptor_index);
+    let load_path = signal(descriptor_path.get());
+    let account_rows = signal(Vec::<String>::new());
+    let next_receive = signal(String::new());
+    let token_rows = signal(Vec::<TokenRow>::new());
+    let cell_rows = signal(Vec::<CellRow>::new());
+    let selected_cells = stored(Vec::<ckb_types::packed::OutPoint>::new());
+    let selected_count = signal(0usize);
 
     let refresh_balance = move || {
         let watch = address.get();
@@ -421,6 +461,7 @@ pub fn App() -> impl IntoElement {
             plan.set("Use a CKB amount with at most eight decimals.".to_owned());
             return;
         };
+        let selected = selected_cells.get();
         busy.set(true);
         plan.set("Building the unsigned transfer…".to_owned());
         spawn(async move {
@@ -434,7 +475,11 @@ pub fn App() -> impl IntoElement {
                     fee_rate: rate,
                     max_fee_shannons: 100_000_000,
                 };
-                neuron_core::prepare_transfer_selected(&request, &[], &[])
+                let excluded = neuron_journal::CellProtection::open_local()
+                    .and_then(|protection| protection.excluded_outpoints("testnet"))
+                    .map_err(|error| error.to_string())?;
+                neuron_core::prepare_transfer_selected(&request, &excluded, &selected)
+                    .map_err(|error| error.to_string())
             })
             .await;
             let result = match joined {
@@ -588,6 +633,8 @@ pub fn App() -> impl IntoElement {
         let settings = SavedSettings {
             node: Some(node.get()),
             descriptor: Some(descriptor_path.get()),
+            descriptors: descriptors.get(),
+            descriptor_index: descriptor_index.get(),
         };
         match save_settings(&settings) {
             Ok(()) => status.set("Settings saved.".to_owned()),
@@ -670,6 +717,235 @@ pub fn App() -> impl IntoElement {
         });
     };
 
+    let persist_accounts = move || {
+        let settings = SavedSettings {
+            node: Some(node.get()),
+            descriptor: Some(descriptor_path.get()),
+            descriptors: descriptors.get(),
+            descriptor_index: descriptor_index.get(),
+        };
+        let _ = save_settings(&settings);
+    };
+
+    let select_account = move |index: usize| {
+        let paths = descriptors.get();
+        if let Some(path) = paths.get(index).cloned() {
+            match descriptor_address(&path) {
+                Ok(new_address) => {
+                    descriptor_path.set(path);
+                    address.set(new_address);
+                    descriptor_index.set(index);
+                    persist_accounts();
+                    status.set("Account selected.".to_owned());
+                }
+                Err(error) => status.set(format!("Could not read the descriptor: {error}")),
+            }
+        }
+    };
+
+    let load_descriptor = move || {
+        let path = load_path.get();
+        match descriptor_address(&path) {
+            Ok(new_address) => {
+                let mut paths = descriptors.get();
+                if !paths.contains(&path) {
+                    paths.push(path.clone());
+                }
+                let index = paths
+                    .iter()
+                    .position(|candidate| candidate == &path)
+                    .unwrap_or(0);
+                descriptors.set(paths);
+                descriptor_index.set(index);
+                descriptor_path.set(path);
+                address.set(new_address);
+                persist_accounts();
+                status.set("Public account loaded.".to_owned());
+            }
+            Err(error) => status.set(format!("Could not load the descriptor: {error}")),
+        }
+    };
+
+    let scan_account = move || {
+        let path = descriptor_path.get();
+        let url = node.get();
+        busy.set(true);
+        status.set("Scanning both HD branches…".to_owned());
+        spawn(async move {
+            let joined = blocking(move || {
+                let json = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
+                let descriptor =
+                    AccountDescriptor::from_json(&json).map_err(|error| error.to_string())?;
+                let account = descriptor
+                    .neuron_account()
+                    .map_err(|error| error.to_string())?
+                    .ok_or("Only Neuron mnemonic accounts scan HD branches")?;
+                let source = IndexerAddressSource::connect(&url, NETWORK, 10)
+                    .map_err(|error| error.to_string())?;
+                neuron_core::discover_account(
+                    &account,
+                    &source,
+                    NETWORK,
+                    neuron_core::DiscoveryOptions {
+                        gap_limit: 20,
+                        max_addresses_per_branch: 200,
+                    },
+                )
+                .map_err(|error| error.to_string())
+            })
+            .await;
+            let result = match joined {
+                Ok(inner) => inner,
+                Err(error) => Err(error.to_string()),
+            };
+            busy.set(false);
+            match result {
+                Ok(report) => {
+                    account_rows.set(
+                        report
+                            .receiving
+                            .used
+                            .iter()
+                            .chain(&report.change.used)
+                            .map(|used| {
+                                format!(
+                                    "{:?} #{} · {} · {} CKB",
+                                    used.branch,
+                                    used.index,
+                                    short(&used.address, 14, 8),
+                                    dump_ckb(used.live_capacity_shannons)
+                                )
+                            })
+                            .collect::<Vec<_>>(),
+                    );
+                    if let Some(index) = report.next_receiving_index() {
+                        next_receive.set(index.to_string());
+                    }
+                    status.set(format!(
+                        "Scan {} · {} used addresses · {} CKB live.",
+                        if report.complete() {
+                            "complete"
+                        } else {
+                            "incomplete"
+                        },
+                        report.receiving.used.len() + report.change.used.len(),
+                        dump_ckb(report.live_capacity_shannons)
+                    ));
+                }
+                Err(error) => status.set(format!("Could not scan the account: {error}")),
+            }
+        });
+    };
+
+    let load_assets = move || {
+        let watch = address.get();
+        let url = node.get();
+        if watch.is_empty() {
+            status.set("Select an account first.".to_owned());
+            return;
+        }
+        busy.set(true);
+        status.set("Reading assets and cells…".to_owned());
+        spawn(async move {
+            let joined = blocking(move || {
+                let source = IndexerAddressSource::connect(&url, NETWORK, 10)
+                    .map_err(|error| error.to_string())?;
+                let inventory = source
+                    .address_inventory(&watch, 1_000)
+                    .map_err(|error| error.to_string())?;
+                let protected = neuron_journal::CellProtection::open_local()
+                    .and_then(|protection| protection.list("testnet"))
+                    .map_err(|error| error.to_string())?
+                    .into_iter()
+                    .map(|cell| (cell.tx_hash, cell.index))
+                    .collect::<Vec<_>>();
+                Ok::<_, String>((inventory, protected))
+            })
+            .await;
+            let result = match joined {
+                Ok(inner) => inner,
+                Err(error) => Err(error.to_string()),
+            };
+            busy.set(false);
+            match result {
+                Ok((inventory, protected)) => {
+                    let protected_hex = protected
+                        .iter()
+                        .map(|(hash, index)| (format!("{hash:#x}"), *index))
+                        .collect::<Vec<_>>();
+                    let (tokens, cells) = inventory_rows(&inventory, &protected_hex);
+                    token_rows.set(tokens);
+                    cell_rows.set(cells);
+                    status.set(format!(
+                        "{} token types · {} live cells at indexer block {}.",
+                        inventory.tokens.len(),
+                        inventory.cells.len(),
+                        inventory.balance.indexer_tip
+                    ));
+                }
+                Err(error) => status.set(format!("Could not read assets: {error}")),
+            }
+        });
+    };
+
+    let load_assets = std::rc::Rc::new(load_assets);
+    let protect_action: std::rc::Rc<dyn Fn(String, u32, bool)> = {
+        let load = load_assets.clone();
+        std::rc::Rc::new(move |hash: String, index: u32, protect: bool| {
+            let Ok(h256) = hash.parse::<ckb_types::H256>() else {
+                status.set("Invalid cell hash.".to_owned());
+                return;
+            };
+            let result = match neuron_journal::CellProtection::open_local() {
+                Ok(protection) => {
+                    if protect {
+                        protection
+                            .protect("testnet", h256, index, "")
+                            .map_err(|error| error.to_string())
+                    } else {
+                        protection
+                            .unprotect("testnet", &h256, index)
+                            .map_err(|error| error.to_string())
+                    }
+                }
+                Err(error) => Err(error),
+            };
+            match result {
+                Ok(()) => {
+                    status.set(if protect {
+                        "Cell protected from spending.".to_owned()
+                    } else {
+                        "Cell protection removed.".to_owned()
+                    });
+                    load();
+                }
+                Err(error) => status.set(format!("Could not change protection: {error}")),
+            }
+        })
+    };
+    let select_action: std::rc::Rc<dyn Fn(String, u32, bool)> = std::rc::Rc::new(
+        move |hash: String, index: u32, select: bool| {
+            let Ok(h256) = hash.parse::<ckb_types::H256>() else {
+                status.set("Invalid cell hash.".to_owned());
+                return;
+            };
+            let hash = ckb_types::packed::Byte32::new(h256.0);
+            let point = ckb_types::packed::OutPoint::new(hash, index);
+            let mut points = selected_cells.get();
+            if select {
+                if !points.contains(&point) {
+                    points.push(point);
+                }
+            } else {
+                points.retain(|candidate| candidate != &point);
+            }
+            selected_count.set(points.len());
+            selected_cells.replace(points);
+        },
+    );
+
+    let manage_accounts = move || page.set(ACCOUNTS_PAGE);
+
     let refresh_for_header = refresh_balance.clone();
     view()
         .flex_1()
@@ -737,19 +1013,41 @@ pub fn App() -> impl IntoElement {
                             review_send.clone(),
                             sign_send.clone(),
                         )))
-                        .child(when(move || page.get() == 2, move || history_page(
+                        .child(when(move || page.get() == 2, move || {
+                            let load = load_assets.clone();
+                            let protect = protect_action.clone();
+                            let select = select_action.clone();
+                            assets_page(token_rows, cell_rows, selected_count, load, protect, select)
+                        }))
+                        .child(when(move || page.get() == 3, move || history_page(
                             history,
                             journal_rows,
                             load_journal.clone(),
                             refresh_journal.clone(),
                         )))
-                        .child(when(move || page.get() == 3, move || settings_page(
+                        .child(when(move || page.get() == 4, move || settings_page(
                             node,
                             descriptor_path,
                             address,
                             start_wizard.clone(),
                             save_settings_action.clone(),
+                            manage_accounts.clone(),
                         )))
+                        .child(when(move || page.get() == ACCOUNTS_PAGE, move || {
+                            let load = load_descriptor.clone();
+                            let scan = scan_account.clone();
+                            let switch = select_account.clone();
+                            accounts_page(
+                                descriptor_path,
+                                load_path,
+                                descriptors,
+                                account_rows,
+                                next_receive,
+                                load,
+                                scan,
+                                switch,
+                            )
+                        }))
                         .child(when(move || page.get() == WIZARD_PAGE, move || wallet_wizard(
                             wizard_step,
                             seed_words,
@@ -870,6 +1168,134 @@ fn send_page(
         )
 }
 
+fn assets_page(
+    tokens: Signal<Vec<TokenRow>>,
+    cells: Signal<Vec<CellRow>>,
+    selected_count: Signal<usize>,
+    load: std::rc::Rc<dyn Fn()>,
+    protect: std::rc::Rc<dyn Fn(String, u32, bool)>,
+    select: std::rc::Rc<dyn Fn(String, u32, bool)>,
+) -> View {
+    let load_button = load.clone();
+    let token_view = view().gap(px(4.0)).children(tokens.get().into_iter().map(|row| {
+        view()
+            .flex_row()
+            .gap(px(8.0))
+            .items_center()
+            .child(mono(row.kind))
+            .child(mono(row.amount))
+            .child(muted(format!("{} cells", row.cells)))
+            .child(muted(row.type_args))
+            .into_element()
+    }));
+    let cell_view = view().gap(px(4.0)).children(cells.get().into_iter().map(|row| {
+        let protect = protect.clone();
+        let select = select.clone();
+        let protect_hash = row.hash.clone();
+        let select_hash = row.hash.clone();
+        let protected = row.protected;
+        let index = row.index;
+        view()
+            .flex_row()
+            .gap(px(8.0))
+            .items_center()
+            .child(mono(row.kind))
+            .child(mono(row.capacity))
+            .child(mono(row.outpoint))
+            .child(mono(row.token))
+            .child(muted(if protected { "protected" } else { "available" }))
+            .child(secondary_button(
+                if protected { "Unprotect" } else { "Protect" },
+                move || protect(protect_hash.clone(), index, !protected),
+            ))
+            .child(secondary_button("Select", move || {
+                select(select_hash.clone(), index, true)
+            }))
+            .into_element()
+    }));
+    view()
+        .gap(px(12.0))
+        .child(
+            card()
+                .child(body("Assets at the selected address"))
+                .child(
+                    view()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .items_center()
+                        .child(primary_button("Read assets", move || load_button()))
+                        .child(muted(move || {
+                            format!("{} cells selected for the next plan", selected_count.get())
+                        })),
+                )
+                .child(token_view),
+        )
+        .child(
+            card()
+                .child(body("Live cells"))
+                .child(muted("Protection is a local spending preference, not an on-chain lock."))
+                .child(cell_view),
+        )
+}
+
+fn accounts_page(
+    descriptor_path: Signal<String>,
+    load_path: Signal<String>,
+    descriptors: Signal<Vec<String>>,
+    account_rows: Signal<Vec<String>>,
+    next_receive: Signal<String>,
+    load: impl Fn() + Clone + 'static,
+    scan: impl Fn() + Clone + 'static,
+    switch: impl Fn(usize) + Clone + 'static,
+) -> View {
+    let load_button = load.clone();
+    let scan_button = scan.clone();
+    let rows = view().gap(px(4.0)).children({
+        descriptors
+            .get()
+            .into_iter()
+            .enumerate()
+            .map(|(index, path)| {
+                let switch = switch.clone();
+                view()
+                    .flex_row()
+                    .gap(px(8.0))
+                    .items_center()
+                    .child(mono(short(&path, 20, 10)))
+                    .child(secondary_button("Switch", move || switch(index)))
+                    .into_element()
+            })
+    });
+    card()
+        .child(body("Watch-only accounts"))
+        .child(muted(move || format!("Selected descriptor: {}", descriptor_path.get())))
+        .child(field(load_path, "Public account descriptor (absolute path)"))
+        .child(
+            view()
+                .flex_row()
+                .gap(px(8.0))
+                .child(primary_button("Load descriptor", move || load_button()))
+                .child(secondary_button("Scan account", move || scan_button())),
+        )
+        .child(rows)
+        .child(muted(move || {
+            let next = next_receive.get();
+            if next.is_empty() {
+                "Scan to find the next unused receiving address.".to_owned()
+            } else {
+                format!("Next unused receiving index: {next}")
+            }
+        }))
+        .child(
+            view().gap(px(4.0)).children(
+                account_rows
+                    .get()
+                    .into_iter()
+                    .map(|row| mono(row).into_element()),
+            ),
+        )
+}
+
 fn history_page(
     history: Signal<Vec<String>>,
     journal_rows: Signal<Vec<String>>,
@@ -921,6 +1347,7 @@ fn settings_page(
     address: Signal<String>,
     create_wallet: impl Fn() + 'static,
     save: impl Fn() + 'static,
+    manage: impl Fn() + 'static,
 ) -> View {
     view()
         .gap(px(12.0))
@@ -933,7 +1360,8 @@ fn settings_page(
                     view()
                         .flex_row()
                         .gap(px(8.0))
-                        .child(primary_button("Create a Wallet", create_wallet)),
+                        .child(primary_button("Create a Wallet", create_wallet))
+                        .child(secondary_button("Manage accounts", manage)),
                 )
                 .child(muted(
                     "Importing a seed or a Neon keystore is still a CLI flow in this preview.",
@@ -1107,7 +1535,8 @@ mod tests {
 
 // --- Wallet creation and signing ---------------------------------------------
 
-const WIZARD_PAGE: usize = 4;
+const WIZARD_PAGE: usize = 5;
+const ACCOUNTS_PAGE: usize = 6;
 
 fn password_ok(password: &str) -> bool {
     if password.len() < 8 || password.len() > 128 {
@@ -1154,6 +1583,65 @@ fn wallet_vault_path() -> std::path::PathBuf {
         .map(|duration| duration.as_secs())
         .unwrap_or_default();
     directory.join(format!("wallet-{stamp}.json"))
+}
+
+fn inventory_rows(
+    inventory: &neuron_core::AddressInventory,
+    protected: &[(String, u32)],
+) -> (Vec<TokenRow>, Vec<CellRow>) {
+    let tokens = inventory
+        .tokens
+        .iter()
+        .map(|token| TokenRow {
+            kind: match token.kind {
+                neuron_core::TokenKind::Sudt => "sUDT".to_owned(),
+                neuron_core::TokenKind::Xudt => "xUDT".to_owned(),
+            },
+            amount: token.amount.clone(),
+            cells: token.live_cells,
+            type_args: short(&format!("{:?}", token.type_script.args), 18, 8),
+        })
+        .collect::<Vec<_>>();
+    let cells = inventory
+        .cells
+        .iter()
+        .map(|cell| {
+            let hash = format!("{:#x}", cell.out_point.tx_hash);
+            let index = cell.out_point.index.value();
+            CellRow {
+                kind: format!("{:?}", cell.category),
+                capacity: dump_ckb(cell.capacity_shannons),
+                outpoint: format!("{}:{}", short(&hash, 10, 6), index),
+                token: cell
+                    .token_amount
+                    .as_deref()
+                    .map(group_units)
+                    .unwrap_or_else(|| "—".to_owned()),
+                protected: protected
+                    .iter()
+                    .any(|(protected_hash, protected_index)| {
+                        protected_hash == &hash && *protected_index == index
+                    }),
+                hash,
+                index,
+            }
+        })
+        .collect::<Vec<_>>();
+    (tokens, cells)
+}
+
+fn group_units(units: &str) -> String {
+    if units.is_empty() || !units.bytes().all(|byte| byte.is_ascii_digit()) {
+        return units.to_owned();
+    }
+    let mut grouped = String::new();
+    for (position, ch) in units.chars().enumerate() {
+        if position > 0 && (units.len() - position) % 3 == 0 {
+            grouped.push(',');
+        }
+        grouped.push(ch);
+    }
+    grouped
 }
 
 fn derive_address(phrase: &str) -> Result<String, String> {
