@@ -3418,9 +3418,15 @@ fn send_page(
                                 .items_end()
                                 .child(view().flex_1().child(field(amount, "Amount (CKB)")))
                                 .child(
-                                    view()
-                                        .pb(px(7.0))
-                                        .child(secondary_button("Max", move || max_button())),
+                                    button()
+                                        .h(px(34.0))
+                                        .px(px(12.0))
+                                        .rounded(move || theme().radius)
+                                        .bg(move || theme().card)
+                                        .border_1()
+                                        .border_color(move || theme().border)
+                                        .on_press(move || max_button())
+                                        .child(body("Max")),
                                 ),
                         )
                         .child(muted(move || {
