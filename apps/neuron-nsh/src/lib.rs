@@ -189,7 +189,7 @@ fn tile(label: &'static str, value: Signal<String>, unit: &'static str) -> View 
         .child(muted(unit))
 }
 
-fn sidebar(page: Signal<usize>) -> View {
+fn sidebar(page: Signal<usize>, address: Signal<String>, descriptor_path: Signal<String>) -> View {
     let mut items: Vec<AnyElement> = Vec::new();
     for (index, label) in PAGES.iter().enumerate() {
         if index == 4 {
@@ -260,6 +260,28 @@ fn sidebar(page: Signal<usize>) -> View {
                         .child(body("Neuron"))
                         .child(muted("nsh preview")),
                 ),
+        )
+        .child(
+            view()
+                .gap(px(2.0))
+                .p(px(8.0))
+                .rounded(move || theme().radius)
+                .bg(move || theme().secondary)
+                .child(
+                    text(move || {
+                        descriptor_path
+                            .get()
+                            .rsplit('/')
+                            .next()
+                            .unwrap_or("wallet")
+                            .trim_end_matches(".json")
+                            .to_owned()
+                    })
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(move || theme().primary),
+                )
+                .child(mono(move || short(&address.get(), 8, 6))),
         )
         .children(items)
         .child(view().flex_1())
@@ -390,6 +412,15 @@ pub fn Shell() -> impl IntoElement {
     let selected_cells = stored(Vec::<ckb_types::packed::OutPoint>::new());
     let selected_count = signal(0usize);
     let dao_rows = signal(Vec::<String>::new());
+    let dao_deposit_rows = signal(Vec::<String>::new());
+    let dao_withdraw_rows = signal(Vec::<String>::new());
+    let dao_tab = signal(0usize);
+    let dao_available = signal("—".to_owned());
+    let dao_locked = signal("—".to_owned());
+    let dao_amount = signal(String::new());
+    let dao_plan = signal(String::new());
+    let dao_hash = signal(String::new());
+    let pending_dao = stored(Option::<neuron_core::PreparedDaoDeposit>::None);
     let token_standard = signal(0usize);
     let token_args = signal(String::new());
     let token_receiver = signal(String::new());
@@ -476,6 +507,8 @@ pub fn Shell() -> impl IntoElement {
                 Ok(inventory) => {
                     total.set(dump_ckb(inventory.balance.total_shannons));
                     plain.set(dump_ckb(inventory.balance.plain_shannons));
+                    dao_available.set(dump_ckb(inventory.balance.plain_shannons));
+                    dao_locked.set(dump_ckb(inventory.balance.dao_shannons));
                     live_cells.set(inventory.balance.live_cells.to_string());
                     tip.set(inventory.balance.indexer_tip.to_string());
                     tokens.set(inventory.tokens.len().to_string());
@@ -1121,24 +1154,41 @@ pub fn Shell() -> impl IntoElement {
             busy.set(false);
             match result {
                 Ok(positions) => {
-                    dao_rows.set(
+                    let row = |position: &neuron_core::DaoPosition| {
+                        format!(
+                            "{} CKB · block {}{}",
+                            dump_ckb(position.capacity_shannons),
+                            position.block_number,
+                            position
+                                .deposit_block_number
+                                .map(|block| format!(" · deposit {block}"))
+                                .unwrap_or_default()
+                        )
+                    };
+                    dao_deposit_rows.set(
                         positions
                             .positions
                             .iter()
-                            .map(|position| {
-                                format!(
-                                    "{:?} · {} CKB · block {}{}",
-                                    position.phase,
-                                    dump_ckb(position.capacity_shannons),
-                                    position.block_number,
-                                    position
-                                        .deposit_block_number
-                                        .map(|block| format!(" · deposit {block}"))
-                                        .unwrap_or_default()
-                                )
+                            .filter(|position| {
+                                matches!(position.phase, neuron_core::DaoPhase::Deposited)
                             })
+                            .map(row)
                             .collect::<Vec<_>>(),
                     );
+                    dao_withdraw_rows.set(
+                        positions
+                            .positions
+                            .iter()
+                            .filter(|position| {
+                                matches!(
+                                    position.phase,
+                                    neuron_core::DaoPhase::PreparingWithdrawal
+                                )
+                            })
+                            .map(row)
+                            .collect::<Vec<_>>(),
+                    );
+                    dao_rows.set(Vec::new());
                     status.set(format!(
                         "{} DAO positions at indexer block {}.",
                         positions.positions.len(),
@@ -2422,6 +2472,103 @@ pub fn Shell() -> impl IntoElement {
         status.set("Node URL reset to the testnet default.".to_owned());
     };
 
+    let plan_dao_deposit = move || {
+        let watch = address.get();
+        let url = node.get();
+        let Some(amount_shannons) = parse_ckb(&dao_amount.get()) else {
+            dao_plan.set("Enter a deposit amount in CKB.".to_owned());
+            return;
+        };
+        if watch.is_empty() || amount_shannons == 0 || busy.get() {
+            dao_plan.set("Select an account and enter an amount.".to_owned());
+            return;
+        }
+        busy.set(true);
+        dao_plan.set("Building the DAO deposit…".to_owned());
+        spawn(async move {
+            let joined = blocking(move || {
+                neuron_core::prepare_dao_deposit(&neuron_core::DaoDepositRequest {
+                    node_url: &url,
+                    network: NETWORK,
+                    sender: &watch,
+                    amount_shannons,
+                    fee_rate: 1_000,
+                    max_fee_shannons: 100_000_000,
+                })
+                .map_err(|error| error.to_string())
+            })
+            .await;
+            let result = match joined {
+                Ok(inner) => inner,
+                Err(error) => Err(error.to_string()),
+            };
+            busy.set(false);
+            match result {
+                Ok(prepared) => {
+                    dao_plan.set(format!(
+                        "deposit {} CKB · fee {} shannons",
+                        dump_ckb(amount_shannons),
+                        prepared.fee_shannons
+                    ));
+                    pending_dao.replace(Some(prepared));
+                }
+                Err(error) => dao_plan.set(format!("Could not plan the deposit: {error}")),
+            }
+        });
+    };
+
+    let send_dao_deposit = move || {
+        let watch = address.get();
+        let url = node.get();
+        let vault = vault_path.get();
+        let password = Zeroizing::new(vault_password.get());
+        if vault.is_empty() || password.is_empty() || busy.get() {
+            status.set("Enter the vault file and its password to sign.".to_owned());
+            return;
+        }
+        let Some(plan) = pending_dao.with(|slot| slot.take()) else {
+            status.set("Plan the deposit first.".to_owned());
+            return;
+        };
+        busy.set(true);
+        status.set("Signing and submitting the DAO deposit…".to_owned());
+        spawn(async move {
+            let joined = blocking(move || {
+                let signed = match unlock(std::path::Path::new(&vault), &password) {
+                    Ok(phrase) => neuron_core::sign_prepared_dao_deposit(
+                        plan, &phrase, Branch::Receiving, 0, NETWORK, &watch, &url,
+                    ),
+                    Err(VaultError::InvalidFormat) => {
+                        let master = unlock_neuron_master_key(
+                            std::path::Path::new(&vault),
+                            &password,
+                        )
+                        .map_err(|error| error.to_string())?;
+                        neuron_core::sign_prepared_dao_deposit_from_master(
+                            plan, &master, Branch::Receiving, 0, NETWORK, &watch, &url,
+                        )
+                    }
+                    Err(error) => return Err(error.to_string()),
+                }
+                .map_err(|error| error.to_string())?;
+                submit_signed(signed.transaction, &url)
+            })
+            .await;
+            let result = match joined {
+                Ok(inner) => inner,
+                Err(error) => Err(error.to_string()),
+            };
+            busy.set(false);
+            match result {
+                Ok(hash) => {
+                    dao_hash.set(hash.clone());
+                    status.set(format!("DAO deposit {hash} submitted."));
+                }
+                Err(error) => status.set(format!("Could not deposit: {error}")),
+            }
+        });
+    };
+
     let manage_accounts = move || page.set(ACCOUNTS_PAGE);
 
     refresh_sync();
@@ -2451,7 +2598,7 @@ pub fn Shell() -> impl IntoElement {
         .flex_1()
         .flex_row()
         .bg(move || theme().background)
-        .child(sidebar(page))
+        .child(sidebar(page, address, descriptor_path))
         .child(
             view()
                 .flex_1()
@@ -2602,10 +2749,21 @@ pub fn Shell() -> impl IntoElement {
                             )
                         }))
                         .child(when(move || page.get() == 2, move || dao_page(
-                            dao_rows,
+                            dao_deposit_rows,
+                            dao_withdraw_rows,
                             account_dao_rows,
+                            dao_tab,
+                            dao_available,
+                            dao_locked,
+                            dao_amount,
+                            dao_plan,
+                            dao_hash,
+                            vault_path,
+                            vault_password,
                             load_dao.clone(),
                             load_account_dao.clone(),
+                            plan_dao_deposit.clone(),
+                            send_dao_deposit.clone(),
                         )))
                         .child(when(move || page.get() == 1, move || history_page(
                             history,
@@ -2931,37 +3089,188 @@ fn send_page(
         )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn dao_page(
-    dao_rows: Signal<Vec<String>>,
+    deposit_rows: Signal<Vec<String>>,
+    withdraw_rows: Signal<Vec<String>>,
     account_dao_rows: Signal<Vec<String>>,
+    tab: Signal<usize>,
+    available: Signal<String>,
+    locked: Signal<String>,
+    amount: Signal<String>,
+    plan: Signal<String>,
+    hash: Signal<String>,
+    vault_path: Signal<String>,
+    vault_password: Signal<String>,
     load: impl Fn() + Clone + 'static,
     load_account: impl Fn() + Clone + 'static,
+    plan_deposit: impl Fn() + Clone + 'static,
+    send_deposit: impl Fn() + Clone + 'static,
 ) -> View {
-    card()
-        .child(body("Nervos DAO"))
-        .child(muted("Nominal capacity only; the 180-epoch claim stays a CLI flow."))
+    let tab_deposits = tab;
+    view()
+        .gap(px(12.0))
+        .child(
+            view()
+                .flex_row()
+                .gap(px(12.0))
+                .items_start()
+                .child(
+                    view()
+                        .flex_1()
+                        .gap(px(10.0))
+                        .p(px(18.0))
+                        .rounded(move || theme().radius)
+                        .bg(move || theme().primary)
+                        .child(
+                            v_flex_label("Available").text_color(move || theme().primary_foreground),
+                        )
+                        .child(
+                            text(move || format!("{} CKB", available.get()))
+                                .text_size(px(26.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(move || theme().primary_foreground),
+                        )
+                        .child(
+                            v_flex_label("Locked").text_color(move || theme().primary_foreground),
+                        )
+                        .child(
+                            text(move || format!("{} CKB", locked.get()))
+                                .text_size(px(26.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(move || theme().primary_foreground),
+                        )
+                        .child(
+                            v_flex_label("Current APC").text_color(move || theme().primary_foreground),
+                        )
+                        .child(
+                            text("≈ —")
+                                .text_size(px(18.0))
+                                .text_color(move || theme().primary_foreground),
+                        ),
+                )
+                .child(
+                    card()
+                        .w(px(320.0))
+                        .gap(px(10.0))
+                        .child(
+                            view()
+                                .flex_row()
+                                .justify_between()
+                                .items_center()
+                                .child(body("Deposit"))
+                                .child(muted("Deposit Rules ›")),
+                        )
+                        .child(field(amount, "Amount in CKB"))
+                        .child(
+                            view()
+                                .flex_row()
+                                .gap(px(8.0))
+                                .child(primary_button("Plan deposit", plan_deposit.clone()))
+                                .child(secondary_button("Sign and send", send_deposit.clone())),
+                        )
+                        .child(
+                            view()
+                                .flex_row()
+                                .gap(px(8.0))
+                                .child(field(vault_path, "Vault file"))
+                                .child(field(vault_password, "Vault password").masked(true)),
+                        )
+                        .child(mono(move || plan.get()))
+                        .child(mono(move || {
+                            if hash.get().is_empty() {
+                                String::new()
+                            } else {
+                                format!("submitted {}", hash.get())
+                            }
+                        })),
+                ),
+        )
         .child(
             view()
                 .flex_row()
                 .gap(px(8.0))
-                .child(primary_button("Read address positions", move || load()))
-                .child(secondary_button("Merge account positions", move || load_account())),
+                .items_center()
+                .child(tab_pill("Deposits", 0usize, tab_deposits))
+                .child(tab_pill("Withdrawing", 1usize, tab_deposits))
+                .child(view().flex_1())
+                .child(secondary_button("Merge account", move || load_account())),
         )
         .child(
-            view().gap(px(4.0)).children(
-                dao_rows
-                    .get()
-                    .into_iter()
-                    .map(|row| mono(row).into_element()),
-            ),
+            card()
+                .child(
+                    view()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .child(primary_button("Read DAO positions", move || load()))
+                        .child(muted("Nominal capacity; the 180-epoch claim stays a CLI flow.")),
+                )
+                .child(
+                    view().gap(px(4.0)).children(
+                        dao_selected_rows(deposit_rows, withdraw_rows, tab)
+                            .into_iter()
+                            .map(|row| mono(row).into_element()),
+                    ),
+                )
+                .child(
+                    view().gap(px(4.0)).children(
+                        account_dao_rows
+                            .get()
+                            .into_iter()
+                            .map(|row| mono(row).into_element()),
+                    ),
+                ),
         )
+}
+
+fn dao_selected_rows(
+    deposit_rows: Signal<Vec<String>>,
+    withdraw_rows: Signal<Vec<String>>,
+    tab: Signal<usize>,
+) -> Vec<String> {
+    let rows = if tab.get() == 0 {
+        deposit_rows.get()
+    } else {
+        withdraw_rows.get()
+    };
+    if rows.is_empty() {
+        vec![if tab.get() == 0 {
+            "No Deposit".to_owned()
+        } else {
+            "No withdrawal in progress".to_owned()
+        }]
+    } else {
+        rows
+    }
+}
+
+fn v_flex_label(content: impl IntoReactive<SharedString>) -> Text {
+    text(content)
+        .text_size(px(13.0))
+        .font_weight(FontWeight::MEDIUM)
+}
+
+fn tab_pill(label: &'static str, index: usize, tab: Signal<usize>) -> impl IntoElement {
+    button()
+        .px(px(12.0))
+        .py(px(5.0))
+        .rounded(px(999.0))
+        .bg(move || {
+            if tab.get() == index {
+                theme().card
+            } else {
+                theme().secondary
+            }
+        })
+        .on_press(move || tab.set(index))
         .child(
-            view().gap(px(4.0)).children(
-                account_dao_rows
-                    .get()
-                    .into_iter()
-                    .map(|row| mono(row).into_element()),
-            ),
+            text(label).text_size(px(13.0)).text_color(move || {
+                if tab.get() == index {
+                    theme().foreground
+                } else {
+                    theme().muted_foreground
+                }
+            }),
         )
 }
 

@@ -32,7 +32,9 @@ build Native Shell's dependency tree.
 - **Accounts** (Settings → Manage accounts) loads public descriptors, keeps a
   saved list, switches between them, scans both HD branches, and reports the
   next unused receiving address.
-- **Nervos DAO** lists deposited and phase-one withdrawal positions.
+- **Nervos DAO** follows the reference layout: a green Available/Locked summary
+  card, a Deposit card with plan/sign controls, Deposits/Withdrawing tabs, and
+  an empty state when an address has no positions.
 - Send also moves basic sUDT or xUDT units between standard locks with the same
   vault and review → sign → broadcast path.
 - **Import a Wallet** (Settings) imports a 24-word seed or a Neuron/Lumos v3
