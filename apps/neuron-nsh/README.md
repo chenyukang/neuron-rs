@@ -36,6 +36,11 @@ build Native Shell's dependency tree.
   plain CKB into it, or closes it back to the standard address.
 - **Cheque (sUDT)** (Assets) issues an sUDT cheque to a named recipient, claims
   one as the receiver, or withdraws it as the sender after the six-epoch delay.
+- **Messages** (Settings → Sign / verify message) verifies Neuron personal
+  messages and signs one with the selected account's vault.
+- Settings also switches light/dark appearance and reads the node's fee
+  baseline (node minimum and 21-block median), with one button to copy the
+  baseline into the CKB send form.
 - History also lists the local transaction journal and can refresh every
   recorded status against the node in one pass.
 - Settings persists the node URL and descriptor path under the local data
