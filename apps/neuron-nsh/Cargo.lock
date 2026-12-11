@@ -3432,6 +3432,8 @@ dependencies = [
  "nsh-base",
  "nsh-core",
  "nsh-platform-macos",
+ "serde",
+ "serde_json",
  "zeroize",
 ]
 

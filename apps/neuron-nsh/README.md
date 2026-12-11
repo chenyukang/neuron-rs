@@ -20,7 +20,10 @@ build Native Shell's dependency tree.
   planner, then signs it with an encrypted vault (mnemonic or imported master
   key), validates it with `estimate_cycles`, records the expected hash in the
   local journal, and broadcasts it on testnet.
-- Settings edits the node URL for the session and hosts **Create a Wallet**:
+- History also lists the local transaction journal and can refresh every
+  recorded status against the node in one pass.
+- Settings persists the node URL and descriptor path under the local data
+  directory and hosts **Create a Wallet**:
   a generated 24-word seed with three hidden words to type back, then a wallet
   name and a password covering three of digits, lowercase, uppercase, and
   symbols. Finishing writes an exclusive encrypted vault under the local data
