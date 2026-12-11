@@ -16,12 +16,21 @@ build Native Shell's dependency tree.
   (`neuron-core`), showing total/plain capacity, live cells, and the indexer
   tip.
 - History lists up to 20 committed transactions for that address.
-- Send builds an **unsigned** CKB transfer plan with `neuron-core`'s checked
-  planner and prints the amount, fee, input/output counts, and hash.
-- Settings edits the node URL for the session.
+- Send builds an unsigned CKB transfer plan with `neuron-core`'s checked
+  planner, then signs it with an encrypted vault (mnemonic or imported master
+  key), validates it with `estimate_cycles`, records the expected hash in the
+  local journal, and broadcasts it on testnet.
+- Settings edits the node URL for the session and hosts **Create a Wallet**:
+  a generated 24-word seed with three hidden words to type back, then a wallet
+  name and a password covering three of digits, lowercase, uppercase, and
+  symbols. Finishing writes an exclusive encrypted vault under the local data
+  directory and selects its address.
 
-Signing, broadcasting, wallets, DAO, tokens, and the create-wallet wizard are
-not ported yet; use the GPUI desktop or the CLI for those.
+Still missing against the GPUI desktop: watch-only account scanning and
+switching, importing a seed or a Neuron keystore into a vault, post-quantum
+keys, DAO, sUDT/xUDT and ACP cells, Cheques, cell protection, multisig, offline
+package review, personal message signing, persisted settings, and the desktop
+transaction journal view.
 
 ## Requirements
 

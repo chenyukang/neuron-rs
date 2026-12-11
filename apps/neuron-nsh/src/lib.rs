@@ -7,10 +7,27 @@
 
 use nsh_base::{button, theme};
 use nsh_core::prelude::*;
-use neuron_core::{AccountDescriptor, IndexerAddressSource, TransferRequest};
+use neuron_core::{
+    AccountDescriptor, Branch, DescriptorNetwork, IndexerAddressSource, NeuronAccount,
+    PreparedTransfer, TransferRequest,
+};
+use neuron_journal::{Journal, Submission};
+use neuron_vault::{VaultError, unlock, unlock_neuron_master_key};
+use zeroize::Zeroizing;
 
 const PAGES: [&str; 4] = ["Overview", "Send", "History", "Settings"];
 const NETWORK: ckb_sdk::types::NetworkType = ckb_sdk::types::NetworkType::Testnet;
+
+fn page_title(page: usize) -> &'static str {
+    match page {
+        0 => "Overview",
+        1 => "Send",
+        2 => "History",
+        3 => "Settings",
+        4 => "Create a Wallet",
+        _ => "Neuron",
+    }
+}
 
 /// The files this crate ships to a `nsh run` host.
 #[native_module("neuron/native")]
@@ -250,6 +267,20 @@ pub fn App() -> impl IntoElement {
     let plan = signal(String::new());
     let history = signal(Vec::<String>::new());
     let busy = signal(false);
+    let vault_path = signal(String::new());
+    let vault_password = signal(String::new());
+    let pending_plan = stored(Option::<PreparedTransfer>::None);
+    let signed_hash = signal(String::new());
+    let wizard_step = signal(0usize);
+    let seed_words = signal(Vec::<String>::new());
+    let seed_phrase = stored(String::new());
+    let seed_blanks = stored(Vec::<usize>::new());
+    let word_a = signal(String::new());
+    let word_b = signal(String::new());
+    let word_c = signal(String::new());
+    let wallet_name = signal(String::new());
+    let wallet_password = signal(String::new());
+    let wallet_confirm = signal(String::new());
 
     let refresh_balance = move || {
         let watch = address.get();
@@ -373,10 +404,12 @@ pub fn App() -> impl IntoElement {
             match result {
                 Ok(prepared) => {
                     let transaction = prepared.transaction();
+                    let fee = prepared.fee_shannons;
+                    pending_plan.replace(Some(prepared));
                     plan.set(format!(
                         "amount {} CKB · fee {} shannons · {} inputs · {} outputs\nhash {:#x}",
                         dump_ckb(amount_shannons),
-                        prepared.fee_shannons,
+                        fee,
                         transaction.inner.inputs.len(),
                         transaction.inner.outputs.len(),
                         transaction.hash
@@ -385,6 +418,129 @@ pub fn App() -> impl IntoElement {
                 Err(error) => plan.set(format!("Could not plan the transfer: {error}")),
             }
         });
+    };
+
+    let sign_send = move || {
+        let watch = address.get();
+        let url = node.get();
+        let vault = vault_path.get();
+        let password = Zeroizing::new(vault_password.get());
+        if vault.is_empty() || password.is_empty() || busy.get() {
+            status.set("Enter the vault file and its password to sign.".to_owned());
+            return;
+        }
+        let Some(plan) = pending_plan.get() else {
+            status.set("Review a transfer before signing it.".to_owned());
+            return;
+        };
+        busy.set(true);
+        status.set("Unlocking the vault, signing, and submitting…".to_owned());
+        spawn(async move {
+            let joined = blocking(move || {
+                sign_and_send(&plan, &watch, &vault, &password, &url)
+            })
+            .await;
+            let result = match joined {
+                Ok(inner) => inner,
+                Err(error) => Err(error.to_string()),
+            };
+            busy.set(false);
+            match result {
+                Ok(hash) => {
+                    signed_hash.set(hash.clone());
+                    status.set(format!(
+                        "Transaction {hash} submitted and journaled. Refresh its status later."
+                    ));
+                }
+                Err(error) => status.set(format!("Could not send the transfer: {error}")),
+            }
+        });
+    };
+
+    let start_wizard = move || {
+        wizard_step.set(0);
+        page.set(WIZARD_PAGE);
+    };
+
+    let generate_seed_words = move || match generate_seed() {
+        Ok((phrase, blanks)) => {
+            seed_words.set(
+                phrase
+                    .split_whitespace()
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>(),
+            );
+            seed_phrase.replace(phrase);
+            seed_blanks.replace(blanks);
+            word_a.set(String::new());
+            word_b.set(String::new());
+            word_c.set(String::new());
+            wizard_step.set(1);
+        }
+        Err(error) => status.set(format!("Could not generate a seed: {error}")),
+    };
+
+    let verify_seed = move || {
+        let phrase = seed_phrase.get();
+        let blanks = seed_blanks.get();
+        let typed = [word_a.get(), word_b.get(), word_c.get()];
+        if verify_words(&phrase, &blanks, &typed) {
+            wallet_name.set(format!("Wallet {}", seed_words.get().len().max(1)));
+            wallet_password.set(String::new());
+            wallet_confirm.set(String::new());
+            wizard_step.set(3);
+            status.set("Set a wallet name and a strong password.".to_owned());
+        } else {
+            status.set("The missing words do not match the generated seed.".to_owned());
+        }
+    };
+
+    let finish_wizard = move || {
+        let phrase = seed_phrase.get();
+        let name = wallet_name.get().trim().to_owned();
+        let password = Zeroizing::new(wallet_password.get());
+        let confirm = wallet_confirm.get();
+        if phrase.is_empty() {
+            status.set("Generate a seed first.".to_owned());
+            return;
+        }
+        if name.is_empty() || name.len() > 20 {
+            status.set("Choose a wallet name of at most 20 characters.".to_owned());
+            return;
+        }
+        if !password_ok(&password) {
+            status.set("Use at least 8 characters with three of: digits, lowercase, uppercase, symbols.".to_owned());
+            return;
+        }
+        if password.as_str() != confirm {
+            status.set("The passwords do not match.".to_owned());
+            return;
+        }
+        let path = wallet_vault_path();
+        if let Some(parent) = path.parent()
+            && let Err(error) = std::fs::create_dir_all(parent)
+        {
+            status.set(format!("Could not create the vault directory: {error}"));
+            return;
+        }
+        match neuron_vault::create(&path, &phrase, &password) {
+            Ok(()) => match derive_address(&phrase) {
+                Ok(new_address) => {
+                    address.set(new_address);
+                    vault_path.set(path.display().to_string());
+                    seed_phrase.replace(String::new());
+                    seed_words.set(Vec::new());
+                    wizard_step.set(0);
+                    page.set(0);
+                    status.set(format!(
+                        "Wallet '{name}' created at {}. Back up the vault file and its password.",
+                        path.display()
+                    ));
+                }
+                Err(error) => status.set(format!("Could not derive the address: {error}")),
+            },
+            Err(error) => status.set(format!("Could not create the vault: {error}")),
+        }
     };
 
     let refresh_for_header = refresh_balance.clone();
@@ -407,7 +563,7 @@ pub fn App() -> impl IntoElement {
                         .border_b_1()
                         .border_color(move || theme().border)
                         .child(
-                            text(move || PAGES[page.get()].to_owned())
+                            text(move || page_title(page.get()).to_owned())
                                 .text_size(px(18.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(move || theme().foreground),
@@ -447,10 +603,33 @@ pub fn App() -> impl IntoElement {
                             amount,
                             fee_rate,
                             plan,
+                            vault_path,
+                            vault_password,
+                            signed_hash,
                             review_send.clone(),
+                            sign_send.clone(),
                         )))
                         .child(when(move || page.get() == 2, move || history_page(history)))
-                        .child(when(move || page.get() == 3, move || settings_page(node, descriptor_path))),
+                        .child(when(move || page.get() == 3, move || settings_page(
+                            node,
+                            descriptor_path,
+                            address,
+                            start_wizard.clone(),
+                        )))
+                        .child(when(move || page.get() == WIZARD_PAGE, move || wallet_wizard(
+                            wizard_step,
+                            seed_words,
+                            seed_blanks,
+                            word_a,
+                            word_b,
+                            word_c,
+                            wallet_name,
+                            wallet_password,
+                            wallet_confirm,
+                            generate_seed_words.clone(),
+                            verify_seed.clone(),
+                            finish_wizard.clone(),
+                        ))),
                 ),
         )
 }
@@ -514,11 +693,15 @@ fn send_page(
     amount: Signal<String>,
     fee_rate: Signal<String>,
     plan: Signal<String>,
+    vault_path: Signal<String>,
+    vault_password: Signal<String>,
+    signed_hash: Signal<String>,
     review: impl Fn() + 'static,
+    sign_send: impl Fn() + 'static,
 ) -> View {
     card()
         .child(body("Send CKB"))
-        .child(muted("Plans an unsigned transfer; nothing is signed or broadcast."))
+        .child(muted("Review the plan, then sign and broadcast with the vault password."))
         .child(field(receiver, "Receiver ckt1…"))
         .child(
             view()
@@ -529,6 +712,26 @@ fn send_page(
                 .child(primary_button("Review", review)),
         )
         .child(mono(move || plan.get()))
+        .child(
+            view()
+                .flex_row()
+                .gap(px(8.0))
+                .child(field(vault_path, "Vault file (absolute path)"))
+                .child(field(vault_password, "Vault password").masked(true)),
+        )
+        .child(
+            view()
+                .flex_row()
+                .gap(px(8.0))
+                .child(primary_button("Sign and broadcast", sign_send))
+                .child(muted(move || {
+                    if signed_hash.get().is_empty() {
+                        "Signs with the selected account's receiving address #0.".to_owned()
+                    } else {
+                        format!("Submitted: {}", signed_hash.get())
+                    }
+                })),
+        )
 }
 
 fn history_page(history: Signal<Vec<String>>) -> View {
@@ -545,12 +748,157 @@ fn history_page(history: Signal<Vec<String>>) -> View {
         )
 }
 
-fn settings_page(node: Signal<String>, descriptor_path: Signal<String>) -> View {
-    card()
-        .child(body("Full node"))
-        .child(field(node, "http://127.0.0.1:8114 or https://testnet.ckb.dev"))
-        .child(muted("The node can see every address you query. Network is testnet."))
-        .child(muted(move || format!("Descriptor: {}", descriptor_path.get())))
+fn settings_page(
+    node: Signal<String>,
+    descriptor_path: Signal<String>,
+    address: Signal<String>,
+    create_wallet: impl Fn() + 'static,
+) -> View {
+    view()
+        .gap(px(12.0))
+        .child(
+            card()
+                .child(body("Wallets"))
+                .child(mono(move || address.get()))
+                .child(muted(move || format!("descriptor {}", descriptor_path.get())))
+                .child(
+                    view()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .child(primary_button("Create a Wallet", create_wallet)),
+                )
+                .child(muted(
+                    "Importing a seed or a Neon keystore is still a CLI flow in this preview.",
+                )),
+        )
+        .child(
+            card()
+                .child(body("Full node"))
+                .child(field(node, "http://127.0.0.1:8114 or https://testnet.ckb.dev"))
+                .child(muted("The node can see every address you query. Network is testnet.")),
+        )
+}
+
+fn word_grid(words: &[String], blanks: &[usize]) -> View {
+    let mut rows: Vec<AnyElement> = Vec::new();
+    for (chunk, start) in words.chunks(4).zip((0..words.len()).step_by(4)) {
+        let mut cells: Vec<AnyElement> = Vec::new();
+        for (offset, word) in chunk.iter().enumerate() {
+            let index = start + offset;
+            let hidden = blanks.contains(&index);
+            cells.push(
+                view()
+                    .flex_1()
+                    .gap(px(1.0))
+                    .p(px(8.0))
+                    .rounded(px(8.0))
+                    .bg(move || theme().background)
+                    .border_1()
+                    .border_color(move || theme().border)
+                    .child(muted((index + 1).to_string()))
+                    .child(if hidden {
+                        body("• • •").text_color(move || theme().muted_foreground)
+                    } else {
+                        body(word.clone())
+                    })
+                    .into_element(),
+            );
+        }
+        rows.push(view().flex_row().gap(px(6.0)).children(cells).into_element());
+    }
+    view().gap(px(6.0)).children(rows)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn wallet_wizard(
+    step: Signal<usize>,
+    words: Signal<Vec<String>>,
+    blanks: Stored<Vec<usize>>,
+    word_a: Signal<String>,
+    word_b: Signal<String>,
+    word_c: Signal<String>,
+    name: Signal<String>,
+    password: Signal<String>,
+    confirm: Signal<String>,
+    generate: impl Fn() + Clone + 'static,
+    verify: impl Fn() + Clone + 'static,
+    finish: impl Fn() + Clone + 'static,
+) -> View {
+    let generate_inner = generate.clone();
+    let verify_inner = verify.clone();
+    let finish_inner = finish.clone();
+    view()
+        .gap(px(12.0))
+        .child(when(move || step.get() == 0, move || {
+            let generate = generate_inner.clone();
+            card()
+                .child(body("Welcome to Nervos Neuron"))
+                .child(muted(
+                    "Testnet preview. A new wallet generates a 24-word seed you write down here.",
+                ))
+                .child(primary_button("Create a New Wallet", generate))
+        }))
+        .child(when(move || step.get() == 1, move || {
+            card()
+                .child(body("Your wallet seed is"))
+                .child(muted("Write it down by hand. Do not copy it into a chat or take screenshots."))
+                .child(muted(move || {
+                    let positions = blanks
+                        .get()
+                        .iter()
+                        .map(|index| (index + 1).to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!("Words {positions} are hidden; you type them back next.")
+                }))
+                .child(word_grid(&words.get(), &blanks.get()))
+                .child(
+                    view()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .child(primary_button("I wrote it down", move || step.set(2))),
+                )
+        }))
+        .child(when(move || step.get() == 2, move || {
+            let verify = verify_inner.clone();
+            card()
+                .child(body("Replenish your seed"))
+                .child(muted("Type the three hidden words in order."))
+                .child(
+                    view()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .child(field(word_a, "First hidden word"))
+                        .child(field(word_b, "Second hidden word"))
+                        .child(field(word_c, "Third hidden word")),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .child(primary_button("Next", verify))
+                        .child(secondary_button("Back", move || step.set(1))),
+                )
+        }))
+        .child(when(move || step.get() == 3, move || {
+            let finish = finish_inner.clone();
+            card()
+                .child(body("Set wallet name and password"))
+                .child(field(name, "Wallet name"))
+                .child(field(password, "Password").masked(true))
+                .child(field(confirm, "Repeat password").masked(true))
+                .child(muted(
+                    "At least 8 characters with three of: digits, lowercase, uppercase, symbols.",
+                ))
+                .child(muted("The encrypted vault is written under the local data directory."))
+                .child(
+                    view()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .child(primary_button("Finish Create", finish))
+                        .child(secondary_button("Back", move || step.set(2))),
+                )
+        }))
 }
 
 #[cfg(test)]
@@ -579,5 +927,177 @@ mod tests {
     fn short_middle_keeps_both_ends() {
         assert_eq!(short("ckt1abcdefghijklmnop", 6, 4), "ckt1ab…mnop");
         assert_eq!(short("ckt1", 6, 4), "ckt1");
+    }
+}
+
+// --- Wallet creation and signing ---------------------------------------------
+
+const WIZARD_PAGE: usize = 4;
+
+fn password_ok(password: &str) -> bool {
+    if password.len() < 8 || password.len() > 128 {
+        return false;
+    }
+    let classes = [
+        password.bytes().any(|byte| byte.is_ascii_digit()),
+        password.bytes().any(|byte| byte.is_ascii_lowercase()),
+        password.bytes().any(|byte| byte.is_ascii_uppercase()),
+        password.bytes().any(|byte| !byte.is_ascii_alphanumeric()),
+    ]
+    .into_iter()
+    .filter(|present| *present)
+    .count();
+    classes >= 3
+}
+
+fn generate_seed() -> Result<(String, Vec<usize>), String> {
+    let phrase = neuron_vault::generate_phrase().map_err(|error| error.to_string())?;
+    let count = phrase.split_whitespace().count();
+    let mut seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.subsec_nanos() as usize)
+        .unwrap_or(7);
+    let mut blanks: Vec<usize> = Vec::new();
+    while blanks.len() < 3 && count > 3 {
+        seed = seed.wrapping_mul(1103515245).wrapping_add(12345);
+        let candidate = (seed >> 8) % count;
+        if !blanks.contains(&candidate) {
+            blanks.push(candidate);
+        }
+    }
+    blanks.sort_unstable();
+    Ok((phrase.to_string(), blanks))
+}
+
+fn wallet_vault_path() -> std::path::PathBuf {
+    let directory = dirs::data_local_dir()
+        .unwrap_or_else(|| std::path::PathBuf::from("/tmp"))
+        .join("neuron-rs")
+        .join("wallets");
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or_default();
+    directory.join(format!("wallet-{stamp}.json"))
+}
+
+fn derive_address(phrase: &str) -> Result<String, String> {
+    let account = NeuronAccount::from_mnemonic(phrase).map_err(|error| error.to_string())?;
+    AccountDescriptor::neuron(&account, DescriptorNetwork::Testnet)
+        .primary_address_on(NETWORK)
+        .map_err(|error| error.to_string())
+}
+
+fn verify_words(phrase: &str, blanks: &[usize], typed: &[String]) -> bool {
+    let words = phrase.split_whitespace().collect::<Vec<_>>();
+    blanks.len() == typed.len()
+        && blanks.iter().zip(typed).all(|(index, typed)| {
+            words
+                .get(*index)
+                .is_some_and(|word| word.eq_ignore_ascii_case(typed.trim()))
+        })
+}
+
+/// Sign the reviewed plan with the vault, validate it on the node, record the
+/// hash in the local journal, then broadcast.
+fn sign_and_send(
+    plan: &PreparedTransfer,
+    address: &str,
+    vault: &str,
+    password: &str,
+    node_url: &str,
+) -> Result<String, String> {
+    let signed = match unlock(std::path::Path::new(vault), password) {
+        Ok(phrase) => neuron_core::sign_prepared_transfer(
+            plan.clone(),
+            &phrase,
+            Branch::Receiving,
+            0,
+            NETWORK,
+            address,
+            node_url,
+        ),
+        Err(VaultError::InvalidFormat) => {
+            let master = unlock_neuron_master_key(std::path::Path::new(vault), password)
+                .map_err(|error| error.to_string())?;
+            neuron_core::sign_prepared_transfer_from_master(
+                plan.clone(),
+                &master,
+                Branch::Receiving,
+                0,
+                NETWORK,
+                address,
+                node_url,
+            )
+        }
+        Err(error) => return Err(error.to_string()),
+    }
+    .map_err(|error| error.to_string())?;
+    let node = ckb_sdk::rpc::CkbRpcClient::new_with_timeout(
+        node_url,
+        std::time::Duration::from_secs(30),
+    )
+    .map_err(|error| error.to_string())?;
+    node.estimate_cycles(signed.transaction.inner.clone())
+        .map_err(|error| format!("Transaction failed script validation: {error}"))?;
+    let expected_hash = signed.transaction.hash.clone();
+    let journal = Journal::open_local().map_err(|error| error.to_string())?;
+    journal
+        .record_submission("testnet", expected_hash.clone())
+        .map_err(|error| error.to_string())?;
+    let returned = node
+        .send_transaction(signed.transaction.inner.clone(), None)
+        .map_err(|error| {
+            format!(
+                "Submission result is uncertain for {expected_hash:#x}; check the journal before retrying: {error}"
+            )
+        })?;
+    if returned != expected_hash {
+        return Err(format!(
+            "Node returned a different hash; check {expected_hash:#x} and {returned:#x}"
+        ));
+    }
+    journal
+        .update_submission(&expected_hash, Submission::Accepted)
+        .map_err(|error| error.to_string())?;
+    Ok(format!("{returned:#x}"))
+}
+
+#[cfg(test)]
+mod wallet_rules_tests {
+    use super::*;
+
+    #[test]
+    fn password_rules_match_the_reference() {
+        assert!(password_ok("Abc12345"));
+        assert!(password_ok("Abc123!x"));
+        assert!(!password_ok("abc12345"));
+        assert!(!password_ok("abcdefgh"));
+        assert!(!password_ok("Ab1"));
+    }
+
+    #[test]
+    fn hidden_words_must_match_in_order() {
+        let phrase = "abandon ability able about above absent";
+        let blanks = vec![0usize, 2, 5];
+        assert!(verify_words(
+            phrase,
+            &blanks,
+            &["abandon".into(), "able".into(), "absent".into()]
+        ));
+        assert!(!verify_words(
+            phrase,
+            &blanks,
+            &["abandon".into(), "about".into(), "absent".into()]
+        ));
+        assert!(!verify_words(phrase, &blanks, &["abandon".into()]));
+    }
+
+    #[test]
+    fn generated_seed_has_three_hidden_words() {
+        let (phrase, blanks) = generate_seed().unwrap();
+        assert_eq!(phrase.split_whitespace().count(), 24);
+        assert_eq!(blanks.len(), 3);
+        assert!(blanks.iter().all(|index| *index < 24));
     }
 }
