@@ -169,6 +169,8 @@ fn mono(content: impl IntoReactive<SharedString>) -> Text {
 
 fn primary_button(label: &'static str, action: impl Fn() + 'static) -> impl IntoElement {
     button()
+        .items_center()
+        .justify_center()
         .px(px(12.0))
         .py(px(6.0))
         .rounded(move || theme().radius)
@@ -181,6 +183,8 @@ fn primary_button(label: &'static str, action: impl Fn() + 'static) -> impl Into
 
 fn secondary_button(label: &'static str, action: impl Fn() + 'static) -> impl IntoElement {
     button()
+        .items_center()
+        .justify_center()
         .px(px(12.0))
         .py(px(6.0))
         .rounded(move || theme().radius)
@@ -3284,6 +3288,8 @@ fn overview(
                                         .items_center()
                                         .child(
                                             button()
+                                                .items_center()
+                                                .justify_center()
                                                 .px(px(12.0))
                                                 .py(px(6.0))
                                                 .rounded(px(999.0))
@@ -3302,6 +3308,8 @@ fn overview(
                                 .gap(px(10.0))
                                 .child(
                                     button()
+                                        .items_center()
+                                        .justify_center()
                                         .px(px(22.0))
                                         .py(px(12.0))
                                         .rounded(move || theme().radius)
@@ -3313,6 +3321,8 @@ fn overview(
                                 )
                                 .child(
                                     button()
+                                        .items_center()
+                                        .justify_center()
                                         .px(px(22.0))
                                         .py(px(12.0))
                                         .rounded(move || theme().radius)
@@ -3419,6 +3429,8 @@ fn send_page(
                                 .child(view().flex_1().child(field(amount, "Amount (CKB)")))
                                 .child(
                                     button()
+                                        .items_center()
+                                        .justify_center()
                                         .h(px(34.0))
                                         .px(px(12.0))
                                         .rounded(move || theme().radius)
@@ -3736,6 +3748,8 @@ fn v_flex_label(content: impl IntoReactive<SharedString>) -> Text {
 
 fn tab_pill(label: &'static str, index: usize, tab: Signal<usize>) -> impl IntoElement {
     button()
+        .items_center()
+        .justify_center()
         .px(px(12.0))
         .py(px(5.0))
         .rounded(px(999.0))
@@ -4581,6 +4595,8 @@ fn settings_page(
             "Appearance",
             view().child(
                 button()
+                    .items_center()
+                    .justify_center()
                     .px(px(8.0))
                     .py(px(3.0))
                     .rounded(move || theme().radius)
