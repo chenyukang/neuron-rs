@@ -27,6 +27,11 @@ build Native Shell's dependency tree.
 - **Accounts** (Settings → Manage accounts) loads public descriptors, keeps a
   saved list, switches between them, scans both HD branches, and reports the
   next unused receiving address.
+- **Nervos DAO** lists deposited and phase-one withdrawal positions.
+- Send also moves basic sUDT or xUDT units between standard locks with the same
+  vault and review → sign → broadcast path.
+- **Import a Wallet** (Settings) imports a 24-word seed or a Neuron/Lumos v3
+  keystore into a new encrypted vault.
 - History also lists the local transaction journal and can refresh every
   recorded status against the node in one pass.
 - Settings persists the node URL and descriptor path under the local data
