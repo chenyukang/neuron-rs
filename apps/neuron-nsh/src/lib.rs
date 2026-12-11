@@ -3147,6 +3147,37 @@ pub fn Shell() -> impl IntoElement {
 }
 
 #[allow(clippy::too_many_arguments)]
+/// An outline eye drawn with the canvas API (an emoji rendered in colour and
+/// did not match the rest of the chrome).
+fn eye_icon() -> View {
+    view().w(px(18.0)).h(px(18.0)).child(
+        canvas(move || {
+            let tint = color(theme().muted_foreground);
+            let p = Painter::new()
+                .stroke_color(tint)
+                .fill_color(tint)
+                .line_width(1.4);
+            let p = p
+                .begin_path()
+                .move_to(2.0, 9.0)
+                .quadratic_curve_to(
+                    nsh_core::Point::<nsh_core::element::CanvasArg>::new(9.0.into(), 2.5.into()),
+                    nsh_core::Point::<nsh_core::element::CanvasArg>::new(16.0.into(), 9.0.into()),
+                )
+                .quadratic_curve_to(
+                    nsh_core::Point::<nsh_core::element::CanvasArg>::new(9.0.into(), 15.5.into()),
+                    nsh_core::Point::<nsh_core::element::CanvasArg>::new(2.0.into(), 9.0.into()),
+                )
+                .close_path()
+                .stroke();
+            p.begin_path()
+                .arc(9.0, 9.0, 2.2, 0.0, std::f32::consts::TAU)
+                .fill()
+        })
+        .size_full(),
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn overview(
     address: Signal<String>,
@@ -3209,9 +3240,19 @@ fn overview(
                                         .gap(px(8.0))
                                         .items_center()
                                         .child(muted("Balance").text_size(px(15.0)))
-                                        .child(secondary_button("👁", move || {
-                                            hide_balance.set(!hide_balance.get())
-                                        })),
+                                        .child(
+                                            button()
+                                                .px(px(8.0))
+                                                .py(px(5.0))
+                                                .rounded(px(999.0))
+                                                .bg(move || theme().card)
+                                                .border_1()
+                                                .border_color(move || theme().border)
+                                                .on_press(move || {
+                                                    hide_balance.set(!hide_balance.get())
+                                                })
+                                                .child(eye_icon()),
+                                        ),
                                 )
                                 .child(
                                     view()
