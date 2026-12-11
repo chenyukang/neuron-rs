@@ -3913,6 +3913,27 @@ fn history_page(
         )
 }
 
+fn settings_row(label: &'static str, content: View) -> View {
+    view()
+        .flex_row()
+        .gap(px(16.0))
+        .items_start()
+        .py(px(14.0))
+        .child(
+            view()
+                .w(px(96.0))
+                .flex_shrink_0()
+                .child(text(label).text_size(px(13.0)).text_color(move || theme().muted_foreground)
+                    .font_weight(FontWeight::MEDIUM)),
+        )
+        .child(content.flex_1())
+}
+
+fn settings_divider() -> View {
+    view().h(px(1.0)).w_full().bg(move || theme().border)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn settings_page(
     node: Signal<String>,
     descriptor_path: Signal<String>,
@@ -3938,99 +3959,94 @@ fn settings_page(
     node_signal: Signal<String>,
     reset_node: impl Fn() + 'static,
 ) -> View {
-    view()
-        .gap(px(12.0))
+    let wallets = view()
+        .gap(px(6.0))
+        .child(mono(move || address.get()))
+        .child(muted(move || format!("descriptor {}", descriptor_path.get())))
         .child(
-            card()
-                .child(body("Wallets"))
-                .child(mono(move || address.get()))
-                .child(muted(move || format!("descriptor {}", descriptor_path.get())))
-                .child(
-                    view()
-                        .flex_row()
-                        .gap(px(8.0))
-                        .child(primary_button("Create a Wallet", create_wallet))
-                        .child(secondary_button("Manage accounts", manage))
-                        .child(secondary_button("Import a seed or keystore", import_wallet)),
-                )
-                .child(muted(
-                    "Importing a seed or a Neon keystore is still a CLI flow in this preview.",
-                )),
+            view()
+                .flex_row()
+                .gap(px(8.0))
+                .child(primary_button("Create a Wallet", create_wallet))
+                .child(secondary_button("Manage accounts", manage))
+                .child(secondary_button("Import a seed or keystore", import_wallet)),
+        );
+    let general = view()
+        .gap(px(8.0))
+        .child(
+            view()
+                .flex_row()
+                .gap(px(8.0))
+                .items_center()
+                .child(mono(move || {
+                    if dark_mode.get() { "Dark" } else { "Light" }.to_owned()
+                }))
+                .child(secondary_button("Switch appearance", toggle_theme)),
         )
         .child(
-            card()
-                .child(body("Appearance"))
-                .child(muted(move || {
-                    if dark_mode.get() { "Dark".to_owned() } else { "Light".to_owned() }
-                }))
-                .child(secondary_button("Switch appearance", toggle_theme))
+            view()
+                .flex_row()
+                .gap(px(8.0))
                 .child(secondary_button("Sign / verify message", open_messages))
                 .child(secondary_button("Post-quantum account", open_pq))
                 .child(secondary_button("Offline packages", open_offline)),
-        )
+        );
+    let network = view()
+        .gap(px(8.0))
+        .child(field(node, "http://127.0.0.1:8114 or https://testnet.ckb.dev"))
         .child(
-            card()
-                .child(body("Fee rates"))
-                .child(
-                    view()
-                        .flex_row()
-                        .gap(px(8.0))
-                        .items_center()
-                        .child(primary_button("Read fee rates", read_fees))
-                        .child(secondary_button("Use baseline", use_baseline)),
-                )
-                .child(mono(move || {
-                    format!(
-                        "baseline {} · node minimum {} · 21-block median {}",
-                        fee_baseline.get(),
-                        fee_minimum.get(),
-                        fee_median.get()
-                    )
+            view()
+                .flex_row()
+                .gap(px(8.0))
+                .child(secondary_button("Local node :8114", move || {
+                    node_signal.set("http://127.0.0.1:8114".to_owned())
+                }))
+                .child(secondary_button("Light client :9000", move || {
+                    node_signal.set("http://127.0.0.1:9000".to_owned())
+                }))
+                .child(secondary_button("ckb.dev testnet", move || {
+                    node_signal.set("https://testnet.ckb.dev".to_owned())
                 })),
         )
         .child(
-            card()
-                .child(body("Network presets"))
-                .child(
-                    view()
-                        .flex_row()
-                        .gap(px(8.0))
-                        .child(secondary_button("Local node :8114", move || {
-                            node_signal.set("http://127.0.0.1:8114".to_owned())
-                        }))
-                        .child(secondary_button("Light client :9000", move || {
-                            node_signal.set("http://127.0.0.1:9000".to_owned())
-                        }))
-                        .child(secondary_button("ckb.dev testnet", move || {
-                            node_signal.set("https://testnet.ckb.dev".to_owned())
-                        })),
-                ),
+            view()
+                .flex_row()
+                .gap(px(8.0))
+                .child(primary_button("Save settings", save))
+                .child(secondary_button("Reset URL", reset_node))
+                .child(secondary_button("Read fee rates", read_fees))
+                .child(secondary_button("Use baseline", use_baseline)),
         )
-        .child(
-            card()
-                .child(body("Check a backup vault"))
-                .child(muted(
-                    "Unlocks a copied mnemonic, master-key, or post-quantum vault and compares its address with the selected account.",
-                ))
-                .child(field(backup_vault, "Backup vault file"))
-                .child(field(backup_password, "Backup password").masked(true))
-                .child(primary_button("Check backup", check_backup))
-                .child(mono(move || backup_result.get())),
-        )
-        .child(
-            card()
-                .child(body("Full node"))
-                .child(field(node, "http://127.0.0.1:8114 or https://testnet.ckb.dev"))
-                .child(
-                    view()
-                        .flex_row()
-                        .gap(px(8.0))
-                        .child(primary_button("Save settings", save))
-                        .child(secondary_button("Reset URL", reset_node))
-                        .child(muted("Node and descriptor path persist for this app.")),
-                )
-                .child(muted("The node can see every address you query. Network is testnet.")),
-        )
+        .child(mono(move || {
+            format!(
+                "baseline {} · node minimum {} · 21-block median {}",
+                fee_baseline.get(),
+                fee_minimum.get(),
+                fee_median.get()
+            )
+        }));
+    let data = view()
+        .gap(px(8.0))
+        .child(muted(
+            "Unlocks a copied mnemonic, master-key, or post-quantum vault and compares it with the selected account.",
+        ))
+        .child(field(backup_vault, "Backup vault file"))
+        .child(field(backup_password, "Backup password").masked(true))
+        .child(primary_button("Check backup", check_backup))
+        .child(mono(move || backup_result.get()));
+    view()
+        .rounded(move || theme().radius)
+        .bg(move || theme().card)
+        .border_1()
+        .border_color(move || theme().border)
+        .px(px(18.0))
+        .child(settings_row("Wallets", wallets))
+        .child(settings_divider())
+        .child(settings_row("General", general))
+        .child(settings_divider())
+        .child(settings_row("Network", network))
+        .child(settings_divider())
+        .child(settings_row("Data", data))
 }
 
 fn word_grid(words: &[String], blanks: &[usize]) -> View {
