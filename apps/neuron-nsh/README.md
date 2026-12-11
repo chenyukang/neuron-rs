@@ -73,6 +73,10 @@ build Native Shell's dependency tree.
   recorded status against the node in one pass.
 - A transfer can carry a local description (never broadcast); it is stored on
   the journal entry and shown with the local transactions.
+- The Network list offers ckb.dev mainnet, a local full node, a light client,
+  and ckb.dev testnet. Mainnet is read-only: addresses re-derive for the
+  selected network and reads follow it, while signing and broadcasting stay
+  testnet-only with an explicit error.
 - Settings follows the reference rows: Wallets (check-marked wallet list and
   "+ Add One More" menu), General (version, language, appearance, signing
   scope tiles), Tools, Network (radio presets with type pills, custom URL, fee

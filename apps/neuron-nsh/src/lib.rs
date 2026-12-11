@@ -18,11 +18,48 @@ use neuron_vault::{VaultError, unlock, unlock_neuron_master_key};
 use zeroize::Zeroizing;
 
 const PAGES: [&str; 6] = ["Overview", "History", "Nervos DAO", "Settings", "Special Assets", "sUDT"];
-const NETWORK: ckb_sdk::types::NetworkType = ckb_sdk::types::NetworkType::Testnet;
+static NETWORK_KIND: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
+
+/// The network the app reads and addresses derive for. Signing stays testnet
+/// only, so a mainnet selection is read-only.
+fn network() -> ckb_sdk::types::NetworkType {
+    if NETWORK_KIND.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+        ckb_sdk::types::NetworkType::Mainnet
+    } else {
+        ckb_sdk::types::NetworkType::Testnet
+    }
+}
+
+fn set_network(kind: ckb_sdk::types::NetworkType) {
+    let value = match kind {
+        ckb_sdk::types::NetworkType::Mainnet => 0,
+        _ => 1,
+    };
+    NETWORK_KIND.store(value, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn network_name() -> &'static str {
+    match network() {
+        ckb_sdk::types::NetworkType::Mainnet => "Mainnet",
+        _ => "Testnet",
+    }
+}
+
+fn signing_allowed() -> Result<(), String> {
+    if network() == ckb_sdk::types::NetworkType::Testnet {
+        Ok(())
+    } else {
+        Err("Mainnet signing is disabled in this preview; select a testnet node".to_owned())
+    }
+}
 
 /// Pages in the navigation rail; the rest are reached from them and show Back.
 fn in_nav(page: usize) -> bool {
     page < 6
+}
+
+fn clear_signal(signal: &Signal<String>) {
+    signal.set(String::new());
 }
 
 fn page_title(page: usize) -> &'static str {
@@ -57,7 +94,7 @@ fn descriptor_address(path: &str) -> Result<String, String> {
     let json = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
     let descriptor = AccountDescriptor::from_json(&json).map_err(|error| error.to_string())?;
     descriptor
-        .primary_address_on(NETWORK)
+        .primary_address_on(network())
         .map_err(|error| error.to_string())
 }
 
@@ -253,6 +290,7 @@ fn sidebar(
     descriptor_path: Signal<String>,
     descriptors: Signal<Vec<String>>,
     experimental_open: Signal<bool>,
+    net_kind: Signal<usize>,
 ) -> View {
     let mut items: Vec<AnyElement> = Vec::new();
     for index in 0..4usize {
@@ -391,9 +429,14 @@ fn sidebar(
         .children(items)
         .child(view().flex_1())
         .child(
-            text("Testnet · node in Settings")
-                .text_size(px(11.0))
-                .text_color(move || RAIL_FAINT),
+            text(move || {
+                format!(
+                    "{} · node in Settings",
+                    if net_kind.get() == 1 { "Mainnet" } else { "Testnet" }
+                )
+            })
+            .text_size(px(11.0))
+            .text_color(move || RAIL_FAINT),
         )
 }
 
@@ -508,6 +551,7 @@ pub fn Shell() -> impl IntoElement {
     let experimental_open = signal(false);
     let advanced_open = signal(false);
     let add_network_open = signal(false);
+    let net_kind = signal(0usize);
     let busy = signal(false);
     let vault_path = signal(String::new());
     let vault_password = signal(String::new());
@@ -620,7 +664,7 @@ pub fn Shell() -> impl IntoElement {
         status.set("Reading the address through the node indexer…".to_owned());
         spawn(async move {
             let joined = blocking(move || {
-                let source = IndexerAddressSource::connect(&url, NETWORK, 10)?;
+                let source = IndexerAddressSource::connect(&url, network(), 10)?;
                 source.address_inventory(&watch, 1_000)
             })
             .await;
@@ -658,7 +702,7 @@ pub fn Shell() -> impl IntoElement {
         status.set("Reading committed history…".to_owned());
         spawn(async move {
             let joined = blocking(move || {
-                let source = IndexerAddressSource::connect(&url, NETWORK, 10)?;
+                let source = IndexerAddressSource::connect(&url, network(), 10)?;
                 source.address_history(&watch, 20)
             })
             .await;
@@ -715,7 +759,7 @@ pub fn Shell() -> impl IntoElement {
             let joined = blocking(move || {
                 let request = TransferRequest {
                     node_url: &url,
-                    network: NETWORK,
+                    network: network(),
                     sender: &watch,
                     receiver: &to,
                     amount_shannons,
@@ -773,7 +817,7 @@ pub fn Shell() -> impl IntoElement {
                 neuron_core::prepare_send_all_selected(
                     &neuron_core::SendAllRequest {
                         node_url: &url,
-                        network: NETWORK,
+                        network: network(),
                         sender: &watch,
                         receiver: &to,
                         fee_rate: rate,
@@ -995,7 +1039,7 @@ pub fn Shell() -> impl IntoElement {
                 let records = journal.list().map_err(|error| error.to_string())?;
                 for record in &records {
                     if let Ok(report) =
-                        neuron_core::transaction_status(&url, NETWORK, record.tx_hash.clone())
+                        neuron_core::transaction_status(&url, network(), record.tx_hash.clone())
                     {
                         let _ = journal.update_status(
                             &record.tx_hash,
@@ -1096,12 +1140,12 @@ pub fn Shell() -> impl IntoElement {
                     .neuron_account()
                     .map_err(|error| error.to_string())?
                     .ok_or("Only Neuron mnemonic accounts scan HD branches")?;
-                let source = IndexerAddressSource::connect(&url, NETWORK, 10)
+                let source = IndexerAddressSource::connect(&url, network(), 10)
                     .map_err(|error| error.to_string())?;
                 neuron_core::discover_account(
                     &account,
                     &source,
-                    NETWORK,
+                    network(),
                     neuron_core::DiscoveryOptions {
                         gap_limit: 20,
                         max_addresses_per_branch: 200,
@@ -1164,7 +1208,7 @@ pub fn Shell() -> impl IntoElement {
         status.set("Reading assets and cells…".to_owned());
         spawn(async move {
             let joined = blocking(move || {
-                let source = IndexerAddressSource::connect(&url, NETWORK, 10)
+                let source = IndexerAddressSource::connect(&url, network(), 10)
                     .map_err(|error| error.to_string())?;
                 let inventory = source
                     .address_inventory(&watch, 1_000)
@@ -1271,7 +1315,7 @@ pub fn Shell() -> impl IntoElement {
         status.set("Reading DAO positions…".to_owned());
         spawn(async move {
             let joined = blocking(move || {
-                let source = IndexerAddressSource::connect(&url, NETWORK, 10)
+                let source = IndexerAddressSource::connect(&url, network(), 10)
                     .map_err(|error| error.to_string())?;
                 source
                     .dao_positions(&watch, 1_000)
@@ -1356,7 +1400,7 @@ pub fn Shell() -> impl IntoElement {
             let joined = blocking(move || {
                 let request = neuron_core::XudtTransferRequest {
                     node_url: &url,
-                    network: NETWORK,
+                    network: network(),
                     sender: &watch,
                     receiver: &receiver,
                     type_args: &args,
@@ -1491,7 +1535,7 @@ pub fn Shell() -> impl IntoElement {
                         .map_err(|error| error.to_string())
                         .and_then(|account| {
                             AccountDescriptor::neuron(&account, DescriptorNetwork::Testnet)
-                                .primary_address_on(NETWORK)
+                                .primary_address_on(network())
                                 .map_err(|error| error.to_string())
                         }),
                 ),
@@ -1539,7 +1583,7 @@ pub fn Shell() -> impl IntoElement {
                     0 => neuron_core::prepare_acp_creation_selected(
                         &TransferRequest {
                             node_url: &url,
-                            network: NETWORK,
+                            network: network(),
                             sender: &watch,
                             receiver: &acp_address,
                             amount_shannons: amount,
@@ -1554,7 +1598,7 @@ pub fn Shell() -> impl IntoElement {
                     1 => neuron_core::prepare_acp_deposit(
                         &TransferRequest {
                             node_url: &url,
-                            network: NETWORK,
+                            network: network(),
                             sender: &watch,
                             receiver: &acp_address,
                             amount_shannons: amount,
@@ -1568,7 +1612,7 @@ pub fn Shell() -> impl IntoElement {
                     _ => neuron_core::prepare_acp_withdrawal(
                         &neuron_core::SendAllRequest {
                             node_url: &url,
-                            network: NETWORK,
+                            network: network(),
                             sender: &watch,
                             receiver: &watch,
                             fee_rate: 1_000,
@@ -1674,7 +1718,7 @@ pub fn Shell() -> impl IntoElement {
                         neuron_core::prepare_basic_sudt_cheque_issue(
                             &neuron_core::XudtTransferRequest {
                                 node_url: &url,
-                                network: NETWORK,
+                                network: network(),
                                 sender: &watch,
                                 receiver: &cheque,
                                 type_args: &args,
@@ -1691,7 +1735,7 @@ pub fn Shell() -> impl IntoElement {
                     1 => neuron_core::prepare_basic_sudt_cheque_claim(
                         &neuron_core::ChequeClaimRequest {
                             node_url: &url,
-                            network: NETWORK,
+                            network: network(),
                             sender: &other,
                             receiver: &watch,
                             type_args: &args,
@@ -1705,7 +1749,7 @@ pub fn Shell() -> impl IntoElement {
                     _ => neuron_core::prepare_basic_sudt_cheque_withdrawal(
                         &neuron_core::ChequeWithdrawRequest {
                             node_url: &url,
-                            network: NETWORK,
+                            network: network(),
                             sender: &watch,
                             receiver: &other,
                             type_args: &args,
@@ -1816,7 +1860,7 @@ pub fn Shell() -> impl IntoElement {
                 &phrase,
                 Branch::Receiving,
                 0,
-                NETWORK,
+                network(),
                 &watch,
                 &text,
             ),
@@ -1826,7 +1870,7 @@ pub fn Shell() -> impl IntoElement {
                         &master,
                         Branch::Receiving,
                         0,
-                        NETWORK,
+                        network(),
                         &watch,
                         &text,
                     ),
@@ -1854,7 +1898,7 @@ pub fn Shell() -> impl IntoElement {
     let read_fees = move || {
         let url = node.get();
         spawn(async move {
-            let joined = blocking(move || neuron_core::fee_quote(&url, NETWORK)).await;
+            let joined = blocking(move || neuron_core::fee_quote(&url, network())).await;
             match joined {
                 Ok(Ok(quote)) => {
                     fee_baseline.set(quote.baseline_shannons_per_kilo.to_string());
@@ -1887,7 +1931,7 @@ pub fn Shell() -> impl IntoElement {
     let refresh_sync = move || {
         let url = node.get();
         spawn(async move {
-            let joined = blocking(move || neuron_core::node_sync_progress(&url, NETWORK)).await;
+            let joined = blocking(move || neuron_core::node_sync_progress(&url, network())).await;
             match joined {
                 Ok(Ok(progress)) => {
                     sync_synced.set(progress.synced);
@@ -1923,12 +1967,12 @@ pub fn Shell() -> impl IntoElement {
                     .neuron_account()
                     .map_err(|error| error.to_string())?
                     .ok_or("Only Neuron mnemonic accounts aggregate HD branches")?;
-                let source = IndexerAddressSource::connect(&url, NETWORK, 10)
+                let source = IndexerAddressSource::connect(&url, network(), 10)
                     .map_err(|error| error.to_string())?;
                 let report = neuron_core::discover_account(
                     &account,
                     &source,
-                    NETWORK,
+                    network(),
                     neuron_core::DiscoveryOptions {
                         gap_limit: 20,
                         max_addresses_per_branch: 100,
@@ -2004,7 +2048,7 @@ pub fn Shell() -> impl IntoElement {
             let joined = blocking(move || {
                 let acp_address = neuron_core::acp_address_for_standard(&watch)
                     .map_err(|error| error.to_string())?;
-                let source = IndexerAddressSource::connect(&url, NETWORK, 10)
+                let source = IndexerAddressSource::connect(&url, network(), 10)
                     .map_err(|error| error.to_string())?;
                 let inventory = source
                     .address_inventory(&acp_address, 10_000)
@@ -2159,7 +2203,7 @@ pub fn Shell() -> impl IntoElement {
                 neuron_core::prepare_post_quantum_transfer_excluding(
                     &TransferRequest {
                         node_url: &url,
-                        network: NETWORK,
+                        network: network(),
                         sender: &sender,
                         receiver: &receiver,
                         amount_shannons,
@@ -2262,12 +2306,12 @@ pub fn Shell() -> impl IntoElement {
                     .neuron_account()
                     .map_err(|error| error.to_string())?
                     .ok_or("Only Neuron mnemonic accounts merge account history")?;
-                let source = IndexerAddressSource::connect(&url, NETWORK, 10)
+                let source = IndexerAddressSource::connect(&url, network(), 10)
                     .map_err(|error| error.to_string())?;
                 let report = neuron_core::discover_account(
                     &account,
                     &source,
-                    NETWORK,
+                    network(),
                     neuron_core::DiscoveryOptions {
                         gap_limit: 20,
                         max_addresses_per_branch: 100,
@@ -2333,12 +2377,12 @@ pub fn Shell() -> impl IntoElement {
                     .neuron_account()
                     .map_err(|error| error.to_string())?
                     .ok_or("Only Neuron mnemonic accounts merge account DAO")?;
-                let source = IndexerAddressSource::connect(&url, NETWORK, 10)
+                let source = IndexerAddressSource::connect(&url, network(), 10)
                     .map_err(|error| error.to_string())?;
                 let report = neuron_core::discover_account(
                     &account,
                     &source,
-                    NETWORK,
+                    network(),
                     neuron_core::DiscoveryOptions {
                         gap_limit: 20,
                         max_addresses_per_branch: 100,
@@ -2626,7 +2670,7 @@ pub fn Shell() -> impl IntoElement {
             let joined = blocking(move || {
                 neuron_core::prepare_dao_deposit(&neuron_core::DaoDepositRequest {
                     node_url: &url,
-                    network: NETWORK,
+                    network: network(),
                     sender: &watch,
                     amount_shannons,
                     fee_rate: 1_000,
@@ -2673,7 +2717,7 @@ pub fn Shell() -> impl IntoElement {
             let joined = blocking(move || {
                 let signed = match unlock(std::path::Path::new(&vault), &password) {
                     Ok(phrase) => neuron_core::sign_prepared_dao_deposit(
-                        plan, &phrase, Branch::Receiving, 0, NETWORK, &watch, &url,
+                        plan, &phrase, Branch::Receiving, 0, network(), &watch, &url,
                     ),
                     Err(VaultError::InvalidFormat) => {
                         let master = unlock_neuron_master_key(
@@ -2682,7 +2726,7 @@ pub fn Shell() -> impl IntoElement {
                         )
                         .map_err(|error| error.to_string())?;
                         neuron_core::sign_prepared_dao_deposit_from_master(
-                            plan, &master, Branch::Receiving, 0, NETWORK, &watch, &url,
+                            plan, &master, Branch::Receiving, 0, network(), &watch, &url,
                         )
                     }
                     Err(error) => return Err(error.to_string()),
@@ -2704,6 +2748,35 @@ pub fn Shell() -> impl IntoElement {
                 Err(error) => status.set(format!("Could not deposit: {error}")),
             }
         });
+    };
+
+    let select_network = move |kind: usize| {
+        set_network(if kind == 1 {
+            ckb_sdk::types::NetworkType::Mainnet
+        } else {
+            ckb_sdk::types::NetworkType::Testnet
+        });
+        net_kind.set(kind);
+        node.set(if kind == 1 {
+            "https://mainnet.ckb.dev".to_owned()
+        } else {
+            "https://testnet.ckb.dev".to_owned()
+        });
+        let path = descriptor_path.get();
+        if !path.is_empty() {
+            match descriptor_address(&path) {
+                Ok(new_address) => address.set(new_address),
+                Err(error) => status.set(format!("Could not derive the address: {error}")),
+            }
+        }
+        clear_signal(&plan);
+        clear_signal(&total);
+        clear_signal(&plain);
+        clear_signal(&live_cells);
+        clear_signal(&tokens);
+        clear_signal(&dao_available);
+        clear_signal(&dao_locked);
+        status.set("Network switched; reads reload for the new network.".to_owned());
     };
 
     let manage_accounts = move || page.set(ACCOUNTS_PAGE);
@@ -2737,7 +2810,7 @@ pub fn Shell() -> impl IntoElement {
         .flex_1()
         .flex_row()
         .bg(move || theme().background)
-        .child(sidebar(page, address, descriptor_path, descriptors, experimental_open))
+        .child(sidebar(page, address, descriptor_path, descriptors, experimental_open, net_kind))
         .child(
             view()
                 .flex_1()
@@ -2772,6 +2845,26 @@ pub fn Shell() -> impl IntoElement {
                                 .flex_row()
                                 .items_center()
                                 .gap(px(8.0))
+                                .child(
+                                    text(move || {
+                                        let host = node
+                                            .get()
+                                            .split("//")
+                                            .nth(1)
+                                            .unwrap_or_default()
+                                            .split('/')
+                                            .next()
+                                            .unwrap_or_default()
+                                            .to_owned();
+                                        format!(
+                                            "{} {}",
+                                            if net_kind.get() == 1 { "Mainnet" } else { "Testnet" },
+                                            host
+                                        )
+                                    })
+                                    .text_size(px(13.0))
+                                    .text_color(move || theme().foreground),
+                                )
                                 .child(
                                     view()
                                         .px(px(8.0))
@@ -2940,6 +3033,8 @@ pub fn Shell() -> impl IntoElement {
                             check_backup_action.clone(),
                             add_menu_open,
                             add_network_open,
+                            net_kind,
+                            select_network.clone(),
                             refresh_journal.clone(),
                             node,
                             reset_node.clone(),
@@ -4330,6 +4425,8 @@ fn settings_page(
     check_backup: impl Fn() + 'static,
     add_menu_open: Signal<bool>,
     add_network_open: Signal<bool>,
+    net_kind: Signal<usize>,
+    select_network: impl Fn(usize) + Clone + 'static,
     refresh_journal: impl Fn() + 'static,
     node_signal: Signal<String>,
     reset_node: impl Fn() + 'static,
@@ -4460,13 +4557,23 @@ fn settings_page(
         ));
     let _ = (&open_messages, &open_pq, &open_offline);
 
+    let pick_mainnet = select_network.clone();
+    let pick_testnet = select_network.clone();
+    let pick_mainnet_local = select_network.clone();
     let network = view()
         .gap(px(6.0))
+        .child(radio_row(
+            "ckb.dev",
+            "https://mainnet.ckb.dev",
+            "Mainnet",
+            net_kind.get() == 1,
+            move || pick_mainnet(1),
+        ))
         .child(radio_row(
             "Internal Node",
             "http://127.0.0.1:8114",
             "Full node",
-            node.get() == "http://127.0.0.1:8114",
+            false,
             {
                 let node_signal = node_signal;
                 move || node_signal.set("http://127.0.0.1:8114".to_owned())
@@ -4476,7 +4583,7 @@ fn settings_page(
             "Light Client",
             "http://127.0.0.1:9000",
             "Light client",
-            node.get() == "http://127.0.0.1:9000",
+            false,
             {
                 let node_signal = node_signal;
                 move || node_signal.set("http://127.0.0.1:9000".to_owned())
@@ -4486,11 +4593,8 @@ fn settings_page(
             "ckb.dev",
             "https://testnet.ckb.dev",
             "Testnet",
-            node.get() == "https://testnet.ckb.dev",
-            {
-                let node_signal = node_signal;
-                move || node_signal.set("https://testnet.ckb.dev".to_owned())
-            },
+            net_kind.get() == 0,
+            move || pick_testnet(0),
         ))
         .child(
             button()
@@ -4946,7 +5050,7 @@ fn hex_decode_into(value: &str, out: &mut [u8]) -> Result<(), ()> {
 fn derive_address(phrase: &str) -> Result<String, String> {
     let account = NeuronAccount::from_mnemonic(phrase).map_err(|error| error.to_string())?;
     AccountDescriptor::neuron(&account, DescriptorNetwork::Testnet)
-        .primary_address_on(NETWORK)
+        .primary_address_on(network())
         .map_err(|error| error.to_string())
 }
 
@@ -4985,6 +5089,7 @@ fn sign_and_send(
     node_url: &str,
     mode: SignMode,
 ) -> Result<String, String> {
+    signing_allowed()?;
     let unlock = match unlock(std::path::Path::new(vault), password) {
         Ok(phrase) => Ok(Secret::Mnemonic(phrase)),
         Err(VaultError::InvalidFormat) => unlock_neuron_master_key(
@@ -5001,7 +5106,7 @@ fn sign_and_send(
             phrase,
             Branch::Receiving,
             0,
-            NETWORK,
+            network(),
             address,
             node_url,
         ),
@@ -5011,7 +5116,7 @@ fn sign_and_send(
                 master,
                 Branch::Receiving,
                 0,
-                NETWORK,
+                network(),
                 address,
                 node_url,
             )
@@ -5022,7 +5127,7 @@ fn sign_and_send(
                 phrase,
                 Branch::Receiving,
                 0,
-                NETWORK,
+                network(),
                 address,
                 node_url,
             )
@@ -5033,7 +5138,7 @@ fn sign_and_send(
                 master,
                 Branch::Receiving,
                 0,
-                NETWORK,
+                network(),
                 address,
                 node_url,
             )
@@ -5044,7 +5149,7 @@ fn sign_and_send(
                 phrase,
                 Branch::Receiving,
                 0,
-                NETWORK,
+                network(),
                 address,
                 node_url,
             )
@@ -5055,7 +5160,7 @@ fn sign_and_send(
                 master,
                 Branch::Receiving,
                 0,
-                NETWORK,
+                network(),
                 address,
                 node_url,
             )
@@ -5066,7 +5171,7 @@ fn sign_and_send(
                 phrase,
                 Branch::Receiving,
                 0,
-                NETWORK,
+                network(),
                 address,
                 node_url,
             )
@@ -5077,7 +5182,7 @@ fn sign_and_send(
                 master,
                 Branch::Receiving,
                 0,
-                NETWORK,
+                network(),
                 address,
                 node_url,
             )
@@ -5088,7 +5193,7 @@ fn sign_and_send(
                 phrase,
                 Branch::Receiving,
                 0,
-                NETWORK,
+                network(),
                 address,
                 node_url,
             )
@@ -5099,7 +5204,7 @@ fn sign_and_send(
                 master,
                 Branch::Receiving,
                 0,
-                NETWORK,
+                network(),
                 address,
                 node_url,
             )
@@ -5125,7 +5230,7 @@ fn plan_plain_package(
     let prepared = neuron_core::prepare_transfer_selected(
         &TransferRequest {
             node_url,
-            network: NETWORK,
+            network: network(),
             sender,
             receiver,
             amount_shannons,
@@ -5171,7 +5276,7 @@ fn plan_token_package(
 ) -> Result<String, String> {
     let request = neuron_core::XudtTransferRequest {
         node_url,
-        network: NETWORK,
+        network: network(),
         sender,
         receiver,
         type_args,
@@ -5228,7 +5333,7 @@ fn plan_pq_package(
     let prepared = neuron_core::prepare_post_quantum_transfer_excluding(
         &TransferRequest {
             node_url,
-            network: NETWORK,
+            network: network(),
             sender,
             receiver,
             amount_shannons,
@@ -5273,7 +5378,7 @@ fn check_backup(vault: &str, password: &str, expected: &str) -> Result<String, S
     if let Ok(master) = unlock_neuron_master_key(path, password) {
         let account = NeuronAccount::from_master_key(&master).map_err(|error| error.to_string())?;
         let candidate = AccountDescriptor::neuron(&account, DescriptorNetwork::Testnet)
-            .primary_address_on(NETWORK)
+            .primary_address_on(network())
             .map_err(|error| error.to_string())?;
         return Ok(if candidate == expected {
             "Backup matches the selected account (master-key vault).".to_owned()
@@ -5340,6 +5445,7 @@ fn verify_pq_package(path: &str) -> Result<String, String> {
 }
 
 fn sign_plain_package(unsigned: &str, vault: &str, password: &str, output: &str) -> Result<String, String> {
+    signing_allowed()?;
     let package: neuron_core::OfflinePlainTransferPackage = read_json(unsigned)?;
     let signed = match unlock(std::path::Path::new(vault), password) {
         Ok(phrase) => package.sign_with_mnemonic(&phrase),
@@ -5357,6 +5463,7 @@ fn sign_plain_package(unsigned: &str, vault: &str, password: &str, output: &str)
 }
 
 fn sign_token_package(unsigned: &str, vault: &str, password: &str, output: &str) -> Result<String, String> {
+    signing_allowed()?;
     let package: neuron_core::OfflineTokenTransferPackage = read_json(unsigned)?;
     let signed = match unlock(std::path::Path::new(vault), password) {
         Ok(phrase) => package.sign_with_mnemonic(&phrase),
@@ -5374,6 +5481,7 @@ fn sign_token_package(unsigned: &str, vault: &str, password: &str, output: &str)
 }
 
 fn sign_pq_package(unsigned: &str, vault: &str, password: &str, output: &str) -> Result<String, String> {
+    signing_allowed()?;
     let package: neuron_core::OfflinePostQuantumPackage = read_json(unsigned)?;
     let secret = neuron_vault::unlock_post_quantum_key(std::path::Path::new(vault), password)
         .map_err(|error| error.to_string())?;
@@ -5425,6 +5533,7 @@ fn submit_signed(
     transaction: ckb_jsonrpc_types::TransactionView,
     node_url: &str,
 ) -> Result<String, String> {
+    signing_allowed()?;
     let node = ckb_sdk::rpc::CkbRpcClient::new_with_timeout(
         node_url,
         std::time::Duration::from_secs(30),
