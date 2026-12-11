@@ -389,10 +389,12 @@ pub fn Shell() -> impl IntoElement {
     let receiver = signal(String::new());
     let amount = signal(String::new());
     let fee_rate = signal("1000".to_owned());
+    let description = signal(String::new());
     let plan = signal(String::new());
     let history = signal(Vec::<TxRow>::new());
     let history_selected = signal(usize::MAX);
     let hide_balance = signal(false);
+    let add_menu_open = signal(false);
     let busy = signal(false);
     let vault_path = signal(String::new());
     let vault_password = signal(String::new());
@@ -705,6 +707,7 @@ pub fn Shell() -> impl IntoElement {
         let url = node.get();
         let vault = vault_path.get();
         let password = Zeroizing::new(vault_password.get());
+        let note = description.get();
         if vault.is_empty() || password.is_empty() || busy.get() {
             status.set("Enter the vault file and its password to sign.".to_owned());
             return;
@@ -727,6 +730,10 @@ pub fn Shell() -> impl IntoElement {
             busy.set(false);
             match result {
                 Ok(hash) => {
+                    if let Ok(expected) = hash.parse::<ckb_types::H256>() {
+                        let _ = neuron_journal::Journal::open_local()
+                            .and_then(|journal| journal.set_note(&expected, &note));
+                    }
                     signed_hash.set(hash.clone());
                     status.set(format!(
                         "Transaction {hash} submitted and journaled. Refresh its status later."
@@ -854,8 +861,10 @@ pub fn Shell() -> impl IntoElement {
                                 match record.submission {
                                     Submission::Requested => "requested",
                                     Submission::Accepted => "accepted",
-                                }
+                                },
                             )
+                            .trim_end()
+                            .to_owned()
                         })
                         .collect::<Vec<_>>(),
                 );
@@ -1306,6 +1315,12 @@ pub fn Shell() -> impl IntoElement {
             busy.set(false);
             match result {
                 Ok(hash) => {
+                    if let Ok(expected) = hash.parse::<ckb_types::H256>() {
+                        let _ = neuron_journal::Journal::open_local()
+                            .and_then(|journal| {
+                                journal.set_note(&expected, &description.get())
+                            });
+                    }
                     token_hash.set(hash.clone());
                     status.set(format!("Token transaction {hash} submitted and journaled."));
                 }
@@ -2711,6 +2726,7 @@ pub fn Shell() -> impl IntoElement {
                             token_plan,
                             token_hash,
                             total,
+                            description,
                             review_send.clone(),
                             review_send_all.clone(),
                             sign_send.clone(),
@@ -2807,6 +2823,7 @@ pub fn Shell() -> impl IntoElement {
                             backup_password,
                             backup_result,
                             check_backup_action.clone(),
+                            add_menu_open,
                             node,
                             reset_node.clone(),
                         )))
@@ -3044,6 +3061,7 @@ fn send_page(
     token_plan: Signal<String>,
     token_hash: Signal<String>,
     total: Signal<String>,
+    description: Signal<String>,
     review: impl Fn() + 'static,
     review_send_all: impl Fn() + 'static,
     sign_send: impl Fn() + 'static,
@@ -3065,6 +3083,7 @@ fn send_page(
                 .child(body("Send CKB"))
                 .child(muted(move || format!("Balance at the selected address: {} CKB", total.get())))
                 .child(field(receiver, "Receiver ckt1…"))
+                .child(field(description, "Description (local note, never sent)"))
                 .child(
                     view()
                         .flex_row()
@@ -4000,10 +4019,10 @@ fn settings_page(
     node: Signal<String>,
     descriptor_path: Signal<String>,
     address: Signal<String>,
-    create_wallet: impl Fn() + 'static,
+    create_wallet: impl Fn() + Clone + 'static,
     save: impl Fn() + 'static,
-    manage: impl Fn() + 'static,
-    import_wallet: impl Fn() + 'static,
+    manage: impl Fn() + Clone + 'static,
+    import_wallet: impl Fn() + Clone + 'static,
     dark_mode: Signal<bool>,
     fee_baseline: Signal<String>,
     fee_minimum: Signal<String>,
@@ -4018,20 +4037,62 @@ fn settings_page(
     backup_password: Signal<String>,
     backup_result: Signal<String>,
     check_backup: impl Fn() + 'static,
+    add_menu_open: Signal<bool>,
     node_signal: Signal<String>,
     reset_node: impl Fn() + 'static,
 ) -> View {
+    let menu = add_menu_open;
+    let create = create_wallet.clone();
+    let import = import_wallet.clone();
+    let manage_menu = manage.clone();
     let wallets = view()
         .gap(px(6.0))
         .child(mono(move || address.get()))
         .child(muted(move || format!("descriptor {}", descriptor_path.get())))
         .child(
             view()
-                .flex_row()
-                .gap(px(8.0))
-                .child(primary_button("Create a Wallet", create_wallet))
-                .child(secondary_button("Manage accounts", manage))
-                .child(secondary_button("Import a seed or keystore", import_wallet)),
+                .flex_col()
+                .gap(px(4.0))
+                .child(secondary_button("+ Add One More", move || menu.set(!menu.get())))
+                .child(when(move || menu.get(), move || {
+                    let create = create.clone();
+                    let import = import.clone();
+                    let manage = manage_menu.clone();
+                    view()
+                        .gap(px(2.0))
+                        .p(px(4.0))
+                        .rounded(move || theme().radius)
+                        .bg(move || theme().background)
+                        .border_1()
+                        .border_color(move || theme().border)
+                        .child(
+                            button()
+                                .w_full()
+                                .px(px(10.0))
+                                .py(px(5.0))
+                                .rounded(move || theme().radius)
+                                .on_press(move || create())
+                                .child(body("Create a Wallet")),
+                        )
+                        .child(
+                            button()
+                                .w_full()
+                                .px(px(10.0))
+                                .py(px(5.0))
+                                .rounded(move || theme().radius)
+                                .on_press(move || import())
+                                .child(body("Import Wallet Seed or Keystore")),
+                        )
+                        .child(
+                            button()
+                                .w_full()
+                                .px(px(10.0))
+                                .py(px(5.0))
+                                .rounded(move || theme().radius)
+                                .on_press(move || manage())
+                                .child(body("Manage watch-only accounts")),
+                        )
+                })),
         );
     let general = view()
         .gap(px(8.0))
