@@ -504,6 +504,7 @@ pub fn Shell() -> impl IntoElement {
     let receive_open = signal(false);
     let experimental_open = signal(false);
     let advanced_open = signal(false);
+    let add_network_open = signal(false);
     let busy = signal(false);
     let vault_path = signal(String::new());
     let vault_password = signal(String::new());
@@ -2935,6 +2936,7 @@ pub fn Shell() -> impl IntoElement {
                             backup_result,
                             check_backup_action.clone(),
                             add_menu_open,
+                            add_network_open,
                             refresh_journal.clone(),
                             node,
                             reset_node.clone(),
@@ -4321,6 +4323,7 @@ fn settings_page(
     backup_result: Signal<String>,
     check_backup: impl Fn() + 'static,
     add_menu_open: Signal<bool>,
+    add_network_open: Signal<bool>,
     refresh_journal: impl Fn() + 'static,
     node_signal: Signal<String>,
     reset_node: impl Fn() + 'static,
@@ -4481,7 +4484,22 @@ fn settings_page(
                 move || node_signal.set("https://testnet.ckb.dev".to_owned())
             },
         ))
-        .child(field(node, "Custom full-node RPC URL"))
+        .child(
+            button()
+                .px(px(12.0))
+                .py(px(6.0))
+                .on_press(move || add_network_open.set(!add_network_open.get()))
+                .child(
+                    text("+  Add Network")
+                        .text_size(px(14.0))
+                        .text_color(move || theme().muted_foreground),
+                ),
+        )
+        .child(when(move || add_network_open.get(), move || {
+            card()
+                .gap(px(8.0))
+                .child(field(node, "Custom full-node RPC URL"))
+        }))
         .child(
             view()
                 .flex_row()
@@ -4541,45 +4559,72 @@ fn settings_page(
         .child(settings_row("Backup", backup))
 }
 
+fn radio_indicator(active: bool) -> View {
+    if active {
+        view()
+            .w(px(20.0))
+            .h(px(20.0))
+            .flex_shrink_0()
+            .rounded(px(999.0))
+            .items_center()
+            .justify_center()
+            .bg(move || theme().primary)
+            .child(
+                text("✓")
+                    .text_size(px(11.0))
+                    .text_color(move || theme().primary_foreground),
+            )
+    } else {
+        view()
+            .w(px(20.0))
+            .h(px(20.0))
+            .flex_shrink_0()
+            .rounded(px(999.0))
+            .border_1()
+            .border_color(move || theme().border)
+    }
+}
+
+fn type_pill(kind: &'static str) -> Text {
+    text(kind)
+        .text_size(px(11.0))
+        .text_color(move || theme().muted_foreground)
+        .px(px(8.0))
+        .py(px(2.0))
+        .rounded(px(999.0))
+        .border_1()
+        .border_color(move || theme().border)
+}
+
 fn radio_row(
     label: &'static str,
     url: &'static str,
     kind: &'static str,
     active: bool,
     on_press: impl Fn() + 'static,
-) -> View {
-    view()
-        .flex_row()
-        .gap(px(8.0))
-        .items_center()
+) -> impl IntoElement {
+    button()
+        .w_full()
+        .px(px(12.0))
+        .py(px(9.0))
+        .rounded(move || theme().radius)
+        .bg(move || theme().card)
+        .hover(move |style| style.bg(theme().secondary))
+        .on_press(on_press)
         .child(
-            text(if active { "✓" } else { "○" })
-                .text_size(px(14.0))
-                .text_color(move || {
-                    if active { theme().primary } else { theme().muted_foreground }
-                }),
-        )
-        .child(
-            button()
-                .px(px(4.0))
-                .py(px(2.0))
-                .on_press(on_press)
+            view()
+                .flex_row()
+                .gap(px(10.0))
+                .items_center()
+                .child(radio_indicator(active))
                 .child(
                     text(format!("{label} ({url})"))
-                        .text_size(px(13.0))
+                        .text_size(px(14.0))
                         .text_color(move || {
                             if active { theme().primary } else { theme().foreground }
                         }),
-                ),
-        )
-        .child(
-            text(kind)
-                .text_size(px(11.0))
-                .text_color(move || theme().muted_foreground)
-                .px(px(6.0))
-                .py(px(1.0))
-                .rounded(px(999.0))
-                .bg(move || theme().secondary),
+                )
+                .child(type_pill(kind)),
         )
 }
 
