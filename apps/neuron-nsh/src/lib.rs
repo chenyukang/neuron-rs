@@ -244,13 +244,51 @@ fn sidebar(page: Signal<usize>) -> View {
         .child(muted("Testnet · node in Settings"))
 }
 
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct SavedSettings {
+    node: Option<String>,
+    descriptor: Option<String>,
+}
+
+fn settings_path() -> std::path::PathBuf {
+    dirs::data_local_dir()
+        .unwrap_or_else(|| std::path::PathBuf::from("/tmp"))
+        .join("neuron-rs")
+        .join("nsh-settings.json")
+}
+
+fn load_settings() -> SavedSettings {
+    std::fs::read(settings_path())
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn save_settings(settings: &SavedSettings) -> Result<(), String> {
+    let path = settings_path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    let bytes = serde_json::to_vec_pretty(settings).map_err(|error| error.to_string())?;
+    std::fs::write(&path, bytes).map_err(|error| error.to_string())
+}
+
 #[component]
 pub fn App() -> impl IntoElement {
     let page = signal(0usize);
+    let saved = load_settings();
     let node = signal(
-        std::env::var("NEURON_NODE").unwrap_or_else(|_| "https://testnet.ckb.dev".to_owned()),
+        std::env::var("NEURON_NODE")
+            .ok()
+            .or(saved.node.clone())
+            .unwrap_or_else(|| "https://testnet.ckb.dev".to_owned()),
     );
-    let descriptor_path = signal(default_descriptor_path());
+    let descriptor_path = signal(
+        std::env::var("NEURON_WATCH_DESCRIPTOR")
+            .ok()
+            .or(saved.descriptor.clone())
+            .unwrap_or_else(default_descriptor_path),
+    );
     let address = signal(descriptor_address(&descriptor_path.get()).unwrap_or_default());
     let status = signal(if address.get().is_empty() {
         "Set NEURON_WATCH_DESCRIPTOR to a public account descriptor.".to_owned()
@@ -261,6 +299,7 @@ pub fn App() -> impl IntoElement {
     let plain = signal("—".to_owned());
     let live_cells = signal("—".to_owned());
     let tip = signal("—".to_owned());
+    let tokens = signal("—".to_owned());
     let receiver = signal(String::new());
     let amount = signal(String::new());
     let fee_rate = signal("1000".to_owned());
@@ -281,6 +320,7 @@ pub fn App() -> impl IntoElement {
     let wallet_name = signal(String::new());
     let wallet_password = signal(String::new());
     let wallet_confirm = signal(String::new());
+    let journal_rows = signal(Vec::<String>::new());
 
     let refresh_balance = move || {
         let watch = address.get();
@@ -308,6 +348,7 @@ pub fn App() -> impl IntoElement {
                     plain.set(dump_ckb(inventory.balance.plain_shannons));
                     live_cells.set(inventory.balance.live_cells.to_string());
                     tip.set(inventory.balance.indexer_tip.to_string());
+                    tokens.set(inventory.tokens.len().to_string());
                     status.set(format!(
                         "Balance read at indexer block {}.",
                         inventory.balance.indexer_tip
@@ -543,6 +584,92 @@ pub fn App() -> impl IntoElement {
         }
     };
 
+    let save_settings_action = move || {
+        let settings = SavedSettings {
+            node: Some(node.get()),
+            descriptor: Some(descriptor_path.get()),
+        };
+        match save_settings(&settings) {
+            Ok(()) => status.set("Settings saved.".to_owned()),
+            Err(error) => status.set(format!("Could not save settings: {error}")),
+        }
+    };
+
+    let load_journal = move || {
+        match Journal::open_local().and_then(|journal| journal.list()) {
+            Ok(records) => {
+                journal_rows.set(
+                    records
+                        .iter()
+                        .map(|record| {
+                            format!(
+                                "{} · {} · {}",
+                                short(&format!("{:#x}", record.tx_hash), 18, 8),
+                                record
+                                    .chain_status
+                                    .as_ref()
+                                    .map(|status| format!("{status:?}").to_ascii_lowercase())
+                                    .unwrap_or_else(|| "not checked".to_owned()),
+                                match record.submission {
+                                    Submission::Requested => "requested",
+                                    Submission::Accepted => "accepted",
+                                }
+                            )
+                        })
+                        .collect::<Vec<_>>(),
+                );
+                status.set(format!("Loaded {} local submissions.", records.len()));
+            }
+            Err(error) => status.set(format!("Could not read the journal: {error}")),
+        }
+    };
+
+    let refresh_journal = move || {
+        let url = node.get();
+        spawn(async move {
+            let joined = blocking(move || {
+                let journal = Journal::open_local().map_err(|error| error.to_string())?;
+                let records = journal.list().map_err(|error| error.to_string())?;
+                for record in &records {
+                    if let Ok(report) =
+                        neuron_core::transaction_status(&url, NETWORK, record.tx_hash.clone())
+                    {
+                        let _ = journal.update_status(
+                            &record.tx_hash,
+                            report.status,
+                            report.rejection_reason.clone(),
+                        );
+                    }
+                }
+                journal.list().map_err(|error| error.to_string())
+            })
+            .await;
+            match joined {
+                Ok(Ok(records)) => {
+                    journal_rows.set(
+                        records
+                            .iter()
+                            .map(|record| {
+                                format!(
+                                    "{} · {}",
+                                    short(&format!("{:#x}", record.tx_hash), 18, 8),
+                                    record
+                                        .chain_status
+                                        .as_ref()
+                                        .map(|status| format!("{status:?}").to_ascii_lowercase())
+                                        .unwrap_or_else(|| "not checked".to_owned())
+                                )
+                            })
+                            .collect::<Vec<_>>(),
+                    );
+                    status.set(format!("Refreshed {} local submissions.", records.len()));
+                }
+                Ok(Err(error)) => status.set(format!("Could not refresh the journal: {error}")),
+                Err(error) => status.set(format!("Could not refresh the journal: {error}")),
+            }
+        });
+    };
+
     let refresh_for_header = refresh_balance.clone();
     view()
         .flex_1()
@@ -595,6 +722,7 @@ pub fn App() -> impl IntoElement {
                             plain,
                             live_cells,
                             tip,
+                            tokens,
                             refresh_balance.clone(),
                             refresh_history.clone(),
                         )))
@@ -609,12 +737,18 @@ pub fn App() -> impl IntoElement {
                             review_send.clone(),
                             sign_send.clone(),
                         )))
-                        .child(when(move || page.get() == 2, move || history_page(history)))
+                        .child(when(move || page.get() == 2, move || history_page(
+                            history,
+                            journal_rows,
+                            load_journal.clone(),
+                            refresh_journal.clone(),
+                        )))
                         .child(when(move || page.get() == 3, move || settings_page(
                             node,
                             descriptor_path,
                             address,
                             start_wizard.clone(),
+                            save_settings_action.clone(),
                         )))
                         .child(when(move || page.get() == WIZARD_PAGE, move || wallet_wizard(
                             wizard_step,
@@ -641,6 +775,7 @@ fn overview(
     plain: Signal<String>,
     live_cells: Signal<String>,
     tip: Signal<String>,
+    tokens: Signal<String>,
     refresh_balance: impl Fn() + 'static,
     refresh_history: impl Fn() + 'static,
 ) -> View {
@@ -663,6 +798,7 @@ fn overview(
                 .gap(px(8.0))
                 .child(tile("Plain CKB", plain, "spendable"))
                 .child(tile("Live cells", live_cells, "cells"))
+                .child(tile("Tokens", tokens, "recognized"))
                 .child(tile("Indexer tip", tip, "block")),
         )
         .child(
@@ -734,17 +870,48 @@ fn send_page(
         )
 }
 
-fn history_page(history: Signal<Vec<String>>) -> View {
-    card()
-        .child(body("Committed history"))
-        .child(muted("Through a recorded canonical block; at most 20 rows here."))
+fn history_page(
+    history: Signal<Vec<String>>,
+    journal_rows: Signal<Vec<String>>,
+    load_journal: impl Fn() + Clone + 'static,
+    refresh_journal: impl Fn() + Clone + 'static,
+) -> View {
+    let load = load_journal.clone();
+    let refresh = refresh_journal.clone();
+    view()
+        .gap(px(12.0))
         .child(
-            view().gap(px(4.0)).children(
-                history
-                    .get()
-                    .into_iter()
-                    .map(|row| mono(row).into_element()),
-            ),
+            card()
+                .child(body("Committed history"))
+                .child(muted("Through a recorded canonical block; at most 20 rows here."))
+                .child(
+                    view().gap(px(4.0)).children(
+                        history
+                            .get()
+                            .into_iter()
+                            .map(|row| mono(row).into_element()),
+                    ),
+                ),
+        )
+        .child(
+            card()
+                .child(body("Local transactions"))
+                .child(muted("Hashes recorded before broadcast; unknown does not prove a failure."))
+                .child(
+                    view()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .child(secondary_button("Load", move || load()))
+                        .child(secondary_button("Refresh statuses", move || refresh())),
+                )
+                .child(
+                    view().gap(px(4.0)).children(
+                        journal_rows
+                            .get()
+                            .into_iter()
+                            .map(|row| mono(row).into_element()),
+                    ),
+                ),
         )
 }
 
@@ -753,6 +920,7 @@ fn settings_page(
     descriptor_path: Signal<String>,
     address: Signal<String>,
     create_wallet: impl Fn() + 'static,
+    save: impl Fn() + 'static,
 ) -> View {
     view()
         .gap(px(12.0))
@@ -775,6 +943,13 @@ fn settings_page(
             card()
                 .child(body("Full node"))
                 .child(field(node, "http://127.0.0.1:8114 or https://testnet.ckb.dev"))
+                .child(
+                    view()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .child(primary_button("Save settings", save))
+                        .child(muted("Node and descriptor path persist for this app.")),
+                )
                 .child(muted("The node can see every address you query. Network is testnet.")),
         )
 }
