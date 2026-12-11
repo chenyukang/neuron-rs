@@ -29,6 +29,7 @@ fn page_title(page: usize) -> &'static str {
         6 => "Create a Wallet",
         7 => "Accounts",
         8 => "Import a Wallet",
+        9 => "Messages",
         _ => "Neuron",
     }
 }
@@ -388,6 +389,14 @@ pub fn App() -> impl IntoElement {
     let cheque_plan = signal(String::new());
     let cheque_hash = signal(String::new());
     let pending_cheque = stored(Option::<(PreparedTransfer, SignMode)>::None);
+    let dark_mode = signal(nsh_core::element::dark());
+    let msg_address = signal(String::new());
+    let msg_text = signal(String::new());
+    let msg_signature = signal(String::new());
+    let msg_result = signal(String::new());
+    let fee_baseline = signal("—".to_owned());
+    let fee_minimum = signal("—".to_owned());
+    let fee_median = signal("—".to_owned());
 
     let refresh_balance = move || {
         let watch = address.get();
@@ -1468,6 +1477,110 @@ pub fn App() -> impl IntoElement {
         });
     };
 
+    let toggle_theme = move || {
+        let next_dark = !dark_mode.get();
+        nsh_core::element::set_color_scheme(if next_dark {
+            nsh_core::platform::Appearance::Dark
+        } else {
+            nsh_core::platform::Appearance::Light
+        });
+        dark_mode.set(next_dark);
+    };
+
+    let verify_message = move || {
+        match neuron_core::verify_neuron_message(
+            &msg_address.get(),
+            &msg_text.get(),
+            &msg_signature.get(),
+        ) {
+            Ok(Some(format)) => msg_result.set(format!("Valid signature ({format:?}).")),
+            Ok(None) => msg_result.set("Signature does not match this address.".to_owned()),
+            Err(error) => msg_result.set(format!("Could not verify: {error}")),
+        }
+    };
+
+    let sign_message = move || {
+        let watch = address.get();
+        let vault = vault_path.get();
+        let password = Zeroizing::new(vault_password.get());
+        let text = msg_text.get();
+        if watch.is_empty() || vault.is_empty() || password.is_empty() || text.is_empty() {
+            msg_result.set("Enter the vault, password, and message text.".to_owned());
+            return;
+        }
+        let result = match unlock(std::path::Path::new(&vault), &password) {
+            Ok(phrase) => neuron_core::sign_neuron_message(
+                &phrase,
+                Branch::Receiving,
+                0,
+                NETWORK,
+                &watch,
+                &text,
+            ),
+            Err(VaultError::InvalidFormat) => {
+                match unlock_neuron_master_key(std::path::Path::new(&vault), &password) {
+                    Ok(master) => neuron_core::sign_neuron_message_from_master(
+                        &master,
+                        Branch::Receiving,
+                        0,
+                        NETWORK,
+                        &watch,
+                        &text,
+                    ),
+                    Err(error) => {
+                        msg_result.set(format!("Could not unlock the vault: {error}"));
+                        return;
+                    }
+                }
+            }
+            Err(error) => {
+                msg_result.set(format!("Could not unlock the vault: {error}"));
+                return;
+            }
+        };
+        match result {
+            Ok(signature) => {
+                msg_signature.set(signature.clone());
+                msg_address.set(watch);
+                msg_result.set(format!("Signed: {signature}"));
+            }
+            Err(error) => msg_result.set(format!("Could not sign: {error}")),
+        }
+    };
+
+    let read_fees = move || {
+        let url = node.get();
+        spawn(async move {
+            let joined = blocking(move || neuron_core::fee_quote(&url, NETWORK)).await;
+            match joined {
+                Ok(Ok(quote)) => {
+                    fee_baseline.set(quote.baseline_shannons_per_kilo.to_string());
+                    fee_minimum.set(quote.node_minimum_shannons_per_kilo.to_string());
+                    fee_median.set(
+                        quote
+                            .recent_median_shannons_per_kilo
+                            .map(|rate| rate.to_string())
+                            .unwrap_or_else(|| "unavailable".to_owned()),
+                    );
+                    status.set(format!(
+                        "Fee baseline {} shannons/kB at pool block {}.",
+                        quote.baseline_shannons_per_kilo, quote.pool_tip
+                    ));
+                }
+                Ok(Err(error)) => status.set(format!("Could not read fee rates: {error}")),
+                Err(error) => status.set(format!("Could not read fee rates: {error}")),
+            }
+        });
+    };
+
+    let use_baseline = move || {
+        let baseline = fee_baseline.get();
+        if baseline != "—" {
+            fee_rate.set(baseline);
+            status.set("Fee baseline copied into the CKB send form.".to_owned());
+        }
+    };
+
     let manage_accounts = move || page.set(ACCOUNTS_PAGE);
 
     let refresh_for_header = refresh_balance.clone();
@@ -1592,6 +1705,14 @@ pub fn App() -> impl IntoElement {
                             save_settings_action.clone(),
                             manage_accounts.clone(),
                             open_import.clone(),
+                            dark_mode,
+                            fee_baseline,
+                            fee_minimum,
+                            fee_median,
+                            toggle_theme.clone(),
+                            read_fees.clone(),
+                            use_baseline.clone(),
+                            move || page.set(MESSAGES_PAGE),
                         )))
                         .child(when(move || page.get() == ACCOUNTS_PAGE, move || {
                             let load = load_descriptor.clone();
@@ -1606,6 +1727,20 @@ pub fn App() -> impl IntoElement {
                                 load,
                                 scan,
                                 switch,
+                            )
+                        }))
+                        .child(when(move || page.get() == MESSAGES_PAGE, move || {
+                            let verify = verify_message.clone();
+                            let sign = sign_message.clone();
+                            messages_page(
+                                msg_address,
+                                msg_text,
+                                msg_signature,
+                                msg_result,
+                                vault_path,
+                                vault_password,
+                                verify,
+                                sign,
                             )
                         }))
                         .child(when(move || page.get() == IMPORT_PAGE, move || {
@@ -1981,6 +2116,44 @@ fn assets_page(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn messages_page(
+    msg_address: Signal<String>,
+    msg_text: Signal<String>,
+    msg_signature: Signal<String>,
+    msg_result: Signal<String>,
+    vault_path: Signal<String>,
+    vault_password: Signal<String>,
+    verify: impl Fn() + 'static,
+    sign: impl Fn() + 'static,
+) -> View {
+    view()
+        .gap(px(12.0))
+        .child(
+            card()
+                .child(body("Verify a signature"))
+                .child(muted("Accepts Neuron's current hex form and the earlier base64 form."))
+                .child(field(msg_address, "Address"))
+                .child(field(msg_text, "Message text"))
+                .child(field(msg_signature, "Signature"))
+                .child(primary_button("Verify", verify)),
+        )
+        .child(
+            card()
+                .child(body("Sign the message above"))
+                .child(muted("Signs with the selected account's receiving address #0."))
+                .child(
+                    view()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .child(field(vault_path, "Vault file"))
+                        .child(field(vault_password, "Vault password").masked(true)),
+                )
+                .child(primary_button("Sign message", sign))
+                .child(mono(move || msg_result.get())),
+        )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn import_page(
     mode: Signal<usize>,
     phrase: Signal<String>,
@@ -2133,6 +2306,14 @@ fn settings_page(
     save: impl Fn() + 'static,
     manage: impl Fn() + 'static,
     import_wallet: impl Fn() + 'static,
+    dark_mode: Signal<bool>,
+    fee_baseline: Signal<String>,
+    fee_minimum: Signal<String>,
+    fee_median: Signal<String>,
+    toggle_theme: impl Fn() + 'static,
+    read_fees: impl Fn() + 'static,
+    use_baseline: impl Fn() + 'static,
+    open_messages: impl Fn() + 'static,
 ) -> View {
     view()
         .gap(px(12.0))
@@ -2152,6 +2333,35 @@ fn settings_page(
                 .child(muted(
                     "Importing a seed or a Neon keystore is still a CLI flow in this preview.",
                 )),
+        )
+        .child(
+            card()
+                .child(body("Appearance"))
+                .child(muted(move || {
+                    if dark_mode.get() { "Dark".to_owned() } else { "Light".to_owned() }
+                }))
+                .child(secondary_button("Switch appearance", toggle_theme))
+                .child(secondary_button("Sign / verify message", open_messages)),
+        )
+        .child(
+            card()
+                .child(body("Fee rates"))
+                .child(
+                    view()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .items_center()
+                        .child(primary_button("Read fee rates", read_fees))
+                        .child(secondary_button("Use baseline", use_baseline)),
+                )
+                .child(mono(move || {
+                    format!(
+                        "baseline {} · node minimum {} · 21-block median {}",
+                        fee_baseline.get(),
+                        fee_minimum.get(),
+                        fee_median.get()
+                    )
+                })),
         )
         .child(
             card()
@@ -2324,6 +2534,7 @@ mod tests {
 const WIZARD_PAGE: usize = 6;
 const ACCOUNTS_PAGE: usize = 7;
 const IMPORT_PAGE: usize = 8;
+const MESSAGES_PAGE: usize = 9;
 
 fn password_ok(password: &str) -> bool {
     if password.len() < 8 || password.len() > 128 {
