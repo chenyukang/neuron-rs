@@ -2913,11 +2913,13 @@ pub fn Shell() -> impl IntoElement {
                         .child(when(move || page.get() == 3, move || settings_page(
                             node,
                             descriptor_path,
+                            descriptors,
                             address,
                             start_wizard.clone(),
                             save_settings_action.clone(),
                             manage_accounts.clone(),
                             open_import.clone(),
+                            select_account.clone(),
                             dark_mode,
                             fee_baseline,
                             fee_minimum,
@@ -4262,13 +4264,17 @@ fn settings_row(label: &'static str, content: View) -> View {
         .flex_row()
         .gap(px(16.0))
         .items_start()
-        .py(px(14.0))
+        .py(px(16.0))
         .child(
             view()
                 .w(px(96.0))
                 .flex_shrink_0()
-                .child(text(label).text_size(px(13.0)).text_color(move || theme().muted_foreground)
-                    .font_weight(FontWeight::MEDIUM)),
+                .child(
+                    text(label)
+                        .text_size(px(14.0))
+                        .text_color(move || theme().foreground)
+                        .font_weight(FontWeight::SEMIBOLD),
+                ),
         )
         .child(content.flex_1())
 }
@@ -4277,15 +4283,29 @@ fn settings_divider() -> View {
     view().h(px(1.0)).w_full().bg(move || theme().border)
 }
 
+fn settings_tile(title: &'static str, value: impl IntoReactive<SharedString>, note: impl IntoReactive<SharedString>) -> View {
+    view()
+        .flex_1()
+        .gap(px(3.0))
+        .p(px(12.0))
+        .rounded(move || theme().radius)
+        .bg(move || theme().secondary)
+        .child(text(title).text_size(px(12.0)).text_color(move || theme().muted_foreground))
+        .child(text(value).text_size(px(13.0)).font_weight(FontWeight::MEDIUM).text_color(move || theme().foreground))
+        .child(text(note).text_size(px(12.0)).text_color(move || theme().muted_foreground))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn settings_page(
     node: Signal<String>,
     descriptor_path: Signal<String>,
+    descriptors: Signal<Vec<String>>,
     address: Signal<String>,
     create_wallet: impl Fn() + Clone + 'static,
     save: impl Fn() + 'static,
     manage: impl Fn() + Clone + 'static,
     import_wallet: impl Fn() + Clone + 'static,
+    switch_account: impl Fn(usize) + Clone + 'static,
     dark_mode: Signal<bool>,
     fee_baseline: Signal<String>,
     fee_minimum: Signal<String>,
@@ -4309,92 +4329,159 @@ fn settings_page(
     let create = create_wallet.clone();
     let import = import_wallet.clone();
     let manage_menu = manage.clone();
+    let switch_list = switch_account.clone();
+    let current = descriptor_path;
+
     let wallets = view()
         .gap(px(6.0))
-        .child(mono(move || address.get()))
-        .child(muted(move || format!("descriptor {}", descriptor_path.get())))
-        .child(
-            view()
-                .flex_col()
-                .gap(px(4.0))
-                .child(secondary_button("+ Add One More", move || menu.set(!menu.get())))
-                .child(when(move || menu.get(), move || {
-                    let create = create.clone();
-                    let import = import.clone();
-                    let manage = manage_menu.clone();
-                    view()
-                        .gap(px(2.0))
-                        .p(px(4.0))
-                        .rounded(move || theme().radius)
-                        .bg(move || theme().background)
-                        .border_1()
-                        .border_color(move || theme().border)
-                        .child(
-                            button()
-                                .w_full()
-                                .px(px(10.0))
-                                .py(px(5.0))
-                                .rounded(move || theme().radius)
-                                .on_press(move || create())
-                                .child(body("Create a Wallet")),
-                        )
-                        .child(
-                            button()
-                                .w_full()
-                                .px(px(10.0))
-                                .py(px(5.0))
-                                .rounded(move || theme().radius)
-                                .on_press(move || import())
-                                .child(body("Import Wallet Seed or Keystore")),
-                        )
-                        .child(
-                            button()
-                                .w_full()
-                                .px(px(10.0))
-                                .py(px(5.0))
-                                .rounded(move || theme().radius)
-                                .on_press(move || manage())
-                                .child(body("Manage watch-only accounts")),
-                        )
-                })),
-        );
-    let general = view()
-        .gap(px(8.0))
-        .child(
+        .children(descriptors.get().into_iter().enumerate().map(|(index, path)| {
+            let switch = switch_list.clone();
+            let active = current.get() == path;
             view()
                 .flex_row()
                 .gap(px(8.0))
                 .items_center()
-                .child(mono(move || {
-                    if dark_mode.get() { "Dark" } else { "Light" }.to_owned()
-                }))
-                .child(secondary_button("Switch appearance", toggle_theme)),
-        )
+                .child(
+                    text(if active { "✓" } else { "○" })
+                        .text_size(px(14.0))
+                        .text_color(move || {
+                            if active { theme().primary } else { theme().muted_foreground }
+                        }),
+                )
+                .child(
+                    button()
+                        .px(px(6.0))
+                        .py(px(2.0))
+                        .rounded(move || theme().radius)
+                        .on_press(move || switch(index))
+                        .child(
+                            text(format!("Wallet {}", index + 1))
+                                .text_size(px(13.0))
+                                .text_color(move || {
+                                    if active { theme().primary } else { theme().foreground }
+                                }),
+                        ),
+                )
+                .into_element()
+        }))
         .child(
+            button()
+                .px(px(6.0))
+                .py(px(2.0))
+                .rounded(move || theme().radius)
+                .on_press(move || menu.set(!menu.get()))
+                .child(
+                    text("+ Add One More")
+                        .text_size(px(13.0))
+                        .text_color(move || theme().muted_foreground),
+                ),
+        )
+        .child(when(move || menu.get(), move || {
+            let create = create.clone();
+            let import = import.clone();
+            let manage = manage_menu.clone();
             view()
-                .flex_row()
-                .gap(px(8.0))
-                .child(secondary_button("Sign / verify message", open_messages))
-                .child(secondary_button("Post-quantum account", open_pq))
-                .child(secondary_button("Offline packages", open_offline)),
-        );
-    let network = view()
+                .gap(px(2.0))
+                .p(px(4.0))
+                .rounded(move || theme().radius)
+                .bg(move || theme().background)
+                .border_1()
+                .border_color(move || theme().border)
+                .child(
+                    button()
+                        .w_full()
+                        .px(px(10.0))
+                        .py(px(5.0))
+                        .rounded(move || theme().radius)
+                        .on_press(move || create())
+                        .child(body("Create a Wallet")),
+                )
+                .child(
+                    button()
+                        .w_full()
+                        .px(px(10.0))
+                        .py(px(5.0))
+                        .rounded(move || theme().radius)
+                        .on_press(move || import())
+                        .child(body("Import Wallet Seed or Keystore")),
+                )
+                .child(
+                    button()
+                        .w_full()
+                        .px(px(10.0))
+                        .py(px(5.0))
+                        .rounded(move || theme().radius)
+                        .on_press(move || manage())
+                        .child(body("Manage watch-only accounts")),
+                )
+        }))
+        .child(muted(move || format!("descriptor {}", current.get())));
+
+    let general = view()
+        .flex_row()
         .gap(px(8.0))
-        .child(field(node, "http://127.0.0.1:8114 or https://testnet.ckb.dev"))
-        .child(
-            view()
-                .flex_row()
-                .gap(px(8.0))
-                .child(secondary_button("Local node :8114", move || {
-                    node_signal.set("http://127.0.0.1:8114".to_owned())
-                }))
-                .child(secondary_button("Light client :9000", move || {
-                    node_signal.set("http://127.0.0.1:9000".to_owned())
-                }))
-                .child(secondary_button("ckb.dev testnet", move || {
-                    node_signal.set("https://testnet.ckb.dev".to_owned())
-                })),
-        )
+        .items_start()
+        .child(settings_tile(
+            "Version",
+            format!("v{}", env!("CARGO_PKG_VERSION")),
+            "Development preview",
+        ))
+        .child(settings_tile(
+            "Language",
+            "English (United States)",
+            "Only English ships today",
+        ))
+        .child(settings_tile(
+            "Appearance",
+            move || if dark_mode.get() { "Dark".to_owned() } else { "Light".to_owned() },
+            "Light, dark, or the system's",
+        ))
+        .child(settings_tile(
+            "Signing scope",
+            "Testnet only",
+            "Mainnet signing stays disabled",
+        ))
+        .child(secondary_button("Switch appearance", toggle_theme));
+    let tools = view()
+        .flex_row()
+        .gap(px(8.0))
+        .child(secondary_button("Sign / verify message", open_messages))
+        .child(secondary_button("Post-quantum account", open_pq))
+        .child(secondary_button("Offline packages", open_offline));
+
+    let network = view()
+        .gap(px(6.0))
+        .child(radio_row(
+            "Internal Node",
+            "http://127.0.0.1:8114",
+            "Full node",
+            node.get() == "http://127.0.0.1:8114",
+            {
+                let node_signal = node_signal;
+                move || node_signal.set("http://127.0.0.1:8114".to_owned())
+            },
+        ))
+        .child(radio_row(
+            "Light Client",
+            "http://127.0.0.1:9000",
+            "Light client",
+            node.get() == "http://127.0.0.1:9000",
+            {
+                let node_signal = node_signal;
+                move || node_signal.set("http://127.0.0.1:9000".to_owned())
+            },
+        ))
+        .child(radio_row(
+            "ckb.dev",
+            "https://testnet.ckb.dev",
+            "Testnet",
+            node.get() == "https://testnet.ckb.dev",
+            {
+                let node_signal = node_signal;
+                move || node_signal.set("https://testnet.ckb.dev".to_owned())
+            },
+        ))
+        .child(field(node, "Custom full-node RPC URL"))
         .child(
             view()
                 .flex_row()
@@ -4412,14 +4499,22 @@ fn settings_page(
                 fee_median.get()
             )
         }));
+
     let journal_path = neuron_journal::Journal::open_local()
         .map(|journal| journal.root().display().to_string())
         .unwrap_or_else(|error| format!("unavailable: {error}"));
     let data = view()
         .gap(px(8.0))
-        .child(muted("Local transaction journal"))
-        .child(mono(journal_path))
-        .child(secondary_button("Refresh journal", refresh_journal))
+        .child(
+            view()
+                .flex_row()
+                .gap(px(10.0))
+                .items_center()
+                .child(mono(journal_path))
+                .child(secondary_button("Refresh", refresh_journal)),
+        );
+    let backup = view()
+        .gap(px(8.0))
         .child(muted(
             "Unlocks a copied mnemonic, master-key, or post-quantum vault and compares it with the selected account.",
         ))
@@ -4427,19 +4522,65 @@ fn settings_page(
         .child(field(backup_password, "Backup password").masked(true))
         .child(primary_button("Check backup", check_backup))
         .child(mono(move || backup_result.get()));
+
     view()
         .rounded(move || theme().radius)
         .bg(move || theme().card)
         .border_1()
         .border_color(move || theme().border)
-        .px(px(18.0))
+        .px(px(20.0))
         .child(settings_row("Wallets", wallets))
         .child(settings_divider())
         .child(settings_row("General", general))
+        .child(settings_row("Tools", tools))
         .child(settings_divider())
         .child(settings_row("Network", network))
         .child(settings_divider())
         .child(settings_row("Data", data))
+        .child(settings_divider())
+        .child(settings_row("Backup", backup))
+}
+
+fn radio_row(
+    label: &'static str,
+    url: &'static str,
+    kind: &'static str,
+    active: bool,
+    on_press: impl Fn() + 'static,
+) -> View {
+    view()
+        .flex_row()
+        .gap(px(8.0))
+        .items_center()
+        .child(
+            text(if active { "✓" } else { "○" })
+                .text_size(px(14.0))
+                .text_color(move || {
+                    if active { theme().primary } else { theme().muted_foreground }
+                }),
+        )
+        .child(
+            button()
+                .px(px(4.0))
+                .py(px(2.0))
+                .on_press(on_press)
+                .child(
+                    text(format!("{label} ({url})"))
+                        .text_size(px(13.0))
+                        .text_color(move || {
+                            if active { theme().primary } else { theme().foreground }
+                        }),
+                ),
+        )
+        .child(
+            text(kind)
+                .text_size(px(11.0))
+                .text_color(move || theme().muted_foreground)
+                .px(px(6.0))
+                .py(px(1.0))
+                .rounded(px(999.0))
+                .bg(move || theme().secondary),
+        )
 }
 
 fn word_grid(words: &[String], blanks: &[usize]) -> View {
