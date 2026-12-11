@@ -36,6 +36,12 @@ build Native Shell's dependency tree.
   plain CKB into it, or closes it back to the standard address.
 - **Cheque (sUDT)** (Assets) issues an sUDT cheque to a named recipient, claims
   one as the receiver, or withdraws it as the sender after the six-epoch delay.
+- **Post-quantum** (Settings → Post-quantum account): creates or restores a
+  separate SLH-DSA key in its own encrypted vault, and reviews/signs/broadcasts
+  a transfer from that lock.
+- The header shows the node's sync state (`Synced 100%` / syncing / error).
+- Assets also aggregates the saved account across both HD branches and reads
+  the derived ACP lock.
 - **Messages** (Settings → Sign / verify message) verifies Neuron personal
   messages and signs one with the selected account's vault.
 - Settings also switches light/dark appearance and reads the node's fee

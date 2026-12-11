@@ -30,6 +30,7 @@ fn page_title(page: usize) -> &'static str {
         7 => "Accounts",
         8 => "Import a Wallet",
         9 => "Messages",
+        10 => "Post-quantum",
         _ => "Neuron",
     }
 }
@@ -397,6 +398,21 @@ pub fn App() -> impl IntoElement {
     let fee_baseline = signal("—".to_owned());
     let fee_minimum = signal("—".to_owned());
     let fee_median = signal("—".to_owned());
+    let sync_label = signal("Sync unknown".to_owned());
+    let sync_synced = signal(false);
+    let account_capacity = signal("—".to_owned());
+    let account_token_rows = signal(Vec::<String>::new());
+    let acp_rows = signal(Vec::<String>::new());
+    let pq_vault_path = signal(String::new());
+    let pq_password = signal(String::new());
+    let pq_confirm = signal(String::new());
+    let pq_recovery = signal(String::new());
+    let pq_address = signal(String::new());
+    let pq_receiver = signal(String::new());
+    let pq_amount = signal(String::new());
+    let pq_plan = signal(String::new());
+    let pq_hash = signal(String::new());
+    let pending_pq = stored(Option::<PreparedTransfer>::None);
 
     let refresh_balance = move || {
         let watch = address.get();
@@ -1581,8 +1597,365 @@ pub fn App() -> impl IntoElement {
         }
     };
 
+    let refresh_sync = move || {
+        let url = node.get();
+        spawn(async move {
+            let joined = blocking(move || neuron_core::node_sync_progress(&url, NETWORK)).await;
+            match joined {
+                Ok(Ok(progress)) => {
+                    sync_synced.set(progress.synced);
+                    sync_label.set(if progress.synced {
+                        format!("Synced {}%", progress.percent)
+                    } else {
+                        format!("Syncing {}% · {} behind", progress.percent, progress.blocks_behind)
+                    });
+                }
+                Ok(Err(error)) => {
+                    sync_synced.set(false);
+                    sync_label.set(format!("Sync error: {error}"));
+                }
+                Err(error) => {
+                    sync_synced.set(false);
+                    sync_label.set(format!("Sync error: {error}"));
+                }
+            }
+        });
+    };
+
+    let load_account_assets = move || {
+        let path = descriptor_path.get();
+        let url = node.get();
+        busy.set(true);
+        status.set("Aggregating assets across the saved account…".to_owned());
+        spawn(async move {
+            let joined = blocking(move || {
+                let json = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
+                let descriptor =
+                    AccountDescriptor::from_json(&json).map_err(|error| error.to_string())?;
+                let account = descriptor
+                    .neuron_account()
+                    .map_err(|error| error.to_string())?
+                    .ok_or("Only Neuron mnemonic accounts aggregate HD branches")?;
+                let source = IndexerAddressSource::connect(&url, NETWORK, 10)
+                    .map_err(|error| error.to_string())?;
+                let report = neuron_core::discover_account(
+                    &account,
+                    &source,
+                    NETWORK,
+                    neuron_core::DiscoveryOptions {
+                        gap_limit: 20,
+                        max_addresses_per_branch: 100,
+                    },
+                )
+                .map_err(|error| error.to_string())?;
+                let addresses = report
+                    .receiving
+                    .used
+                    .iter()
+                    .chain(&report.change.used)
+                    .map(|used| used.address.clone())
+                    .collect::<Vec<_>>();
+                let inventories = addresses
+                    .iter()
+                    .map(|address| {
+                        source
+                            .address_inventory(address, 100)
+                            .map_err(|error| error.to_string())
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let merged = neuron_core::merge_account_inventories(&inventories)
+                    .map_err(|error| error.to_string())?;
+                Ok::<_, String>((merged, addresses.len()))
+            })
+            .await;
+            let result = match joined {
+                Ok(inner) => inner,
+                Err(error) => Err(error.to_string()),
+            };
+            busy.set(false);
+            match result {
+                Ok((merged, addresses)) => {
+                    account_capacity.set(dump_ckb(merged.live_capacity_shannons));
+                    account_token_rows.set(
+                        merged
+                            .tokens
+                            .iter()
+                            .map(|token| {
+                                format!(
+                                    "{} · {} units · {} cells · {}",
+                                    match token.kind {
+                                        neuron_core::TokenKind::Sudt => "sUDT",
+                                        neuron_core::TokenKind::Xudt => "xUDT",
+                                    },
+                                    group_units(&token.amount),
+                                    token.live_cells,
+                                    short(&format!("{:?}", token.type_script.args), 18, 8)
+                                )
+                            })
+                            .collect::<Vec<_>>(),
+                    );
+                    status.set(format!(
+                        "Account assets across {addresses} used addresses (tips {:?}–{:?}, non-atomic).",
+                        merged.indexer_tip_min, merged.indexer_tip_max
+                    ));
+                }
+                Err(error) => status.set(format!("Could not aggregate account assets: {error}")),
+            }
+        });
+    };
+
+    let load_acp = move || {
+        let watch = address.get();
+        let url = node.get();
+        if watch.is_empty() {
+            status.set("Select an account first.".to_owned());
+            return;
+        }
+        busy.set(true);
+        status.set("Reading ACP cells…".to_owned());
+        spawn(async move {
+            let joined = blocking(move || {
+                let acp_address = neuron_core::acp_address_for_standard(&watch)
+                    .map_err(|error| error.to_string())?;
+                let source = IndexerAddressSource::connect(&url, NETWORK, 10)
+                    .map_err(|error| error.to_string())?;
+                let inventory = source
+                    .address_inventory(&acp_address, 10_000)
+                    .map_err(|error| error.to_string())?;
+                Ok::<_, String>((acp_address, inventory))
+            })
+            .await;
+            let result = match joined {
+                Ok(inner) => inner,
+                Err(error) => Err(error.to_string()),
+            };
+            busy.set(false);
+            match result {
+                Ok((acp_address, inventory)) => {
+                    let mut rows = vec![format!(
+                        "ACP {} · {} CKB · {} cells",
+                        short(&acp_address, 16, 10),
+                        dump_ckb(inventory.balance.total_shannons),
+                        inventory.balance.live_cells
+                    )];
+                    for token in &inventory.tokens {
+                        rows.push(format!(
+                            "  {} · {} units · {} cells",
+                            match token.kind {
+                                neuron_core::TokenKind::Sudt => "sUDT",
+                                neuron_core::TokenKind::Xudt => "xUDT",
+                            },
+                            group_units(&token.amount),
+                            token.live_cells
+                        ));
+                    }
+                    acp_rows.set(rows);
+                    status.set("ACP cells read.".to_owned());
+                }
+                Err(error) => status.set(format!("Could not read ACP cells: {error}")),
+            }
+        });
+    };
+
+    let pq_generate = move || {
+        let password = Zeroizing::new(pq_password.get());
+        if password.as_str() != pq_confirm.get() {
+            status.set("The post-quantum vault passwords do not match.".to_owned());
+            return;
+        }
+        if !password_ok(&password) {
+            status.set("Use at least 8 characters with three of: digits, lowercase, uppercase, symbols.".to_owned());
+            return;
+        }
+        let path = wallet_vault_path();
+        if let Some(parent) = path.parent()
+            && let Err(error) = std::fs::create_dir_all(parent)
+        {
+            status.set(format!("Could not create the vault directory: {error}"));
+            return;
+        }
+        match neuron_core::PostQuantumKey::generate() {
+            Ok(key) => {
+                let created =
+                    neuron_vault::create_post_quantum_key(&path, &key.secret_bytes(), &password)
+                        .map_err(|error| error.to_string());
+                match (created, key.descriptor(DescriptorNetwork::Testnet)) {
+                    (Ok(()), Ok(descriptor)) => {
+                        match descriptor.post_quantum_address() {
+                            Ok(pq) => {
+                                pq_address.set(pq);
+                                pq_vault_path.set(path.display().to_string());
+                                status.set(format!(
+                                    "Post-quantum key created at {}. Back up the vault and its password.",
+                                    path.display()
+                                ));
+                            }
+                            Err(error) => status.set(format!("Could not derive PQ address: {error}")),
+                        }
+                    }
+                    (Err(error), _) => status.set(format!("Could not create PQ key: {error}")),
+                    (_, Err(error)) => status.set(format!("Could not derive PQ descriptor: {error}")),
+                }
+            }
+            Err(error) => status.set(format!("Could not generate a PQ key: {error}")),
+        }
+    };
+
+    let pq_import = move || {
+        let password = Zeroizing::new(pq_password.get());
+        if password.as_str() != pq_confirm.get() {
+            status.set("The post-quantum vault passwords do not match.".to_owned());
+            return;
+        }
+        if !password_ok(&password) {
+            status.set("Use at least 8 characters with three of: digits, lowercase, uppercase, symbols.".to_owned());
+            return;
+        }
+        let mut secret = Zeroizing::new([0u8; 64]);
+        if hex_decode_into(&pq_recovery.get(), &mut secret[..]).is_err() {
+            status.set("The recovery key must be exactly 128 hex characters.".to_owned());
+            return;
+        }
+        let key = match neuron_core::PostQuantumKey::from_secret_bytes(&secret) {
+            Ok(key) => key,
+            Err(error) => {
+                status.set(format!("Invalid post-quantum key: {error}"));
+                return;
+            }
+        };
+        let path = wallet_vault_path();
+        if let Some(parent) = path.parent()
+            && let Err(error) = std::fs::create_dir_all(parent)
+        {
+            status.set(format!("Could not create the vault directory: {error}"));
+            return;
+        }
+        match neuron_vault::create_post_quantum_key(&path, &secret, &password) {
+            Ok(()) => match key.descriptor(DescriptorNetwork::Testnet) {
+                Ok(descriptor) => match descriptor.post_quantum_address() {
+                    Ok(pq) => {
+                        pq_address.set(pq);
+                        pq_vault_path.set(path.display().to_string());
+                        status.set(format!(
+                            "Post-quantum key restored at {}.",
+                            path.display()
+                        ));
+                    }
+                    Err(error) => status.set(format!("Could not derive PQ address: {error}")),
+                },
+                Err(error) => status.set(format!("Could not derive PQ descriptor: {error}")),
+            },
+            Err(error) => status.set(format!("Could not create PQ vault: {error}")),
+        }
+    };
+
+    let pq_review = move || {
+        let sender = pq_address.get();
+        let url = node.get();
+        let receiver = pq_receiver.get();
+        let typed = pq_amount.get();
+        let Some(amount_shannons) = parse_ckb(&typed) else {
+            pq_plan.set("Enter a CKB amount with at most eight decimals.".to_owned());
+            return;
+        };
+        if sender.is_empty() || receiver.is_empty() || amount_shannons == 0 || busy.get() {
+            pq_plan.set("Create a PQ account first, then fill the receiver and amount.".to_owned());
+            return;
+        }
+        busy.set(true);
+        pq_plan.set("Building the unsigned post-quantum transfer…".to_owned());
+        spawn(async move {
+            let joined = blocking(move || {
+                let excluded = neuron_journal::CellProtection::open_local()
+                    .and_then(|protection| protection.excluded_outpoints("testnet"))
+                    .map_err(|error| error.to_string())?;
+                neuron_core::prepare_post_quantum_transfer_excluding(
+                    &TransferRequest {
+                        node_url: &url,
+                        network: NETWORK,
+                        sender: &sender,
+                        receiver: &receiver,
+                        amount_shannons,
+                        fee_rate: 1_000,
+                        max_fee_shannons: 100_000_000,
+                    },
+                    &excluded,
+                )
+                .map_err(|error| error.to_string())
+            })
+            .await;
+            let result = match joined {
+                Ok(inner) => inner,
+                Err(error) => Err(error.to_string()),
+            };
+            busy.set(false);
+            match result {
+                Ok(prepared) => {
+                    let transaction = prepared.transaction();
+                    let fee = prepared.fee_shannons;
+                    pending_pq.replace(Some(prepared));
+                    pq_plan.set(format!(
+                        "amount {} CKB · fee {} shannons · {} inputs · {:#x}",
+                        dump_ckb(amount_shannons),
+                        fee,
+                        transaction.inner.inputs.len(),
+                        transaction.hash
+                    ));
+                }
+                Err(error) => pq_plan.set(format!("Could not plan the PQ transfer: {error}")),
+            }
+        });
+    };
+
+    let pq_send = move || {
+        let sender = pq_address.get();
+        let url = node.get();
+        let vault = pq_vault_path.get();
+        let password = Zeroizing::new(pq_password.get());
+        if vault.is_empty() || password.is_empty() || busy.get() {
+            status.set("Create or restore a post-quantum key first.".to_owned());
+            return;
+        }
+        let Some(plan) = pending_pq.get() else {
+            status.set("Review the PQ transfer before signing it.".to_owned());
+            return;
+        };
+        busy.set(true);
+        status.set("Signing and submitting the post-quantum transfer…".to_owned());
+        spawn(async move {
+            let joined = blocking(move || {
+                let secret = neuron_vault::unlock_post_quantum_key(
+                    std::path::Path::new(&vault),
+                    &password,
+                )
+                .map_err(|error| error.to_string())?;
+                let key = neuron_core::PostQuantumKey::from_secret_bytes(&secret)
+                    .map_err(|error| error.to_string())?;
+                let signed = neuron_core::sign_prepared_post_quantum_transfer(
+                    plan, &key, &sender, &url,
+                )
+                .map_err(|error| error.to_string())?;
+                submit_signed(signed.transaction, &url)
+            })
+            .await;
+            let result = match joined {
+                Ok(inner) => inner,
+                Err(error) => Err(error.to_string()),
+            };
+            busy.set(false);
+            match result {
+                Ok(hash) => {
+                    pq_hash.set(hash.clone());
+                    status.set(format!("Post-quantum transfer {hash} submitted."));
+                }
+                Err(error) => status.set(format!("Could not send the PQ transfer: {error}")),
+            }
+        });
+    };
+
     let manage_accounts = move || page.set(ACCOUNTS_PAGE);
 
+    refresh_sync();
     let refresh_for_header = refresh_balance.clone();
     view()
         .flex_1()
@@ -1613,6 +1986,30 @@ pub fn App() -> impl IntoElement {
                                 .flex_row()
                                 .items_center()
                                 .gap(px(8.0))
+                                .child(
+                                    view()
+                                        .px(px(8.0))
+                                        .py(px(3.0))
+                                        .rounded(px(999.0))
+                                        .bg(move || {
+                                            if sync_synced.get() {
+                                                theme().primary.opacity(0.14)
+                                            } else {
+                                                theme().destructive.opacity(0.14)
+                                            }
+                                        })
+                                        .child(
+                                            text(move || sync_label.get())
+                                                .text_size(px(12.0))
+                                                .text_color(move || {
+                                                    if sync_synced.get() {
+                                                        theme().primary
+                                                    } else {
+                                                        theme().destructive
+                                                    }
+                                                }),
+                                        ),
+                                )
                                 .child(mono(move || short(&address.get(), 10, 6)))
                                 .child(secondary_button("Refresh", refresh_for_header)),
                         ),
@@ -1688,6 +2085,11 @@ pub fn App() -> impl IntoElement {
                                 send_acp,
                                 plan_cheque,
                                 send_cheque,
+                                account_capacity,
+                                account_token_rows,
+                                acp_rows,
+                                load_account_assets.clone(),
+                                load_acp.clone(),
                             )
                         }))
                         .child(when(move || page.get() == 3, move || dao_page(dao_rows, load_dao.clone())))
@@ -1713,6 +2115,7 @@ pub fn App() -> impl IntoElement {
                             read_fees.clone(),
                             use_baseline.clone(),
                             move || page.set(MESSAGES_PAGE),
+                            move || page.set(PQ_PAGE),
                         )))
                         .child(when(move || page.get() == ACCOUNTS_PAGE, move || {
                             let load = load_descriptor.clone();
@@ -1727,6 +2130,27 @@ pub fn App() -> impl IntoElement {
                                 load,
                                 scan,
                                 switch,
+                            )
+                        }))
+                        .child(when(move || page.get() == PQ_PAGE, move || {
+                            let generate = pq_generate.clone();
+                            let import = pq_import.clone();
+                            let review = pq_review.clone();
+                            let send = pq_send.clone();
+                            pq_page(
+                                pq_vault_path,
+                                pq_password,
+                                pq_confirm,
+                                pq_recovery,
+                                pq_address,
+                                pq_receiver,
+                                pq_amount,
+                                pq_plan,
+                                pq_hash,
+                                generate,
+                                import,
+                                review,
+                                send,
                             )
                         }))
                         .child(when(move || page.get() == MESSAGES_PAGE, move || {
@@ -1968,6 +2392,11 @@ fn assets_page(
     send_acp: impl Fn() + Clone + 'static,
     plan_cheque: impl Fn(usize) + Clone + 'static,
     send_cheque: impl Fn() + Clone + 'static,
+    account_capacity: Signal<String>,
+    account_token_rows: Signal<Vec<String>>,
+    acp_rows: Signal<Vec<String>>,
+    load_account_assets: impl Fn() + Clone + 'static,
+    load_acp: impl Fn() + Clone + 'static,
 ) -> View {
     let make_acp = plan_acp.clone();
     let deposit_acp = plan_acp.clone();
@@ -2109,9 +2538,108 @@ fn assets_page(
         )
         .child(
             card()
+                .child(body("Account-wide assets"))
+                .child(muted("Merges both HD branches after a gap scan; tips are non-atomic."))
+                .child(
+                    view()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .items_center()
+                        .child(primary_button("Aggregate account", load_account_assets))
+                        .child(mono(move || format!("{} CKB", account_capacity.get()))),
+                )
+                .child(
+                    view().gap(px(4.0)).children(
+                        account_token_rows
+                            .get()
+                            .into_iter()
+                            .map(|row| mono(row).into_element()),
+                    ),
+                ),
+        )
+        .child(
+            card()
+                .child(body("Anyone-Can-Pay cells"))
+                .child(muted("Reads the exact ACP lock derived from the selected address."))
+                .child(primary_button("Read ACP cells", load_acp))
+                .child(
+                    view().gap(px(4.0)).children(
+                        acp_rows
+                            .get()
+                            .into_iter()
+                            .map(|row| mono(row).into_element()),
+                    ),
+                ),
+        )
+        .child(
+            card()
                 .child(body("Live cells"))
                 .child(muted("Protection is a local spending preference, not an on-chain lock."))
                 .child(cell_view),
+        )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pq_page(
+    pq_vault_path: Signal<String>,
+    pq_password: Signal<String>,
+    pq_confirm: Signal<String>,
+    pq_recovery: Signal<String>,
+    pq_address: Signal<String>,
+    pq_receiver: Signal<String>,
+    pq_amount: Signal<String>,
+    pq_plan: Signal<String>,
+    pq_hash: Signal<String>,
+    generate: impl Fn() + 'static,
+    import: impl Fn() + 'static,
+    review: impl Fn() + 'static,
+    send: impl Fn() + 'static,
+) -> View {
+    view()
+        .gap(px(12.0))
+        .child(
+            card()
+                .child(body("Post-quantum account"))
+                .child(muted("Separate SLH-DSA key; a Neuron mnemonic cannot recover it."))
+                .child(mono(move || pq_address.get()))
+                .child(mono(move || pq_vault_path.get()))
+                .child(field(pq_password, "New vault password").masked(true))
+                .child(field(pq_confirm, "Repeat password").masked(true))
+                .child(
+                    view()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .child(primary_button("Create new key", generate))
+                        .child(secondary_button("Restore from recovery key", import)),
+                )
+                .child(field(pq_recovery, "Offline recovery key (128 hex characters)").masked(true)),
+        )
+        .child(
+            card()
+                .child(body("Send from the post-quantum lock"))
+                .child(muted("Chooses plain CKB cells controlled by the PQ key; fee comes from change."))
+                .child(
+                    view()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .child(field(pq_receiver, "Receiver address"))
+                        .child(field(pq_amount, "Amount in CKB"))
+                        .child(primary_button("Review PQ transfer", review)),
+                )
+                .child(mono(move || pq_plan.get()))
+                .child(
+                    view()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .child(primary_button("Sign and broadcast PQ", send))
+                        .child(muted(move || {
+                            if pq_hash.get().is_empty() {
+                                "Uses the PQ vault and password above.".to_owned()
+                            } else {
+                                format!("Submitted: {}", pq_hash.get())
+                            }
+                        })),
+                ),
         )
 }
 
@@ -2314,6 +2842,7 @@ fn settings_page(
     read_fees: impl Fn() + 'static,
     use_baseline: impl Fn() + 'static,
     open_messages: impl Fn() + 'static,
+    open_pq: impl Fn() + 'static,
 ) -> View {
     view()
         .gap(px(12.0))
@@ -2341,7 +2870,8 @@ fn settings_page(
                     if dark_mode.get() { "Dark".to_owned() } else { "Light".to_owned() }
                 }))
                 .child(secondary_button("Switch appearance", toggle_theme))
-                .child(secondary_button("Sign / verify message", open_messages)),
+                .child(secondary_button("Sign / verify message", open_messages))
+                .child(secondary_button("Post-quantum account", open_pq)),
         )
         .child(
             card()
@@ -2535,6 +3065,7 @@ const WIZARD_PAGE: usize = 6;
 const ACCOUNTS_PAGE: usize = 7;
 const IMPORT_PAGE: usize = 8;
 const MESSAGES_PAGE: usize = 9;
+const PQ_PAGE: usize = 10;
 
 fn password_ok(password: &str) -> bool {
     if password.len() < 8 || password.len() > 128 {
@@ -2640,6 +3171,18 @@ fn group_units(units: &str) -> String {
         grouped.push(ch);
     }
     grouped
+}
+
+fn hex_decode_into(value: &str, out: &mut [u8]) -> Result<(), ()> {
+    let value = value.trim().trim_start_matches("0x");
+    if value.len() != out.len() * 2 {
+        return Err(());
+    }
+    for (index, byte) in out.iter_mut().enumerate() {
+        let slice = &value[index * 2..index * 2 + 2];
+        *byte = u8::from_str_radix(slice, 16).map_err(|_| ())?;
+    }
+    Ok(())
 }
 
 fn derive_address(phrase: &str) -> Result<String, String> {
@@ -2805,20 +3348,29 @@ fn sign_and_send(
         }
     }
     .map_err(|error| error.to_string())?;
+    submit_signed(signed.transaction, node_url)
+}
+
+/// Validate the signed transaction on the node, journal its hash, broadcast it,
+/// and confirm the node returned the same hash.
+fn submit_signed(
+    transaction: ckb_jsonrpc_types::TransactionView,
+    node_url: &str,
+) -> Result<String, String> {
     let node = ckb_sdk::rpc::CkbRpcClient::new_with_timeout(
         node_url,
         std::time::Duration::from_secs(30),
     )
     .map_err(|error| error.to_string())?;
-    node.estimate_cycles(signed.transaction.inner.clone())
+    node.estimate_cycles(transaction.inner.clone())
         .map_err(|error| format!("Transaction failed script validation: {error}"))?;
-    let expected_hash = signed.transaction.hash.clone();
+    let expected_hash = transaction.hash.clone();
     let journal = Journal::open_local().map_err(|error| error.to_string())?;
     journal
         .record_submission("testnet", expected_hash.clone())
         .map_err(|error| error.to_string())?;
     let returned = node
-        .send_transaction(signed.transaction.inner.clone(), None)
+        .send_transaction(transaction.inner.clone(), None)
         .map_err(|error| {
             format!(
                 "Submission result is uncertain for {expected_hash:#x}; check the journal before retrying: {error}"
