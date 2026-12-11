@@ -15,6 +15,8 @@ build Native Shell's dependency tree.
   Experimental group with Special Assets and sUDT. Send, accounts, the wizard,
   imports, messages, post-quantum, and offline packages are reached from those
   pages and show a Back button in the header.
+- Selecting a wallet (startup, account switch, a new wallet) starts its reads
+  by itself: sync state, balance, and assets load without pressing a button.
 - Overview reads the selected watch address through the full-node indexer
   (`neuron-core`), showing total/plain capacity, live cells, and the indexer
   tip.

@@ -2425,6 +2425,25 @@ pub fn Shell() -> impl IntoElement {
     let manage_accounts = move || page.set(ACCOUNTS_PAGE);
 
     refresh_sync();
+    // Reads for a newly selected address (startup, account switch, a fresh
+    // wallet) start on their own; only `address` is tracked so the effect does
+    // not re-run on the status and busy writes the refresh makes.
+    {
+        let refresh = refresh_balance.clone();
+        let load = load_assets.clone();
+        let sync = refresh_sync.clone();
+        effect(move || {
+            let watch = address.get();
+            let _node = node.get();
+            untracked(|| {
+                sync();
+                if !watch.is_empty() {
+                    refresh();
+                    load();
+                }
+            });
+        });
+    }
     let tokens_load = load_assets.clone();
     let assets_load = load_assets.clone();
     let refresh_for_header = refresh_balance.clone();
