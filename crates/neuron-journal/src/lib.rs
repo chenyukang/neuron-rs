@@ -19,6 +19,9 @@ pub struct JournalRecord {
     pub submission: Submission,
     pub chain_status: Option<Status>,
     pub rejection_reason: Option<String>,
+    /// A local note the user attached to this submission (never on chain).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -62,6 +65,7 @@ impl Journal {
             submission: Submission::Requested,
             chain_status: None,
             rejection_reason: None,
+            note: None,
         };
         let bytes = serde_json::to_vec_pretty(&record).map_err(|error| error.to_string())?;
         let mut file =
@@ -144,6 +148,23 @@ impl Journal {
         self.replace(&record)
     }
 
+    /// Attach a local note to a submission; the note is never broadcast.
+    pub fn set_note(&self, tx_hash: &H256, note: &str) -> Result<(), String> {
+        let mut record = self
+            .get(tx_hash)?
+            .ok_or("Transaction is not in the journal")?;
+        let note = note.trim();
+        if note.len() > 200 {
+            return Err("Journal notes are limited to 200 characters".into());
+        }
+        record.note = if note.is_empty() {
+            None
+        } else {
+            Some(note.to_owned())
+        };
+        self.replace(&record)
+    }
+
     pub fn update_status(
         &self,
         tx_hash: &H256,
@@ -220,10 +241,12 @@ mod tests {
         journal
             .update_submission(&hash, Submission::Accepted)
             .unwrap();
+        journal.set_note(&hash, "testnet rent").unwrap();
         journal
             .update_status(&hash, Status::Committed, None)
             .unwrap();
         let records = journal.list().unwrap();
+        assert_eq!(records[0].note.as_deref(), Some("testnet rent"));
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].submission, Submission::Accepted);
         assert_eq!(records[0].chain_status, Some(Status::Committed));
