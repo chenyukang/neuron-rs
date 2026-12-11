@@ -118,6 +118,18 @@ change output. The node validated both sUDT and xUDT partial spends live.
   It has occasionally failed transiently. A failed request before review
   is safe to retry; an uncertain send must be checked by hash first.
 
+## Desktop client
+
+The GPUI desktop crate (`crates/neuron-desktop`) was removed from the workspace.
+The desktop client is `apps/neuron-nsh`, a standalone Native Shell app (its own
+Cargo workspace) that reimplements the wallet UI in Rust and covers the GPUI
+feature set: navigation, wallet wizard and imports, signing/broadcast for CKB,
+sUDT/xUDT, ACP, Cheque, and post-quantum transfers, asset protection and input
+selection, DAO and account-wide reads, the journal, messages, fee baselines,
+sync status, network presets, appearance, backup checks, and portable
+plain/token/post-quantum packages. It requires macOS 14+ (nsh AppKit backend)
+and has not been exercised interactively. CI builds it separately.
+
 ## Next work, ordered by product value
 
 1. Continue feature parity from the matrix: desktop token and ACP/Cheque

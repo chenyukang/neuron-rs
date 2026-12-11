@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/neuron-core", "crates/neuron-vault", "crates/neuron-legacy", "crates/neuron-journal", "crates/neuron-ledger", "crates/neuron-cli", "crates/neuron-desktop"]
+members = ["crates/neuron-core", "crates/neuron-vault", "crates/neuron-legacy", "crates/neuron-journal", "crates/neuron-ledger", "crates/neuron-cli"]
 resolver = "2"
 
 [workspace.package]

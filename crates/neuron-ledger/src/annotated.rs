@@ -133,8 +133,7 @@ mod tests {
     use ckb_jsonrpc_types::TransactionView as JsonTransactionView;
     use ckb_types::packed::Transaction;
 
-    const PACKAGE: &[u8] =
-        include_bytes!("../../neuron-desktop/tests/fixtures/testnet-pq-unsigned.json");
+    const PACKAGE: &[u8] = include_bytes!("../tests/fixtures/testnet-pq-unsigned.json");
     const REFERENCE: &[u8] = include_bytes!("../tests/fixtures/annotated-pq-reference.bin");
 
     fn checked_view(json: &JsonTransactionView) -> TransactionView {
