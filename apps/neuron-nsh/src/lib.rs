@@ -377,6 +377,17 @@ pub fn App() -> impl IntoElement {
     let import_source_password = signal(String::new());
     let import_new_password = signal(String::new());
     let import_confirm = signal(String::new());
+    let acp_amount = signal(String::new());
+    let acp_plan = signal(String::new());
+    let acp_hash = signal(String::new());
+    let pending_acp = stored(Option::<(PreparedTransfer, SignMode)>::None);
+    let cheque_sender = signal(String::new());
+    let cheque_receiver = signal(String::new());
+    let cheque_args = signal(String::new());
+    let cheque_amount = signal(String::new());
+    let cheque_plan = signal(String::new());
+    let cheque_hash = signal(String::new());
+    let pending_cheque = stored(Option::<(PreparedTransfer, SignMode)>::None);
 
     let refresh_balance = move || {
         let watch = address.get();
@@ -539,7 +550,7 @@ pub fn App() -> impl IntoElement {
         status.set("Unlocking the vault, signing, and submitting…".to_owned());
         spawn(async move {
             let joined = blocking(move || {
-                sign_and_send(&plan, &watch, &vault, &password, &url)
+                sign_and_send(&plan, &watch, &vault, &password, &url, SignMode::Plain)
             })
             .await;
             let result = match joined {
@@ -1100,7 +1111,10 @@ pub fn App() -> impl IntoElement {
         busy.set(true);
         status.set("Signing and submitting the token transfer…".to_owned());
         spawn(async move {
-            let joined = blocking(move || sign_and_send(&plan, &watch, &vault, &password, &url)).await;
+            let joined = blocking(move || {
+                sign_and_send(&plan, &watch, &vault, &password, &url, SignMode::Plain)
+            })
+            .await;
             let result = match joined {
                 Ok(inner) => inner,
                 Err(error) => Err(error.to_string()),
@@ -1187,6 +1201,273 @@ pub fn App() -> impl IntoElement {
         }
     };
 
+    let plan_acp = move |kind: usize| {
+        let watch = address.get();
+        let url = node.get();
+        let typed = acp_amount.get();
+        if watch.is_empty() || busy.get() {
+            status.set("Select an account first.".to_owned());
+            return;
+        }
+        let amount = parse_ckb(&typed).unwrap_or(0);
+        if kind < 2 && amount == 0 {
+            acp_plan.set("Enter an amount in CKB.".to_owned());
+            return;
+        }
+        busy.set(true);
+        acp_plan.set("Building the ACP transaction…".to_owned());
+        spawn(async move {
+            let joined = blocking(move || {
+                let acp_address = neuron_core::acp_address_for_standard(&watch)
+                    .map_err(|error| error.to_string())?;
+                let excluded = neuron_journal::CellProtection::open_local()
+                    .and_then(|protection| protection.excluded_outpoints("testnet"))
+                    .map_err(|error| error.to_string())?;
+                match kind {
+                    0 => neuron_core::prepare_acp_creation_selected(
+                        &TransferRequest {
+                            node_url: &url,
+                            network: NETWORK,
+                            sender: &watch,
+                            receiver: &acp_address,
+                            amount_shannons: amount,
+                            fee_rate: 1_000,
+                            max_fee_shannons: 100_000_000,
+                        },
+                        &excluded,
+                        &[],
+                    )
+                    .map(|plan| (plan, SignMode::Plain))
+                    .map_err(|error| error.to_string()),
+                    1 => neuron_core::prepare_acp_deposit(
+                        &TransferRequest {
+                            node_url: &url,
+                            network: NETWORK,
+                            sender: &watch,
+                            receiver: &acp_address,
+                            amount_shannons: amount,
+                            fee_rate: 1_000,
+                            max_fee_shannons: 100_000_000,
+                        },
+                        &excluded,
+                    )
+                    .map(|plan| (plan, SignMode::AcpDeposit))
+                    .map_err(|error| error.to_string()),
+                    _ => neuron_core::prepare_acp_withdrawal(
+                        &neuron_core::SendAllRequest {
+                            node_url: &url,
+                            network: NETWORK,
+                            sender: &watch,
+                            receiver: &watch,
+                            fee_rate: 1_000,
+                            max_fee_shannons: 100_000_000,
+                            max_cells: 1_000,
+                        },
+                        &excluded,
+                    )
+                    .map(|plan| (plan, SignMode::AcpWithdrawal))
+                    .map_err(|error| error.to_string()),
+                }
+            })
+            .await;
+            let result = match joined {
+                Ok(inner) => inner,
+                Err(error) => Err(error.to_string()),
+            };
+            busy.set(false);
+            match result {
+                Ok((plan, mode)) => {
+                    let transaction = plan.transaction();
+                    acp_plan.set(format!(
+                        "{} · fee {} shannons · {} inputs · {:#x}",
+                        match kind {
+                            0 => "create ACP cell",
+                            1 => "deposit into ACP",
+                            _ => "withdraw ACP cell",
+                        },
+                        plan.fee_shannons,
+                        transaction.inner.inputs.len(),
+                        transaction.hash
+                    ));
+                    pending_acp.replace(Some((plan, mode)));
+                }
+                Err(error) => acp_plan.set(format!("Could not plan the ACP transaction: {error}")),
+            }
+        });
+    };
+
+    let send_acp = move || {
+        let watch = address.get();
+        let url = node.get();
+        let vault = vault_path.get();
+        let password = Zeroizing::new(vault_password.get());
+        if vault.is_empty() || password.is_empty() || busy.get() {
+            status.set("Enter the vault file and its password to sign.".to_owned());
+            return;
+        }
+        let Some((plan, mode)) = pending_acp.get() else {
+            status.set("Review the ACP transaction first.".to_owned());
+            return;
+        };
+        busy.set(true);
+        status.set("Signing and submitting the ACP transaction…".to_owned());
+        spawn(async move {
+            let joined = blocking(move || {
+                sign_and_send(&plan, &watch, &vault, &password, &url, mode)
+            })
+            .await;
+            let result = match joined {
+                Ok(inner) => inner,
+                Err(error) => Err(error.to_string()),
+            };
+            busy.set(false);
+            match result {
+                Ok(hash) => {
+                    acp_hash.set(hash.clone());
+                    status.set(format!("ACP transaction {hash} submitted."));
+                }
+                Err(error) => status.set(format!("Could not send the ACP transaction: {error}")),
+            }
+        });
+    };
+
+    let plan_cheque = move |kind: usize| {
+        let watch = address.get();
+        let url = node.get();
+        let args = cheque_args.get();
+        let other = if kind == 0 || kind == 2 {
+            cheque_receiver.get()
+        } else {
+            cheque_sender.get()
+        };
+        if watch.is_empty() || args.is_empty() || other.is_empty() || busy.get() {
+            cheque_plan.set("Fill in the type args and the other party's address.".to_owned());
+            return;
+        }
+        let amount = cheque_amount.get().parse::<u128>().unwrap_or(0);
+        busy.set(true);
+        cheque_plan.set("Building the Cheque transaction…".to_owned());
+        spawn(async move {
+            let joined = blocking(move || {
+                let excluded = neuron_journal::CellProtection::open_local()
+                    .and_then(|protection| protection.excluded_outpoints("testnet"))
+                    .map_err(|error| error.to_string())?;
+                match kind {
+                    0 => {
+                        if amount == 0 {
+                            return Err("Enter the token units to put in the cheque.".to_owned());
+                        }
+                        let cheque = neuron_core::cheque_address(&watch, &other)
+                            .map_err(|error| error.to_string())?;
+                        neuron_core::prepare_basic_sudt_cheque_issue(
+                            &neuron_core::XudtTransferRequest {
+                                node_url: &url,
+                                network: NETWORK,
+                                sender: &watch,
+                                receiver: &cheque,
+                                type_args: &args,
+                                amount,
+                                fee_rate: 1_000,
+                                max_fee_shannons: 100_000_000,
+                                max_cells: 10_000,
+                            },
+                            &other,
+                        )
+                        .map(|plan| (plan, SignMode::Plain))
+                        .map_err(|error| error.to_string())
+                    }
+                    1 => neuron_core::prepare_basic_sudt_cheque_claim(
+                        &neuron_core::ChequeClaimRequest {
+                            node_url: &url,
+                            network: NETWORK,
+                            sender: &other,
+                            receiver: &watch,
+                            type_args: &args,
+                            fee_rate: 1_000,
+                            max_fee_shannons: 100_000_000,
+                            max_cells: 10_000,
+                        },
+                    )
+                    .map(|plan| (plan, SignMode::ChequeClaim))
+                    .map_err(|error| error.to_string()),
+                    _ => neuron_core::prepare_basic_sudt_cheque_withdrawal(
+                        &neuron_core::ChequeWithdrawRequest {
+                            node_url: &url,
+                            network: NETWORK,
+                            sender: &watch,
+                            receiver: &other,
+                            type_args: &args,
+                            fee_rate: 1_000,
+                            max_fee_shannons: 100_000_000,
+                            max_cells: 10_000,
+                        },
+                    )
+                    .map(|plan| (plan, SignMode::ChequeWithdrawal))
+                    .map_err(|error| error.to_string()),
+                }
+            })
+            .await;
+            let result = match joined {
+                Ok(inner) => inner,
+                Err(error) => Err(error.to_string()),
+            };
+            busy.set(false);
+            match result {
+                Ok((plan, mode)) => {
+                    let transaction = plan.transaction();
+                    cheque_plan.set(format!(
+                        "{} · fee {} shannons · {} inputs · {:#x}",
+                        match kind {
+                            0 => "issue cheque",
+                            1 => "claim cheque",
+                            _ => "withdraw cheque",
+                        },
+                        plan.fee_shannons,
+                        transaction.inner.inputs.len(),
+                        transaction.hash
+                    ));
+                    pending_cheque.replace(Some((plan, mode)));
+                }
+                Err(error) => cheque_plan.set(format!("Could not plan the cheque: {error}")),
+            }
+        });
+    };
+
+    let send_cheque = move || {
+        let watch = address.get();
+        let url = node.get();
+        let vault = vault_path.get();
+        let password = Zeroizing::new(vault_password.get());
+        if vault.is_empty() || password.is_empty() || busy.get() {
+            status.set("Enter the vault file and its password to sign.".to_owned());
+            return;
+        }
+        let Some((plan, mode)) = pending_cheque.get() else {
+            status.set("Review the Cheque transaction first.".to_owned());
+            return;
+        };
+        busy.set(true);
+        status.set("Signing and submitting the Cheque transaction…".to_owned());
+        spawn(async move {
+            let joined = blocking(move || {
+                sign_and_send(&plan, &watch, &vault, &password, &url, mode)
+            })
+            .await;
+            let result = match joined {
+                Ok(inner) => inner,
+                Err(error) => Err(error.to_string()),
+            };
+            busy.set(false);
+            match result {
+                Ok(hash) => {
+                    cheque_hash.set(hash.clone());
+                    status.set(format!("Cheque transaction {hash} submitted."));
+                }
+                Err(error) => status.set(format!("Could not send the cheque: {error}")),
+            }
+        });
+    };
+
     let manage_accounts = move || page.set(ACCOUNTS_PAGE);
 
     let refresh_for_header = refresh_balance.clone();
@@ -1268,7 +1549,33 @@ pub fn App() -> impl IntoElement {
                             let load = load_assets.clone();
                             let protect = protect_action.clone();
                             let select = select_action.clone();
-                            assets_page(token_rows, cell_rows, selected_count, load, protect, select)
+                            let plan_acp = plan_acp.clone();
+                            let send_acp = send_acp.clone();
+                            let plan_cheque = plan_cheque.clone();
+                            let send_cheque = send_cheque.clone();
+                            assets_page(
+                                token_rows,
+                                cell_rows,
+                                selected_count,
+                                load,
+                                protect,
+                                select,
+                                acp_amount,
+                                acp_plan,
+                                acp_hash,
+                                cheque_sender,
+                                cheque_receiver,
+                                cheque_args,
+                                cheque_amount,
+                                cheque_plan,
+                                cheque_hash,
+                                vault_path,
+                                vault_password,
+                                plan_acp,
+                                send_acp,
+                                plan_cheque,
+                                send_cheque,
+                            )
                         }))
                         .child(when(move || page.get() == 3, move || dao_page(dao_rows, load_dao.clone())))
                         .child(when(move || page.get() == 4, move || history_page(
@@ -1503,6 +1810,7 @@ fn dao_page(dao_rows: Signal<Vec<String>>, load: impl Fn() + Clone + 'static) ->
         )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn assets_page(
     tokens: Signal<Vec<TokenRow>>,
     cells: Signal<Vec<CellRow>>,
@@ -1510,7 +1818,28 @@ fn assets_page(
     load: std::rc::Rc<dyn Fn()>,
     protect: std::rc::Rc<dyn Fn(String, u32, bool)>,
     select: std::rc::Rc<dyn Fn(String, u32, bool)>,
+    acp_amount: Signal<String>,
+    acp_plan: Signal<String>,
+    acp_hash: Signal<String>,
+    cheque_sender: Signal<String>,
+    cheque_receiver: Signal<String>,
+    cheque_args: Signal<String>,
+    cheque_amount: Signal<String>,
+    cheque_plan: Signal<String>,
+    cheque_hash: Signal<String>,
+    vault_path: Signal<String>,
+    vault_password: Signal<String>,
+    plan_acp: impl Fn(usize) + Clone + 'static,
+    send_acp: impl Fn() + Clone + 'static,
+    plan_cheque: impl Fn(usize) + Clone + 'static,
+    send_cheque: impl Fn() + Clone + 'static,
 ) -> View {
+    let make_acp = plan_acp.clone();
+    let deposit_acp = plan_acp.clone();
+    let withdraw_acp = plan_acp.clone();
+    let make_cheque = plan_cheque.clone();
+    let claim_cheque = plan_cheque.clone();
+    let withdraw_cheque = plan_cheque.clone();
     let load_button = load.clone();
     let token_view = view().gap(px(4.0)).children(tokens.get().into_iter().map(|row| {
         view()
@@ -1548,8 +1877,86 @@ fn assets_page(
             }))
             .into_element()
     }));
+    let signing_fields = move || {
+        view()
+            .flex_row()
+            .gap(px(8.0))
+            .items_center()
+            .child(field(vault_path, "Vault file"))
+            .child(field(vault_password, "Vault password").masked(true))
+    };
     view()
         .gap(px(12.0))
+        .child(
+            card()
+                .child(body("Anyone-Can-Pay"))
+                .child(muted(
+                    "Creates, funds, or closes the owner's single plain ACP cell. ACP cell creation uses the CKB amount below.",
+                ))
+                .child(field(acp_amount, "Amount in CKB (create / deposit)"))
+                .child(
+                    view()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .child(primary_button("Create ACP cell", move || make_acp(0)))
+                        .child(secondary_button("Deposit", move || deposit_acp(1)))
+                        .child(secondary_button("Withdraw", move || withdraw_acp(2))),
+                )
+                .child(mono(move || acp_plan.get()))
+                .child(signing_fields())
+                .child(
+                    view()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .child(primary_button("Sign and send ACP", send_acp.clone()))
+                        .child(muted(move || {
+                            if acp_hash.get().is_empty() {
+                                "Uses the vault and password above.".to_owned()
+                            } else {
+                                format!("Submitted: {}", acp_hash.get())
+                            }
+                        })),
+                ),
+        )
+        .child(
+            card()
+                .child(body("Cheque (sUDT)"))
+                .child(muted(
+                    "Issue puts tokens in an ordered Cheque lock; the receiver claims it; the sender can withdraw after six epochs.",
+                ))
+                .child(field(cheque_args, "Type args in hex"))
+                .child(
+                    view()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .child(field(cheque_receiver, "Other party's standard address"))
+                        .child(field(cheque_sender, "Cheque sender (for claims)"))
+                        .child(field(cheque_amount, "Token units")),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .child(primary_button("Issue", move || make_cheque(0)))
+                        .child(secondary_button("Claim", move || claim_cheque(1)))
+                        .child(secondary_button("Withdraw", move || withdraw_cheque(2))),
+                )
+                .child(mono(move || cheque_plan.get()))
+                .child(signing_fields())
+                .child(
+                    view()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .child(primary_button("Sign and send Cheque", send_cheque.clone()))
+                        .child(muted(move || {
+                            if cheque_hash.get().is_empty() {
+                                "Uses the vault and password above.".to_owned()
+                            } else {
+                                format!("Submitted: {}", cheque_hash.get())
+                            }
+                        })),
+                ),
+        )
         .child(
             card()
                 .child(body("Assets at the selected address"))
@@ -2041,6 +2448,21 @@ fn verify_words(phrase: &str, blanks: &[usize], typed: &[String]) -> bool {
         })
 }
 
+enum Secret {
+    Mnemonic(Zeroizing<String>),
+    Master(Zeroizing<[u8; 64]>),
+}
+
+/// Which unlocker a reviewed plan needs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SignMode {
+    Plain,
+    AcpDeposit,
+    AcpWithdrawal,
+    ChequeClaim,
+    ChequeWithdrawal,
+}
+
 /// Sign the reviewed plan with the vault, validate it on the node, record the
 /// hash in the local journal, then broadcast.
 fn sign_and_send(
@@ -2049,23 +2471,32 @@ fn sign_and_send(
     vault: &str,
     password: &str,
     node_url: &str,
+    mode: SignMode,
 ) -> Result<String, String> {
-    let signed = match unlock(std::path::Path::new(vault), password) {
-        Ok(phrase) => neuron_core::sign_prepared_transfer(
+    let unlock = match unlock(std::path::Path::new(vault), password) {
+        Ok(phrase) => Ok(Secret::Mnemonic(phrase)),
+        Err(VaultError::InvalidFormat) => unlock_neuron_master_key(
+            std::path::Path::new(vault),
+            password,
+        )
+        .map(Secret::Master)
+        .map_err(|error| error.to_string()),
+        Err(error) => Err(error.to_string()),
+    }?;
+    let signed = match (&unlock, mode) {
+        (Secret::Mnemonic(phrase), SignMode::Plain) => neuron_core::sign_prepared_transfer(
             plan.clone(),
-            &phrase,
+            phrase,
             Branch::Receiving,
             0,
             NETWORK,
             address,
             node_url,
         ),
-        Err(VaultError::InvalidFormat) => {
-            let master = unlock_neuron_master_key(std::path::Path::new(vault), password)
-                .map_err(|error| error.to_string())?;
+        (Secret::Master(master), SignMode::Plain) => {
             neuron_core::sign_prepared_transfer_from_master(
                 plan.clone(),
-                &master,
+                master,
                 Branch::Receiving,
                 0,
                 NETWORK,
@@ -2073,7 +2504,94 @@ fn sign_and_send(
                 node_url,
             )
         }
-        Err(error) => return Err(error.to_string()),
+        (Secret::Mnemonic(phrase), SignMode::AcpDeposit) => {
+            neuron_core::sign_prepared_acp_deposit(
+                plan.clone(),
+                phrase,
+                Branch::Receiving,
+                0,
+                NETWORK,
+                address,
+                node_url,
+            )
+        }
+        (Secret::Master(master), SignMode::AcpDeposit) => {
+            neuron_core::sign_prepared_acp_deposit_from_master(
+                plan.clone(),
+                master,
+                Branch::Receiving,
+                0,
+                NETWORK,
+                address,
+                node_url,
+            )
+        }
+        (Secret::Mnemonic(phrase), SignMode::AcpWithdrawal) => {
+            neuron_core::sign_prepared_acp_withdrawal(
+                plan.clone(),
+                phrase,
+                Branch::Receiving,
+                0,
+                NETWORK,
+                address,
+                node_url,
+            )
+        }
+        (Secret::Master(master), SignMode::AcpWithdrawal) => {
+            neuron_core::sign_prepared_acp_withdrawal_from_master(
+                plan.clone(),
+                master,
+                Branch::Receiving,
+                0,
+                NETWORK,
+                address,
+                node_url,
+            )
+        }
+        (Secret::Mnemonic(phrase), SignMode::ChequeClaim) => {
+            neuron_core::sign_prepared_cheque_claim(
+                plan.clone(),
+                phrase,
+                Branch::Receiving,
+                0,
+                NETWORK,
+                address,
+                node_url,
+            )
+        }
+        (Secret::Master(master), SignMode::ChequeClaim) => {
+            neuron_core::sign_prepared_cheque_claim_from_master(
+                plan.clone(),
+                master,
+                Branch::Receiving,
+                0,
+                NETWORK,
+                address,
+                node_url,
+            )
+        }
+        (Secret::Mnemonic(phrase), SignMode::ChequeWithdrawal) => {
+            neuron_core::sign_prepared_cheque_withdrawal(
+                plan.clone(),
+                phrase,
+                Branch::Receiving,
+                0,
+                NETWORK,
+                address,
+                node_url,
+            )
+        }
+        (Secret::Master(master), SignMode::ChequeWithdrawal) => {
+            neuron_core::sign_prepared_cheque_withdrawal_from_master(
+                plan.clone(),
+                master,
+                Branch::Receiving,
+                0,
+                NETWORK,
+                address,
+                node_url,
+            )
+        }
     }
     .map_err(|error| error.to_string())?;
     let node = ckb_sdk::rpc::CkbRpcClient::new_with_timeout(

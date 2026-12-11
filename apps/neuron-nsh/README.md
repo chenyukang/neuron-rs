@@ -32,6 +32,10 @@ build Native Shell's dependency tree.
   vault and review → sign → broadcast path.
 - **Import a Wallet** (Settings) imports a 24-word seed or a Neuron/Lumos v3
   keystore into a new encrypted vault.
+- **Anyone-Can-Pay** (Assets) creates the owner's first plain ACP cell, deposits
+  plain CKB into it, or closes it back to the standard address.
+- **Cheque (sUDT)** (Assets) issues an sUDT cheque to a named recipient, claims
+  one as the receiver, or withdraws it as the sender after the six-epoch delay.
 - History also lists the local transaction journal and can refresh every
   recorded status against the node in one pass.
 - Settings persists the node URL and descriptor path under the local data
