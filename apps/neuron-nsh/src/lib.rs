@@ -205,7 +205,7 @@ fn card() -> View {
         .border_color(move || theme().border)
 }
 
-fn field(value: Signal<String>, placeholder: &'static str) -> Input {
+fn field(value: Signal<String>, placeholder: impl Into<String>) -> Input {
     nsh_base::input()
         .flex_1()
         .h(px(34.0))
@@ -216,7 +216,7 @@ fn field(value: Signal<String>, placeholder: &'static str) -> Input {
         .border_color(move || theme().input)
         .rounded(move || theme().radius)
         .text_color(move || theme().foreground)
-        .placeholder(placeholder)
+        .placeholder(placeholder.into())
         .value(move || value.get())
         .on_change(move |typed: &str| value.set(typed.to_owned()))
 }
@@ -4805,7 +4805,7 @@ fn radio_row(
 
 fn word_grid(words: &[String], blanks: &[usize]) -> View {
     let mut rows: Vec<AnyElement> = Vec::new();
-    for (chunk, start) in words.chunks(4).zip((0..words.len()).step_by(4)) {
+    for (chunk, start) in words.chunks(6).zip((0..words.len()).step_by(6)) {
         let mut cells: Vec<AnyElement> = Vec::new();
         for (offset, word) in chunk.iter().enumerate() {
             let index = start + offset;
@@ -4813,24 +4813,36 @@ fn word_grid(words: &[String], blanks: &[usize]) -> View {
             cells.push(
                 view()
                     .flex_1()
-                    .gap(px(1.0))
-                    .p(px(8.0))
-                    .rounded(px(8.0))
-                    .bg(move || theme().background)
-                    .border_1()
-                    .border_color(move || theme().border)
-                    .child(muted((index + 1).to_string()))
+                    .flex_row()
+                    .gap(px(8.0))
+                    .items_center()
+                    .child(
+                        text((index + 1).to_string())
+                            .text_size(px(14.0))
+                            .text_color(move || theme().muted_foreground),
+                    )
                     .child(if hidden {
-                        body("• • •").text_color(move || theme().muted_foreground)
+                        text("••••••")
+                            .text_size(px(14.0))
+                            .text_color(move || theme().muted_foreground)
                     } else {
-                        body(word.clone())
+                        text(word.clone())
+                            .text_size(px(14.0))
+                            .text_color(move || theme().foreground)
                     })
                     .into_element(),
             );
         }
-        rows.push(view().flex_row().gap(px(6.0)).children(cells).into_element());
+        rows.push(
+            view()
+                .flex_row()
+                .gap(px(8.0))
+                .py(px(10.0))
+                .children(cells)
+                .into_element(),
+        );
     }
-    view().gap(px(6.0)).children(rows)
+    view().gap(px(2.0)).children(rows)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4860,16 +4872,16 @@ fn wallet_wizard(
                     move || step.get() >= index + 1,
                     move || {
                         view()
-                            .w(px(44.0))
-                            .h(px(4.0))
+                            .w(px(150.0))
+                            .h(px(6.0))
                             .rounded(px(999.0))
                             .bg(move || theme().primary)
                     },
                 )
                 .otherwise(move || {
                     view()
-                        .w(px(44.0))
-                        .h(px(4.0))
+                        .w(px(150.0))
+                        .h(px(6.0))
                         .rounded(px(999.0))
                         .bg(move || theme().border)
                 })
@@ -4877,7 +4889,10 @@ fn wallet_wizard(
             }))
     };
     view()
-        .gap(px(12.0))
+        .w_full()
+        .items_center()
+        .gap(px(18.0))
+        .pt(px(24.0))
         .child(progress())
         .child(when(move || step.get() == 0, move || {
             let generate = generate_inner.clone();
@@ -4889,9 +4904,98 @@ fn wallet_wizard(
                 .child(primary_button("Create a New Wallet", generate))
         }))
         .child(when(move || step.get() == 1, move || {
-            card()
-                .child(body("Your wallet seed is"))
-                .child(muted("Write it down by hand. Do not copy it into a chat or take screenshots."))
+            view()
+                .gap(px(18.0))
+                .items_center()
+                .child(
+                    text("Your new wallet seed has been generated")
+                        .text_size(px(24.0))
+                        .text_color(move || theme().foreground),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .gap(px(20.0))
+                        .items_center()
+                        .child(
+                            view()
+                                .flex_row()
+                                .gap(px(6.0))
+                                .items_center()
+                                .child(text("✓").text_size(px(14.0)).text_color(move || theme().primary))
+                                .child(muted("Handwritten transcription recommended")),
+                        )
+                        .child(
+                            view()
+                                .flex_row()
+                                .gap(px(6.0))
+                                .items_center()
+                                .child(text("⚠").text_size(px(14.0)).text_color(move || theme().destructive))
+                                .child(
+                                    text("Do not copy")
+                                        .text_size(px(12.0))
+                                        .text_color(move || theme().destructive),
+                                ),
+                        )
+                        .child(
+                            view()
+                                .flex_row()
+                                .gap(px(6.0))
+                                .items_center()
+                                .child(text("⚠").text_size(px(14.0)).text_color(move || theme().destructive))
+                                .child(
+                                    text("Do not save screenshots")
+                                        .text_size(px(12.0))
+                                        .text_color(move || theme().destructive),
+                                ),
+                        ),
+                )
+                .child(
+                    view()
+                        .w_full()
+                        .p(px(24.0))
+                        .rounded(move || theme().radius)
+                        .bg(move || theme().card)
+                        .child(word_grid(&words.get(), &[])),
+                )
+                .child(
+                    button()
+                        .items_center()
+                        .justify_center()
+                        .w(px(420.0))
+                        .h(px(48.0))
+                        .rounded(move || theme().radius)
+                        .bg(move || theme().primary)
+                        .on_press(move || step.set(2))
+                        .child(
+                            text("Next")
+                                .text_size(px(16.0))
+                                .text_color(move || theme().primary_foreground),
+                        ),
+                )
+                .child(
+                    button()
+                        .px(px(12.0))
+                        .py(px(6.0))
+                        .on_press(move || step.set(0))
+                        .child(
+                            text("Back")
+                                .text_size(px(14.0))
+                                .text_color(move || theme().primary),
+                        ),
+                )
+        }))
+        .child(when(move || step.get() == 2, move || {
+            let verify = verify_inner.clone();
+            let blanks_list = blanks.get();
+            view()
+                .gap(px(18.0))
+                .items_center()
+                .child(
+                    text("Replenish your seed")
+                        .text_size(px(24.0))
+                        .text_color(move || theme().foreground),
+                )
                 .child(muted(move || {
                     let positions = blanks
                         .get()
@@ -4899,36 +5003,55 @@ fn wallet_wizard(
                         .map(|index| (index + 1).to_string())
                         .collect::<Vec<_>>()
                         .join(", ");
-                    format!("Words {positions} are hidden; you type them back next.")
+                    format!("Type the hidden words at positions {positions}, in order.")
                 }))
-                .child(word_grid(&words.get(), &blanks.get()))
                 .child(
                     view()
-                        .flex_row()
-                        .gap(px(8.0))
-                        .child(primary_button("I wrote it down", move || step.set(2)))
-                        .child(secondary_button("Back", move || step.set(0))),
-                )
-        }))
-        .child(when(move || step.get() == 2, move || {
-            let verify = verify_inner.clone();
-            card()
-                .child(body("Replenish your seed"))
-                .child(muted("Type the three hidden words in order."))
-                .child(
-                    view()
-                        .flex_row()
-                        .gap(px(8.0))
-                        .child(field(word_a, "First hidden word"))
-                        .child(field(word_b, "Second hidden word"))
-                        .child(field(word_c, "Third hidden word")),
+                        .w_full()
+                        .p(px(24.0))
+                        .rounded(move || theme().radius)
+                        .bg(move || theme().card)
+                        .child(word_grid(&words.get(), &blanks.get())),
                 )
                 .child(
                     view()
                         .flex_row()
                         .gap(px(8.0))
-                        .child(primary_button("Next", verify))
-                        .child(secondary_button("Back", move || step.set(1))),
+                        .children(blanks_list.iter().enumerate().map(|(slot, index)| {
+                            let position = index + 1;
+                            let input = match slot {
+                                0 => word_a,
+                                1 => word_b,
+                                _ => word_c,
+                            };
+                            field(input, format!("Word {position}"))
+                        })),
+                )
+                .child(
+                    button()
+                        .items_center()
+                        .justify_center()
+                        .w(px(420.0))
+                        .h(px(48.0))
+                        .rounded(move || theme().radius)
+                        .bg(move || theme().primary)
+                        .on_press(move || verify())
+                        .child(
+                            text("Next")
+                                .text_size(px(16.0))
+                                .text_color(move || theme().primary_foreground),
+                        ),
+                )
+                .child(
+                    button()
+                        .px(px(12.0))
+                        .py(px(6.0))
+                        .on_press(move || step.set(1))
+                        .child(
+                            text("Back")
+                                .text_size(px(14.0))
+                                .text_color(move || theme().primary),
+                        ),
                 )
         }))
         .child(when(move || step.get() == 3, move || {
