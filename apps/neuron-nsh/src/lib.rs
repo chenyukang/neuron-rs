@@ -62,6 +62,14 @@ fn clear_signal(signal: &Signal<String>) {
     signal.set(String::new());
 }
 
+fn display_name(names: &[(String, String)], index: usize, path: &str) -> String {
+    names
+        .iter()
+        .find(|(candidate, _)| candidate == path)
+        .map(|(_, name)| name.clone())
+        .unwrap_or_else(|| format!("Wallet {}", index + 1))
+}
+
 fn page_title(page: usize) -> &'static str {
     match page {
         0 => "Overview",
@@ -318,6 +326,7 @@ fn sidebar(
     descriptors: Signal<Vec<String>>,
     experimental_open: Signal<bool>,
     net_kind: Signal<usize>,
+    wallet_names: Signal<Vec<(String, String)>>,
 ) -> View {
     let mut items: Vec<AnyElement> = Vec::new();
     for index in 0..4usize {
@@ -436,12 +445,14 @@ fn sidebar(
                 .child(
                     text(move || {
                         let current = descriptor_path.get();
-                        descriptors
+                        let index = descriptors
                             .get()
                             .iter()
-                            .position(|path| path == &current)
-                            .map(|index| format!("Wallet {}", index + 1))
-                            .unwrap_or_else(|| "Wallet".to_owned())
+                            .position(|path| path == &current);
+                        match index {
+                            Some(index) => display_name(&wallet_names.get(), index, &current),
+                            None => "Wallet".to_owned(),
+                        }
                     })
                     .text_size(px(14.0))
                     .font_weight(FontWeight::SEMIBOLD)
@@ -475,6 +486,9 @@ struct SavedSettings {
     descriptors: Vec<String>,
     #[serde(default)]
     descriptor_index: usize,
+    /// Display names for saved descriptors, keyed by path.
+    #[serde(default)]
+    names: Vec<(String, String)>,
 }
 
 /// One live cell row shown in the assets table.
@@ -595,6 +609,7 @@ pub fn Shell() -> impl IntoElement {
     let wallet_password = signal(String::new());
     let wallet_confirm = signal(String::new());
     let journal_rows = signal(Vec::<String>::new());
+    let wallet_names = signal(saved.names.clone());
     let descriptors = signal(if saved.descriptors.is_empty() {
         vec![descriptor_path.get()]
     } else {
@@ -996,18 +1011,45 @@ pub fn Shell() -> impl IntoElement {
             return;
         }
         match neuron_vault::create(&path, &phrase, &password) {
-            Ok(()) => match derive_address(&phrase) {
-                Ok(new_address) => {
-                    address.set(new_address);
-                    vault_path.set(path.display().to_string());
-                    seed_phrase.replace(String::new());
-                    seed_words.set(Vec::new());
-                    wizard_step.set(0);
-                    page.set(0);
-                    status.set(format!(
-                        "Wallet '{name}' created at {}. Back up the vault file and its password.",
-                        path.display()
-                    ));
+            Ok(()) => match NeuronAccount::from_mnemonic(&phrase) {
+                Ok(account) => {
+                    let descriptor =
+                        AccountDescriptor::neuron(&account, DescriptorNetwork::Testnet);
+                    match store_wallet_descriptor(&descriptor, &path, &name) {
+                        Ok(descriptor_path_new) => {
+                            if let Ok(new_address) = descriptor.primary_address_on(network()) {
+                                address.set(new_address);
+                            }
+                            vault_path.set(path.display().to_string());
+                            let mut paths = descriptors.get();
+                            paths.retain(|candidate| candidate != &descriptor_path_new);
+                            paths.push(descriptor_path_new.clone());
+                            let index = paths.len() - 1;
+                            descriptors.set(paths.clone());
+                            descriptor_index.set(index);
+                            descriptor_path.set(descriptor_path_new.clone());
+                            let mut names = wallet_names.get();
+                            names.retain(|(candidate, _)| candidate != &descriptor_path_new);
+                            names.push((descriptor_path_new.clone(), name.clone()));
+                            wallet_names.set(names.clone());
+                            let _ = save_settings(&SavedSettings {
+                                node: Some(node.get()),
+                                descriptor: Some(descriptor_path_new.clone()),
+                                descriptors: paths,
+                                descriptor_index: index,
+                                names,
+                            });
+                            seed_phrase.replace(String::new());
+                            seed_words.set(Vec::new());
+                            wizard_step.set(0);
+                            page.set(0);
+                            status.set(format!(
+                                "Wallet '{name}' created at {}. Back up the vault file and its password.",
+                                path.display()
+                            ));
+                        }
+                        Err(error) => status.set(format!("Could not save the descriptor: {error}")),
+                    }
                 }
                 Err(error) => status.set(format!("Could not derive the address: {error}")),
             },
@@ -1021,6 +1063,7 @@ pub fn Shell() -> impl IntoElement {
             descriptor: Some(descriptor_path.get()),
             descriptors: descriptors.get(),
             descriptor_index: descriptor_index.get(),
+            names: wallet_names.get(),
         };
         match save_settings(&settings) {
             Ok(()) => status.set("Settings saved.".to_owned()),
@@ -1111,8 +1154,512 @@ pub fn Shell() -> impl IntoElement {
             descriptor: Some(descriptor_path.get()),
             descriptors: descriptors.get(),
             descriptor_index: descriptor_index.get(),
+            names: wallet_names.get(),
         };
         let _ = save_settings(&settings);
+    };
+
+    let select_account = move |index: usize| {
+        let paths = descriptors.get();
+        if let Some(path) = paths.get(index).cloned() {
+            match descriptor_address(&path) {
+                Ok(new_address) => {
+                    descriptor_path.set(path);
+                    address.set(new_address);
+                    descriptor_index.set(index);
+                    persist_accounts();
+                    status.set("Account selected.".to_owned());
+                }
+                Err(error) => status.set(format!("Could not read the descriptor: {error}")),
+            }
+        }
+    };
+
+    let load_descriptor = move || {
+        let path = load_path.get();
+        match descriptor_address(&path) {
+            Ok(new_address) => {
+                let mut paths = descriptors.get();
+                if !paths.contains(&path) {
+                    paths.push(path.clone());
+                }
+                let index = paths
+                    .iter()
+                    .position(|candidate| candidate == &path)
+                    .unwrap_or(0);
+                descriptors.set(paths);
+                descriptor_index.set(index);
+                descriptor_path.set(path);
+                address.set(new_address);
+                persist_accounts();
+                status.set("Public account loaded.".to_owned());
+            }
+            Err(error) => status.set(format!("Could not load the descriptor: {error}")),
+        }
+    };
+
+    let scan_account = move || {
+        let path = descriptor_path.get();
+        let url = node.get();
+        busy.set(true);
+        status.set("Scanning both HD branches…".to_owned());
+        spawn(async move {
+            let joined = blocking(move || {
+                let json = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
+                let descriptor =
+                    AccountDescriptor::from_json(&json).map_err(|error| error.to_string())?;
+                let account = descriptor
+                    .neuron_account()
+                    .map_err(|error| error.to_string())?
+                    .ok_or("Only Neuron mnemonic accounts scan HD branches")?;
+                let source = IndexerAddressSource::connect(&url, network(), 10)
+                    .map_err(|error| error.to_string())?;
+                let report = neuron_core::discover_account(
+                    &account,
+                    &source,
+                    network(),
+                    neuron_core::DiscoveryOptions {
+                        gap_limit: 20,
+                        max_addresses_per_branch: 200,
+                    },
+                )
+                .map_err(|error| error.to_string())?;
+                let next_address = report
+                    .next_receiving_index()
+                    .and_then(|index| {
+                        descriptor
+                            .address_on(network(), Branch::Receiving, index)
+                            .ok()
+                    })
+                    .unwrap_or_default();
+                Ok::<_, String>((report, next_address))
+            })
+            .await;
+            let result = match joined {
+                Ok(inner) => inner,
+                Err(error) => Err(error.to_string()),
+            };
+            busy.set(false);
+            match result {
+                Ok((report, next_address)) => {
+                    account_rows.set(
+                        report
+                            .receiving
+                            .used
+                            .iter()
+                            .chain(&report.change.used)
+                            .map(|used| {
+                                format!(
+                                    "{:?} #{} · {} · {} CKB",
+                                    used.branch,
+                                    used.index,
+                                    short(&used.address, 14, 8),
+                                    dump_ckb(used.live_capacity_shannons)
+                                )
+                            })
+                            .collect::<Vec<_>>(),
+                    );
+                    if let Some(index) = report.next_receiving_index() {
+                        next_receive.set(index.to_string());
+                    }
+                    next_receive_address.set(next_address);
+                    status.set(format!(
+                        "Scan {} · {} used addresses · {} CKB live.",
+                        if report.complete() {
+                            "complete"
+                        } else {
+                            "incomplete"
+                        },
+                        report.receiving.used.len() + report.change.used.len(),
+                        dump_ckb(report.live_capacity_shannons)
+                    ));
+                }
+                Err(error) => status.set(format!("Could not scan the account: {error}")),
+            }
+        });
+    };
+
+    let load_assets = move || {
+        let watch = address.get();
+        let url = node.get();
+        if watch.is_empty() {
+            status.set("Select an account first.".to_owned());
+            return;
+        }
+        busy.set(true);
+        status.set("Reading assets and cells…".to_owned());
+        spawn(async move {
+            let joined = blocking(move || {
+                let source = IndexerAddressSource::connect(&url, network(), 10)
+                    .map_err(|error| error.to_string())?;
+                let inventory = source
+                    .address_inventory(&watch, 1_000)
+                    .map_err(|error| error.to_string())?;
+                let protected = neuron_journal::CellProtection::open_local()
+                    .and_then(|protection| protection.list("testnet"))
+                    .map_err(|error| error.to_string())?
+                    .into_iter()
+                    .map(|cell| (cell.tx_hash, cell.index))
+                    .collect::<Vec<_>>();
+                Ok::<_, String>((inventory, protected))
+            })
+            .await;
+            let result = match joined {
+                Ok(inner) => inner,
+                Err(error) => Err(error.to_string()),
+            };
+            busy.set(false);
+            match result {
+                Ok((inventory, protected)) => {
+                    let protected_hex = protected
+                        .iter()
+                        .map(|(hash, index)| (format!("{hash:#x}"), *index))
+                        .collect::<Vec<_>>();
+                    let (tokens, cells) = inventory_rows(&inventory, &protected_hex);
+                    token_rows.set(tokens);
+                    cell_rows.set(cells);
+                    status.set(format!(
+                        "{} token types · {} live cells at indexer block {}.",
+                        inventory.tokens.len(),
+                        inventory.cells.len(),
+                        inventory.balance.indexer_tip
+                    ));
+                }
+                Err(error) => status.set(format!("Could not read assets: {error}")),
+            }
+        });
+    };
+
+    let load_assets = std::rc::Rc::new(load_assets);
+    let protect_action: std::rc::Rc<dyn Fn(String, u32, bool)> = {
+        let load = load_assets.clone();
+        std::rc::Rc::new(move |hash: String, index: u32, protect: bool| {
+            let Ok(h256) = hash.parse::<ckb_types::H256>() else {
+                status.set("Invalid cell hash.".to_owned());
+                return;
+            };
+            let result = match neuron_journal::CellProtection::open_local() {
+                Ok(protection) => {
+                    if protect {
+                        protection
+                            .protect("testnet", h256, index, "")
+                            .map_err(|error| error.to_string())
+                    } else {
+                        protection
+                            .unprotect("testnet", &h256, index)
+                            .map_err(|error| error.to_string())
+                    }
+                }
+                Err(error) => Err(error),
+            };
+            match result {
+                Ok(()) => {
+                    status.set(if protect {
+                        "Cell protected from spending.".to_owned()
+                    } else {
+                        "Cell protection removed.".to_owned()
+                    });
+                    load();
+                }
+                Err(error) => status.set(format!("Could not change protection: {error}")),
+            }
+        })
+    };
+    let select_action: std::rc::Rc<dyn Fn(String, u32, bool)> = std::rc::Rc::new(
+        move |hash: String, index: u32, select: bool| {
+            let Ok(h256) = hash.parse::<ckb_types::H256>() else {
+                status.set("Invalid cell hash.".to_owned());
+                return;
+            };
+            let hash = ckb_types::packed::Byte32::new(h256.0);
+            let point = ckb_types::packed::OutPoint::new(hash, index);
+            let mut points = selected_cells.get();
+            if select {
+                if !points.contains(&point) {
+                    points.push(point);
+                }
+            } else {
+                points.retain(|candidate| candidate != &point);
+            }
+            selected_count.set(points.len());
+            selected_cells.replace(points);
+        },
+    );
+
+    let load_dao = move || {
+        let watch = address.get();
+        let url = node.get();
+        if watch.is_empty() || busy.get() {
+            status.set("Select an account first.".to_owned());
+            return;
+        }
+        busy.set(true);
+        status.set("Reading DAO positions…".to_owned());
+        spawn(async move {
+            let joined = blocking(move || {
+                let source = IndexerAddressSource::connect(&url, network(), 10)
+                    .map_err(|error| error.to_string())?;
+                source
+                    .dao_positions(&watch, 1_000)
+                    .map_err(|error| error.to_string())
+            })
+            .await;
+            let result = match joined {
+                Ok(inner) => inner,
+                Err(error) => Err(error.to_string()),
+            };
+            busy.set(false);
+            match result {
+                Ok(positions) => {
+                    let row = |position: &neuron_core::DaoPosition| {
+                        format!(
+                            "{} CKB · block {}{}",
+                            dump_ckb(position.capacity_shannons),
+                            position.block_number,
+                            position
+                                .deposit_block_number
+                                .map(|block| format!(" · deposit {block}"))
+                                .unwrap_or_default()
+                        )
+                    };
+                    dao_deposit_rows.set(
+                        positions
+                            .positions
+                            .iter()
+                            .filter(|position| {
+                                matches!(position.phase, neuron_core::DaoPhase::Deposited)
+                            })
+                            .map(row)
+                            .collect::<Vec<_>>(),
+                    );
+                    dao_withdraw_rows.set(
+                        positions
+                            .positions
+                            .iter()
+                            .filter(|position| {
+                                matches!(
+                                    position.phase,
+                                    neuron_core::DaoPhase::PreparingWithdrawal
+                                )
+                            })
+                            .map(row)
+                            .collect::<Vec<_>>(),
+                    );
+                    dao_rows.set(Vec::new());
+                    status.set(format!(
+                        "{} DAO positions at indexer block {}.",
+                        positions.positions.len(),
+                        positions.indexer_tip
+                    ));
+                }
+                Err(error) => status.set(format!("Could not read DAO positions: {error}")),
+            }
+        });
+    };
+
+    let review_token = move || {
+        let watch = address.get();
+        let url = node.get();
+        let receiver = token_receiver.get();
+        let args = token_args.get();
+        let typed = token_amount.get();
+        let standard = token_standard.get();
+        if watch.is_empty() || receiver.is_empty() || args.is_empty() {
+            token_plan.set("Fill in the type args, receiver, and token units.".to_owned());
+            return;
+        }
+        let Ok(amount) = typed.trim().parse::<u128>() else {
+            token_plan.set("Token units must be an unsigned integer.".to_owned());
+            return;
+        };
+        if amount == 0 || busy.get() {
+            token_plan.set("Token units must be positive.".to_owned());
+            return;
+        }
+        busy.set(true);
+        token_plan.set("Building the unsigned token transfer…".to_owned());
+        spawn(async move {
+            let joined = blocking(move || {
+                let request = neuron_core::XudtTransferRequest {
+                    node_url: &url,
+                    network: network(),
+                    sender: &watch,
+                    receiver: &receiver,
+                    type_args: &args,
+                    amount,
+                    fee_rate: 1_000,
+                    max_fee_shannons: 100_000_000,
+                    max_cells: 10_000,
+                };
+                let prepared = if standard == 0 {
+                    neuron_core::prepare_basic_sudt_transfer(&request)
+                } else {
+                    neuron_core::prepare_basic_xudt_transfer(&request)
+                }
+                .map_err(|error| error.to_string())?;
+                neuron_journal::CellProtection::open_local()
+                    .and_then(|protection| protection.ensure_unprotected("testnet", &prepared.transaction()))
+                    .map_err(|error| error.to_string())?;
+                Ok::<_, String>(prepared)
+            })
+            .await;
+            let result = match joined {
+                Ok(inner) => inner,
+                Err(error) => Err(error.to_string()),
+            };
+            busy.set(false);
+            match result {
+                Ok(prepared) => {
+                    let transaction = prepared.transaction();
+                    let fee = prepared.fee_shannons;
+                    pending_token.replace(Some(prepared));
+                    token_plan.set(format!(
+                        "{} units · fee {} shannons · {} inputs · {} outputs\nhash {:#x}",
+                        amount,
+                        fee,
+                        transaction.inner.inputs.len(),
+                        transaction.inner.outputs.len(),
+                        transaction.hash
+                    ));
+                }
+                Err(error) => token_plan.set(format!("Could not plan the token transfer: {error}")),
+            }
+        });
+    };
+
+    let send_token = move || {
+        let watch = address.get();
+        let url = node.get();
+        let vault = vault_path.get();
+        let password = Zeroizing::new(vault_password.get());
+        if vault.is_empty() || password.is_empty() || busy.get() {
+            status.set("Enter the vault file and its password to sign.".to_owned());
+            return;
+        }
+        let Some(plan) = pending_token.get() else {
+            status.set("Review the token transfer before signing it.".to_owned());
+            return;
+        };
+        busy.set(true);
+        status.set("Signing and submitting the token transfer…".to_owned());
+        spawn(async move {
+            let joined = blocking(move || {
+                sign_and_send(&plan, &watch, &vault, &password, &url, SignMode::Plain)
+            })
+            .await;
+            let result = match joined {
+                Ok(inner) => inner,
+                Err(error) => Err(error.to_string()),
+            };
+            busy.set(false);
+            match result {
+                Ok(hash) => {
+                    if let Ok(expected) = hash.parse::<ckb_types::H256>() {
+                        let _ = neuron_journal::Journal::open_local()
+                            .and_then(|journal| {
+                                journal.set_note(&expected, &description.get())
+                            });
+                    }
+                    token_hash.set(hash.clone());
+                    status.set(format!("Token transaction {hash} submitted and journaled."));
+                }
+                Err(error) => status.set(format!("Could not send the token transfer: {error}")),
+            }
+        });
+    };
+
+    let open_import = move || {
+        import_phrase.set(String::new());
+        import_keystore.set(String::new());
+        import_source_password.set(String::new());
+        import_new_password.set(String::new());
+        import_confirm.set(String::new());
+        page.set(IMPORT_PAGE);
+    };
+
+    let import_wallet = move || {
+        let mode = import_mode.get();
+        let new_password = Zeroizing::new(import_new_password.get());
+        let confirm = import_confirm.get();
+        if new_password.as_str() != confirm {
+            status.set("The passwords do not match.".to_owned());
+            return;
+        }
+        if !password_ok(&new_password) {
+            status.set("Use at least 8 characters with three of: digits, lowercase, uppercase, symbols.".to_owned());
+            return;
+        }
+        let path = wallet_vault_path();
+        if let Some(parent) = path.parent()
+            && let Err(error) = std::fs::create_dir_all(parent)
+        {
+            status.set(format!("Could not create the vault directory: {error}"));
+            return;
+        }
+        let account = if mode == 0 {
+            NeuronAccount::from_mnemonic(&import_phrase.get()).map_err(|error| error.to_string())
+        } else {
+            let source = import_keystore.get();
+            let source_password = Zeroizing::new(import_source_password.get());
+            match neuron_vault::read_legacy_master_key(
+                std::path::Path::new(&source),
+                &source_password,
+            ) {
+                Ok(master) => {
+                    match neuron_vault::create_neuron_master_key(&path, &master, &new_password) {
+                        Ok(()) => {
+                            NeuronAccount::from_master_key(&master).map_err(|error| error.to_string())
+                        }
+                        Err(error) => Err(error.to_string()),
+                    }
+                }
+                Err(error) => Err(error.to_string()),
+            }
+        };
+        let account = match account {
+            Ok(account) => account,
+            Err(error) => {
+                status.set(format!("Could not read the wallet: {error}"));
+                return;
+            }
+        };
+        if mode == 0
+            && let Err(error) = neuron_vault::create(&path, &import_phrase.get(), &new_password)
+        {
+            status.set(format!("Could not create the vault: {error}"));
+            return;
+        }
+        let descriptor = AccountDescriptor::neuron(&account, DescriptorNetwork::Testnet);
+        let name = format!("Wallet {}", descriptors.get().len() + 1);
+        match store_wallet_descriptor(&descriptor, &path, &name) {
+            Ok(descriptor_path_new) => {
+                if let Ok(new_address) = descriptor.primary_address_on(network()) {
+                    address.set(new_address);
+                }
+                vault_path.set(path.display().to_string());
+                let mut paths = descriptors.get();
+                paths.retain(|candidate| candidate != &descriptor_path_new);
+                paths.push(descriptor_path_new.clone());
+                let index = paths.len() - 1;
+                descriptors.set(paths.clone());
+                descriptor_index.set(index);
+                descriptor_path.set(descriptor_path_new.clone());
+                let mut names = wallet_names.get();
+                names.retain(|(candidate, _)| candidate != &descriptor_path_new);
+                names.push((descriptor_path_new.clone(), name.clone()));
+                wallet_names.set(names.clone());
+                let _ = save_settings(&SavedSettings {
+                    node: Some(node.get()),
+                    descriptor: Some(descriptor_path_new),
+                    descriptors: paths,
+                    descriptor_index: index,
+                    names,
+                });
+                page.set(0);
+                status.set(format!("{name} imported at {}. Back up the vault file and its password.", path.display()));
+            }
+            Err(error) => status.set(format!("Could not save the descriptor: {error}")),
+        }
     };
 
     let select_account = move |index: usize| {
@@ -2686,6 +3233,7 @@ pub fn Shell() -> impl IntoElement {
             descriptor: Some(descriptor_path.get()),
             descriptors: descriptors.get(),
             descriptor_index: descriptor_index.get(),
+            names: wallet_names.get(),
         };
         let _ = save_settings(&settings);
         status.set("Node URL reset to the testnet default.".to_owned());
@@ -2854,7 +3402,7 @@ pub fn Shell() -> impl IntoElement {
         .flex_1()
         .flex_row()
         .bg(move || theme().background)
-        .child(sidebar(page, address, descriptor_path, descriptors, experimental_open, net_kind))
+        .child(sidebar(page, address, descriptor_path, descriptors, experimental_open, net_kind, wallet_names))
         .child(
             view()
                 .flex_1()
@@ -2959,6 +3507,7 @@ pub fn Shell() -> impl IntoElement {
                             move || page.set(2),
                             move || page.set(1),
                             next_receive_address,
+                            wallet_names,
                         )))
 
                         .child(when(move || page.get() == 6, move || send_page(
@@ -3058,6 +3607,7 @@ pub fn Shell() -> impl IntoElement {
                             descriptor_path,
                             descriptors,
                             address,
+                            wallet_names,
                             start_wizard.clone(),
                             save_settings_action.clone(),
                             manage_accounts.clone(),
@@ -3093,6 +3643,7 @@ pub fn Shell() -> impl IntoElement {
                                 descriptor_path,
                                 load_path,
                                 descriptors,
+                                wallet_names,
                                 account_rows,
                                 next_receive,
                                 load,
@@ -3237,6 +3788,7 @@ fn overview(
     open_dao: impl Fn() + 'static,
     open_history: impl Fn() + 'static,
     next_receive_address: Signal<String>,
+    wallet_names: Signal<Vec<(String, String)>>,
 ) -> View {
     let activities = move || {
         let rows = history.get();
@@ -4338,6 +4890,7 @@ fn accounts_page(
     descriptor_path: Signal<String>,
     load_path: Signal<String>,
     descriptors: Signal<Vec<String>>,
+    wallet_names: Signal<Vec<(String, String)>>,
     account_rows: Signal<Vec<String>>,
     next_receive: Signal<String>,
     load: impl Fn() + Clone + 'static,
@@ -4358,6 +4911,11 @@ fn accounts_page(
                     .flex_row()
                     .gap(px(8.0))
                     .items_center()
+                    .child(
+                        text(display_name(&wallet_names.get(), index, &path))
+                            .text_size(px(13.0))
+                            .text_color(move || theme().foreground),
+                    )
                     .child(mono(short(&path, 20, 10)))
                     .child(secondary_button("Switch", move || switch(index)))
                     .into_element()
@@ -4547,6 +5105,7 @@ fn settings_page(
     descriptor_path: Signal<String>,
     descriptors: Signal<Vec<String>>,
     address: Signal<String>,
+    wallet_names: Signal<Vec<(String, String)>>,
     create_wallet: impl Fn() + Clone + 'static,
     save: impl Fn() + 'static,
     manage: impl Fn() + Clone + 'static,
@@ -4597,7 +5156,7 @@ fn settings_page(
                         .py(px(2.0))
                         .on_press(move || switch(index))
                         .child(
-                            text(format!("Wallet {}", index + 1))
+                            text(display_name(&wallet_names.get(), index, &path))
                                 .text_size(px(14.0))
                                 .text_color(move || {
                                     if active { theme().primary } else { theme().foreground }
@@ -5230,6 +5789,27 @@ fn generate_seed() -> Result<(String, Vec<usize>), String> {
     }
     blanks.sort_unstable();
     Ok((phrase.to_string(), blanks))
+}
+
+/// Write the public descriptor next to the vault so the wallet can be reloaded
+/// after a restart, and return its path.
+fn store_wallet_descriptor(
+    descriptor: &AccountDescriptor,
+    vault_path: &std::path::Path,
+    name: &str,
+) -> Result<String, String> {
+    let stem = vault_path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("wallet");
+    let path = vault_path.with_file_name(format!("{stem}.descriptor.json"));
+    let json = descriptor.to_json().map_err(|error| error.to_string())?;
+    if path.exists() {
+        return Err(format!("{} already exists", path.display()));
+    }
+    let _ = name;
+    std::fs::write(&path, json).map_err(|error| error.to_string())?;
+    Ok(path.display().to_string())
 }
 
 fn wallet_vault_path() -> std::path::PathBuf {
