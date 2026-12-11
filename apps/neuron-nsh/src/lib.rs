@@ -7,6 +7,7 @@
 
 use nsh_base::{button, theme};
 use nsh_core::element::desktop::window as app_window;
+use nsh_core::element::{AdaptiveColor, rgb};
 use nsh_core::prelude::*;
 use neuron_core::{
     AccountDescriptor, Branch, DescriptorNetwork, IndexerAddressSource, NeuronAccount,
@@ -189,56 +190,110 @@ fn tile(label: &'static str, value: Signal<String>, unit: &'static str) -> View 
         .child(muted(unit))
 }
 
-fn sidebar(page: Signal<usize>, address: Signal<String>, descriptor_path: Signal<String>) -> View {
-    let mut items: Vec<AnyElement> = Vec::new();
-    for (index, label) in PAGES.iter().enumerate() {
-        if index == 4 {
-            items.push(
-                text("EXPERIMENTAL")
-                    .text_size(px(11.0))
-                    .text_color(move || theme().muted_foreground)
-                    .into_element(),
-            );
-        }
-        let selected = move || page.get() == index;
-        items.push(
-            button()
-                .w_full()
-                .px(px(10.0))
-                .py(px(7.0))
-                .rounded(move || theme().radius)
-                .bg(move || {
-                    if selected() {
-                        theme().primary
-                    } else {
-                        theme().card
-                    }
-                })
-                .on_press(move || page.set(index))
-                .child(body(*label).text_color(move || {
-                    if selected() {
-                        theme().primary_foreground
-                    } else {
-                        theme().foreground
-                    }
-                }))
-                .into_element(),
-        );
+const RAIL: AdaptiveColor = rail(0x22252a, 0x1b1d21);
+const RAIL_SELECTED: AdaptiveColor = rail(0x353a36, 0x3a3f3c);
+const RAIL_TEXT: AdaptiveColor = rail(0xa8b0aa, 0xa8b0aa);
+const RAIL_FAINT: AdaptiveColor = rail(0x7c847e, 0x7c847e);
+const WALLET_GREEN: AdaptiveColor = rail(0x22a97d, 0x5fd0a4);
+
+const fn rail(light: u32, dark: u32) -> AdaptiveColor {
+    AdaptiveColor {
+        light: rgb(light).to_hsla(),
+        dark: rgb(dark).to_hsla(),
     }
+}
+
+fn rail_item(page: Signal<usize>, index: usize, label: &'static str) -> impl IntoElement {
+    let selected = move || page.get() == index;
+    button()
+        .w_full()
+        .px(px(14.0))
+        .py(px(9.0))
+        .rounded(move || theme().radius)
+        .bg(move || {
+            if selected() {
+                RAIL_SELECTED
+            } else {
+                RAIL
+            }
+        })
+        .on_press(move || page.set(index))
+        .child(
+            text(label).text_size(px(14.0)).text_color(move || {
+                if selected() { theme().card } else { RAIL_TEXT }
+            }),
+        )
+}
+
+fn sidebar(
+    page: Signal<usize>,
+    address: Signal<String>,
+    descriptor_path: Signal<String>,
+    experimental_open: Signal<bool>,
+) -> View {
+    let mut items: Vec<AnyElement> = Vec::new();
+    for index in 0..4usize {
+        items.push(rail_item(page, index, PAGES[index]).into_element());
+    }
+    let open = move || experimental_open.get();
+    items.push(
+        button()
+            .w_full()
+            .px(px(14.0))
+            .py(px(9.0))
+            .rounded(move || theme().radius)
+            .bg(move || {
+                if page.get() >= 4 {
+                    RAIL_SELECTED
+                } else {
+                    RAIL
+                }
+            })
+            .on_press(move || experimental_open.set(!experimental_open.get()))
+            .child(
+                view()
+                    .flex_row()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        text("Experimental")
+                            .text_size(px(14.0))
+                            .text_color(move || {
+                                if page.get() >= 4 {
+                                    theme().card
+                                } else {
+                                    RAIL_FAINT
+                                }
+                            }),
+                    )
+                    .child(
+                        text(move || if open() { "⌄" } else { "›" }.to_owned())
+                            .text_size(px(14.0))
+                            .text_color(move || RAIL_FAINT),
+                    ),
+            )
+            .into_element(),
+    );
+    items.push(when(move || open(), move || {
+        view()
+            .gap(px(2.0))
+            .pl(px(10.0))
+            .child(rail_item(page, 4, "Special Assets"))
+            .child(rail_item(page, 5, "sUDT"))
+    }).into_element());
     view()
-        .w(px(190.0))
+        .w(px(200.0))
         .flex_col()
-        .gap(px(6.0))
-        .p(px(12.0))
-        .bg(move || theme().card)
-        .border_r_1()
-        .border_color(move || theme().border)
+        .gap(px(4.0))
+        .p(px(10.0))
+        .bg(move || RAIL)
         .child(
             view()
                 .flex_row()
                 .items_center()
                 .gap(px(8.0))
-                .pb(px(8.0))
+                .px(px(6.0))
+                .pb(px(10.0))
                 .child(
                     view()
                         .w(px(26.0))
@@ -257,16 +312,25 @@ fn sidebar(page: Signal<usize>, address: Signal<String>, descriptor_path: Signal
                 .child(
                     view()
                         .flex_col()
-                        .child(body("Neuron"))
-                        .child(muted("nsh preview")),
+                        .child(
+                            text("Neuron")
+                                .text_size(px(14.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(move || theme().card),
+                        )
+                        .child(
+                            text("nsh preview")
+                                .text_size(px(11.0))
+                                .text_color(move || RAIL_FAINT),
+                        ),
                 ),
         )
         .child(
             view()
-                .gap(px(2.0))
+                .gap(px(1.0))
                 .p(px(8.0))
                 .rounded(move || theme().radius)
-                .bg(move || theme().secondary)
+                .bg(move || RAIL_SELECTED)
                 .child(
                     text(move || {
                         descriptor_path
@@ -277,15 +341,23 @@ fn sidebar(page: Signal<usize>, address: Signal<String>, descriptor_path: Signal
                             .trim_end_matches(".json")
                             .to_owned()
                     })
-                    .text_size(px(13.0))
+                    .text_size(px(14.0))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(move || theme().primary),
+                    .text_color(move || WALLET_GREEN),
                 )
-                .child(mono(move || short(&address.get(), 8, 6))),
+                .child(
+                    text(move || short(&address.get(), 8, 6))
+                        .text_size(px(12.0))
+                        .text_color(move || RAIL_TEXT),
+                ),
         )
         .children(items)
         .child(view().flex_1())
-        .child(muted("Testnet · node in Settings"))
+        .child(
+            text("Testnet · node in Settings")
+                .text_size(px(11.0))
+                .text_color(move || RAIL_FAINT),
+        )
 }
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
@@ -396,6 +468,7 @@ pub fn Shell() -> impl IntoElement {
     let hide_balance = signal(false);
     let add_menu_open = signal(false);
     let receive_open = signal(false);
+    let experimental_open = signal(false);
     let busy = signal(false);
     let vault_path = signal(String::new());
     let vault_password = signal(String::new());
@@ -2623,7 +2696,7 @@ pub fn Shell() -> impl IntoElement {
         .flex_1()
         .flex_row()
         .bg(move || theme().background)
-        .child(sidebar(page, address, descriptor_path))
+        .child(sidebar(page, address, descriptor_path, experimental_open))
         .child(
             view()
                 .flex_1()
