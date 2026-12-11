@@ -69,6 +69,9 @@ keys, DAO, sUDT/xUDT and ACP cells, Cheques, cell protection, multisig, offline
 package review, personal message signing, persisted settings, and the desktop
 transaction journal view.
 
+Native Shell's window model v2 keeps the host window invisible until the app
+declares its windows, so `App` mounts the shell inside `window().id("main")`.
+
 ## Requirements
 
 - macOS 14 or later for the AppKit backend (Windows 10 1809+ and GTK 4.14+ on
