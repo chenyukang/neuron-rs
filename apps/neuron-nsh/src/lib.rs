@@ -314,6 +314,9 @@ fn sidebar(
             .pl(px(10.0))
             .child(rail_item(page, 4, "Special Assets"))
             .child(rail_item(page, 5, "sUDT"))
+            .child(rail_item(page, 10, "Messages"))
+            .child(rail_item(page, 11, "Post-quantum"))
+            .child(rail_item(page, 12, "Offline packages"))
     }).into_element());
     view()
         .w(px(200.0))
@@ -4285,16 +4288,19 @@ fn settings_divider() -> View {
     view().h(px(1.0)).w_full().bg(move || theme().border)
 }
 
-fn settings_tile(title: &'static str, value: impl IntoReactive<SharedString>, note: impl IntoReactive<SharedString>) -> View {
+fn settings_tile(title: &'static str, content: View) -> View {
     view()
         .flex_1()
-        .gap(px(3.0))
-        .p(px(12.0))
+        .gap(px(4.0))
+        .p(px(14.0))
         .rounded(move || theme().radius)
         .bg(move || theme().secondary)
-        .child(text(title).text_size(px(12.0)).text_color(move || theme().muted_foreground))
-        .child(text(value).text_size(px(13.0)).font_weight(FontWeight::MEDIUM).text_color(move || theme().foreground))
-        .child(text(note).text_size(px(12.0)).text_color(move || theme().muted_foreground))
+        .child(
+            text(title)
+                .text_size(px(14.0))
+                .text_color(move || theme().foreground),
+        )
+        .child(content)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4344,22 +4350,15 @@ fn settings_page(
                 .flex_row()
                 .gap(px(8.0))
                 .items_center()
-                .child(
-                    text(if active { "✓" } else { "○" })
-                        .text_size(px(14.0))
-                        .text_color(move || {
-                            if active { theme().primary } else { theme().muted_foreground }
-                        }),
-                )
+                .child(radio_indicator(active))
                 .child(
                     button()
-                        .px(px(6.0))
+                        .px(px(2.0))
                         .py(px(2.0))
-                        .rounded(move || theme().radius)
                         .on_press(move || switch(index))
                         .child(
                             text(format!("Wallet {}", index + 1))
-                                .text_size(px(13.0))
+                                .text_size(px(14.0))
                                 .text_color(move || {
                                     if active { theme().primary } else { theme().foreground }
                                 }),
@@ -4374,8 +4373,8 @@ fn settings_page(
                 .rounded(move || theme().radius)
                 .on_press(move || menu.set(!menu.get()))
                 .child(
-                    text("+ Add One More")
-                        .text_size(px(13.0))
+                    text("+   Add One More")
+                        .text_size(px(14.0))
                         .text_color(move || theme().muted_foreground),
                 ),
         )
@@ -4426,31 +4425,40 @@ fn settings_page(
         .items_start()
         .child(settings_tile(
             "Version",
-            format!("v{}", env!("CARGO_PKG_VERSION")),
-            "Development preview",
+            view().child(
+                muted(format!("v{} · development preview", env!("CARGO_PKG_VERSION"))),
+            ),
         ))
         .child(settings_tile(
             "Language",
-            "English (United States)",
-            "Only English ships today",
+            view().child(muted("English (United States)")),
         ))
         .child(settings_tile(
             "Appearance",
-            move || if dark_mode.get() { "Dark".to_owned() } else { "Light".to_owned() },
-            "Light, dark, or the system's",
+            view().child(
+                button()
+                    .px(px(8.0))
+                    .py(px(3.0))
+                    .rounded(move || theme().radius)
+                    .bg(move || theme().card)
+                    .border_1()
+                    .border_color(move || theme().border)
+                    .on_press(move || toggle_theme())
+                    .child(
+                        text(move || {
+                            if dark_mode.get() { "Switch to light" } else { "Switch to dark" }
+                                .to_owned()
+                        })
+                        .text_size(px(12.0))
+                        .text_color(move || theme().foreground),
+                    ),
+            ),
         ))
         .child(settings_tile(
             "Signing scope",
-            "Testnet only",
-            "Mainnet signing stays disabled",
-        ))
-        .child(secondary_button("Switch appearance", toggle_theme));
-    let tools = view()
-        .flex_row()
-        .gap(px(8.0))
-        .child(secondary_button("Sign / verify message", open_messages))
-        .child(secondary_button("Post-quantum account", open_pq))
-        .child(secondary_button("Offline packages", open_offline));
+            view().child(muted("Testnet only")),
+        ));
+    let _ = (&open_messages, &open_pq, &open_offline);
 
     let network = view()
         .gap(px(6.0))
@@ -4522,13 +4530,14 @@ fn settings_page(
         .map(|journal| journal.root().display().to_string())
         .unwrap_or_else(|error| format!("unavailable: {error}"));
     let data = view()
-        .gap(px(8.0))
         .child(
             view()
                 .flex_row()
-                .gap(px(10.0))
+                .gap(px(16.0))
                 .items_center()
-                .child(mono(journal_path))
+                .child(body("Cache"))
+                .child(muted(journal_path))
+                .child(view().flex_1())
                 .child(secondary_button("Refresh", refresh_journal)),
         );
     let backup = view()
@@ -4550,7 +4559,6 @@ fn settings_page(
         .child(settings_row("Wallets", wallets))
         .child(settings_divider())
         .child(settings_row("General", general))
-        .child(settings_row("Tools", tools))
         .child(settings_divider())
         .child(settings_row("Network", network))
         .child(settings_divider())
