@@ -63,7 +63,9 @@ build Native Shell's dependency tree.
   account-wide results across both HD branches.
 - History lists committed transactions as rows; selecting one shows its hash,
   block, and input/output counts. The journal below can load and refresh.
-- Overview can hide the total balance behind a toggle. and can refresh every
+- Overview can hide the total balance behind a toggle, and its Receive action
+  shows the address with a copy button.
+- Settings → Data shows the local journal path with a refresh action. and can refresh every
   recorded status against the node in one pass.
 - A transfer can carry a local description (never broadcast); it is stored on
   the journal entry and shown with the local transactions.
