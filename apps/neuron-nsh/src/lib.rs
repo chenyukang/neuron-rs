@@ -395,6 +395,7 @@ pub fn Shell() -> impl IntoElement {
     let history_selected = signal(usize::MAX);
     let hide_balance = signal(false);
     let add_menu_open = signal(false);
+    let receive_open = signal(false);
     let busy = signal(false);
     let vault_path = signal(String::new());
     let vault_password = signal(String::new());
@@ -2710,6 +2711,7 @@ pub fn Shell() -> impl IntoElement {
                             select_account.clone(),
                             move || page.set(SEND_PAGE),
                             hide_balance,
+                            receive_open,
                         )))
                         .child(when(move || page.get() == 6, move || send_page(
                             receiver,
@@ -2824,6 +2826,7 @@ pub fn Shell() -> impl IntoElement {
                             backup_result,
                             check_backup_action.clone(),
                             add_menu_open,
+                            refresh_journal.clone(),
                             node,
                             reset_node.clone(),
                         )))
@@ -2948,6 +2951,7 @@ fn overview(
     switch: impl Fn(usize) + Clone + 'static,
     open_send: impl Fn() + Clone + 'static,
     hide_balance: Signal<bool>,
+    receive_open: Signal<bool>,
 ) -> View {
     let selected_index = descriptor_path;
     let wallets = view().gap(px(4.0)).children({
@@ -3033,8 +3037,24 @@ fn overview(
                 .flex_row()
                 .gap(px(8.0))
                 .child(primary_button("Check balance", refresh_balance))
-                .child(secondary_button("Check history", refresh_history)),
+                .child(secondary_button("Check history", refresh_history))
+                .child(secondary_button("Receive", move || receive_open.set(!receive_open.get()))),
         )
+        .child(when(move || receive_open.get(), move || {
+            card()
+                .child(body("Receive"))
+                .child(muted("Share this address only after confirming the network and account."))
+                .child(mono(move || address.get()))
+                .child(
+                    view()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .child(secondary_button("Copy address", move || {
+                            set_clipboard_text(address.get());
+                        }))
+                        .child(secondary_button("Close", move || receive_open.set(false))),
+                )
+        }))
         .child(
             card()
                 .child(muted("Sending"))
@@ -4038,6 +4058,7 @@ fn settings_page(
     backup_result: Signal<String>,
     check_backup: impl Fn() + 'static,
     add_menu_open: Signal<bool>,
+    refresh_journal: impl Fn() + 'static,
     node_signal: Signal<String>,
     reset_node: impl Fn() + 'static,
 ) -> View {
@@ -4148,8 +4169,14 @@ fn settings_page(
                 fee_median.get()
             )
         }));
+    let journal_path = neuron_journal::Journal::open_local()
+        .map(|journal| journal.root().display().to_string())
+        .unwrap_or_else(|error| format!("unavailable: {error}"));
     let data = view()
         .gap(px(8.0))
+        .child(muted("Local transaction journal"))
+        .child(mono(journal_path))
+        .child(secondary_button("Refresh journal", refresh_journal))
         .child(muted(
             "Unlocks a copied mnemonic, master-key, or post-quantum vault and compares it with the selected account.",
         ))
