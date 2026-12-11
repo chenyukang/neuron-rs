@@ -15,7 +15,7 @@ use neuron_journal::{Journal, Submission};
 use neuron_vault::{VaultError, unlock, unlock_neuron_master_key};
 use zeroize::Zeroizing;
 
-const PAGES: [&str; 5] = ["Overview", "Send", "Assets", "History", "Settings"];
+const PAGES: [&str; 6] = ["Overview", "Send", "Assets", "Nervos DAO", "History", "Settings"];
 const NETWORK: ckb_sdk::types::NetworkType = ckb_sdk::types::NetworkType::Testnet;
 
 fn page_title(page: usize) -> &'static str {
@@ -23,10 +23,12 @@ fn page_title(page: usize) -> &'static str {
         0 => "Overview",
         1 => "Send",
         2 => "Assets",
-        3 => "History",
-        4 => "Settings",
-        5 => "Create a Wallet",
-        6 => "Accounts",
+        3 => "Nervos DAO",
+        4 => "History",
+        5 => "Settings",
+        6 => "Create a Wallet",
+        7 => "Accounts",
+        8 => "Import a Wallet",
         _ => "Neuron",
     }
 }
@@ -361,6 +363,20 @@ pub fn App() -> impl IntoElement {
     let cell_rows = signal(Vec::<CellRow>::new());
     let selected_cells = stored(Vec::<ckb_types::packed::OutPoint>::new());
     let selected_count = signal(0usize);
+    let dao_rows = signal(Vec::<String>::new());
+    let token_standard = signal(0usize);
+    let token_args = signal(String::new());
+    let token_receiver = signal(String::new());
+    let token_amount = signal(String::new());
+    let token_plan = signal(String::new());
+    let token_hash = signal(String::new());
+    let pending_token = stored(Option::<PreparedTransfer>::None);
+    let import_mode = signal(0usize);
+    let import_phrase = signal(String::new());
+    let import_keystore = signal(String::new());
+    let import_source_password = signal(String::new());
+    let import_new_password = signal(String::new());
+    let import_confirm = signal(String::new());
 
     let refresh_balance = move || {
         let watch = address.get();
@@ -944,6 +960,233 @@ pub fn App() -> impl IntoElement {
         },
     );
 
+    let load_dao = move || {
+        let watch = address.get();
+        let url = node.get();
+        if watch.is_empty() || busy.get() {
+            status.set("Select an account first.".to_owned());
+            return;
+        }
+        busy.set(true);
+        status.set("Reading DAO positions…".to_owned());
+        spawn(async move {
+            let joined = blocking(move || {
+                let source = IndexerAddressSource::connect(&url, NETWORK, 10)
+                    .map_err(|error| error.to_string())?;
+                source
+                    .dao_positions(&watch, 1_000)
+                    .map_err(|error| error.to_string())
+            })
+            .await;
+            let result = match joined {
+                Ok(inner) => inner,
+                Err(error) => Err(error.to_string()),
+            };
+            busy.set(false);
+            match result {
+                Ok(positions) => {
+                    dao_rows.set(
+                        positions
+                            .positions
+                            .iter()
+                            .map(|position| {
+                                format!(
+                                    "{:?} · {} CKB · block {}{}",
+                                    position.phase,
+                                    dump_ckb(position.capacity_shannons),
+                                    position.block_number,
+                                    position
+                                        .deposit_block_number
+                                        .map(|block| format!(" · deposit {block}"))
+                                        .unwrap_or_default()
+                                )
+                            })
+                            .collect::<Vec<_>>(),
+                    );
+                    status.set(format!(
+                        "{} DAO positions at indexer block {}.",
+                        positions.positions.len(),
+                        positions.indexer_tip
+                    ));
+                }
+                Err(error) => status.set(format!("Could not read DAO positions: {error}")),
+            }
+        });
+    };
+
+    let review_token = move || {
+        let watch = address.get();
+        let url = node.get();
+        let receiver = token_receiver.get();
+        let args = token_args.get();
+        let typed = token_amount.get();
+        let standard = token_standard.get();
+        if watch.is_empty() || receiver.is_empty() || args.is_empty() {
+            token_plan.set("Fill in the type args, receiver, and token units.".to_owned());
+            return;
+        }
+        let Ok(amount) = typed.trim().parse::<u128>() else {
+            token_plan.set("Token units must be an unsigned integer.".to_owned());
+            return;
+        };
+        if amount == 0 || busy.get() {
+            token_plan.set("Token units must be positive.".to_owned());
+            return;
+        }
+        busy.set(true);
+        token_plan.set("Building the unsigned token transfer…".to_owned());
+        spawn(async move {
+            let joined = blocking(move || {
+                let request = neuron_core::XudtTransferRequest {
+                    node_url: &url,
+                    network: NETWORK,
+                    sender: &watch,
+                    receiver: &receiver,
+                    type_args: &args,
+                    amount,
+                    fee_rate: 1_000,
+                    max_fee_shannons: 100_000_000,
+                    max_cells: 10_000,
+                };
+                let prepared = if standard == 0 {
+                    neuron_core::prepare_basic_sudt_transfer(&request)
+                } else {
+                    neuron_core::prepare_basic_xudt_transfer(&request)
+                }
+                .map_err(|error| error.to_string())?;
+                neuron_journal::CellProtection::open_local()
+                    .and_then(|protection| protection.ensure_unprotected("testnet", &prepared.transaction()))
+                    .map_err(|error| error.to_string())?;
+                Ok::<_, String>(prepared)
+            })
+            .await;
+            let result = match joined {
+                Ok(inner) => inner,
+                Err(error) => Err(error.to_string()),
+            };
+            busy.set(false);
+            match result {
+                Ok(prepared) => {
+                    let transaction = prepared.transaction();
+                    let fee = prepared.fee_shannons;
+                    pending_token.replace(Some(prepared));
+                    token_plan.set(format!(
+                        "{} units · fee {} shannons · {} inputs · {} outputs\nhash {:#x}",
+                        amount,
+                        fee,
+                        transaction.inner.inputs.len(),
+                        transaction.inner.outputs.len(),
+                        transaction.hash
+                    ));
+                }
+                Err(error) => token_plan.set(format!("Could not plan the token transfer: {error}")),
+            }
+        });
+    };
+
+    let send_token = move || {
+        let watch = address.get();
+        let url = node.get();
+        let vault = vault_path.get();
+        let password = Zeroizing::new(vault_password.get());
+        if vault.is_empty() || password.is_empty() || busy.get() {
+            status.set("Enter the vault file and its password to sign.".to_owned());
+            return;
+        }
+        let Some(plan) = pending_token.get() else {
+            status.set("Review the token transfer before signing it.".to_owned());
+            return;
+        };
+        busy.set(true);
+        status.set("Signing and submitting the token transfer…".to_owned());
+        spawn(async move {
+            let joined = blocking(move || sign_and_send(&plan, &watch, &vault, &password, &url)).await;
+            let result = match joined {
+                Ok(inner) => inner,
+                Err(error) => Err(error.to_string()),
+            };
+            busy.set(false);
+            match result {
+                Ok(hash) => {
+                    token_hash.set(hash.clone());
+                    status.set(format!("Token transaction {hash} submitted and journaled."));
+                }
+                Err(error) => status.set(format!("Could not send the token transfer: {error}")),
+            }
+        });
+    };
+
+    let open_import = move || {
+        import_phrase.set(String::new());
+        import_keystore.set(String::new());
+        import_source_password.set(String::new());
+        import_new_password.set(String::new());
+        import_confirm.set(String::new());
+        page.set(IMPORT_PAGE);
+    };
+
+    let import_wallet = move || {
+        let mode = import_mode.get();
+        let new_password = Zeroizing::new(import_new_password.get());
+        let confirm = import_confirm.get();
+        if new_password.as_str() != confirm {
+            status.set("The passwords do not match.".to_owned());
+            return;
+        }
+        if !password_ok(&new_password) {
+            status.set("Use at least 8 characters with three of: digits, lowercase, uppercase, symbols.".to_owned());
+            return;
+        }
+        let path = wallet_vault_path();
+        if let Some(parent) = path.parent()
+            && let Err(error) = std::fs::create_dir_all(parent)
+        {
+            status.set(format!("Could not create the vault directory: {error}"));
+            return;
+        }
+        let (created, derived) = if mode == 0 {
+            let phrase = import_phrase.get();
+            (
+                neuron_vault::create(&path, &phrase, &new_password)
+                    .map_err(|error| error.to_string()),
+                derive_address(&phrase),
+            )
+        } else {
+            let source = import_keystore.get();
+            let source_password = Zeroizing::new(import_source_password.get());
+            match neuron_vault::read_legacy_master_key(
+                std::path::Path::new(&source),
+                &source_password,
+            ) {
+                Ok(master) => (
+                    neuron_vault::create_neuron_master_key(&path, &master, &new_password)
+                        .map_err(|error| error.to_string()),
+                    NeuronAccount::from_master_key(&master)
+                        .map_err(|error| error.to_string())
+                        .and_then(|account| {
+                            AccountDescriptor::neuron(&account, DescriptorNetwork::Testnet)
+                                .primary_address_on(NETWORK)
+                                .map_err(|error| error.to_string())
+                        }),
+                ),
+                Err(error) => (Err(error.to_string()), Err(error.to_string())),
+            }
+        };
+        match (created, derived) {
+            (Ok(()), Ok(new_address)) => {
+                address.set(new_address);
+                vault_path.set(path.display().to_string());
+                page.set(0);
+                status.set(format!(
+                    "Wallet imported at {}. Back up the vault file and its password.",
+                    path.display()
+                ));
+            }
+            (Err(error), _) => status.set(format!("Could not import the wallet: {error}")),
+            (Ok(()), Err(error)) => status.set(format!("Could not derive the address: {error}")),
+        }
+    };
+
     let manage_accounts = move || page.set(ACCOUNTS_PAGE);
 
     let refresh_for_header = refresh_balance.clone();
@@ -1010,8 +1253,16 @@ pub fn App() -> impl IntoElement {
                             vault_path,
                             vault_password,
                             signed_hash,
+                            token_standard,
+                            token_args,
+                            token_receiver,
+                            token_amount,
+                            token_plan,
+                            token_hash,
                             review_send.clone(),
                             sign_send.clone(),
+                            review_token.clone(),
+                            send_token.clone(),
                         )))
                         .child(when(move || page.get() == 2, move || {
                             let load = load_assets.clone();
@@ -1019,19 +1270,21 @@ pub fn App() -> impl IntoElement {
                             let select = select_action.clone();
                             assets_page(token_rows, cell_rows, selected_count, load, protect, select)
                         }))
-                        .child(when(move || page.get() == 3, move || history_page(
+                        .child(when(move || page.get() == 3, move || dao_page(dao_rows, load_dao.clone())))
+                        .child(when(move || page.get() == 4, move || history_page(
                             history,
                             journal_rows,
                             load_journal.clone(),
                             refresh_journal.clone(),
                         )))
-                        .child(when(move || page.get() == 4, move || settings_page(
+                        .child(when(move || page.get() == 5, move || settings_page(
                             node,
                             descriptor_path,
                             address,
                             start_wizard.clone(),
                             save_settings_action.clone(),
                             manage_accounts.clone(),
+                            open_import.clone(),
                         )))
                         .child(when(move || page.get() == ACCOUNTS_PAGE, move || {
                             let load = load_descriptor.clone();
@@ -1046,6 +1299,18 @@ pub fn App() -> impl IntoElement {
                                 load,
                                 scan,
                                 switch,
+                            )
+                        }))
+                        .child(when(move || page.get() == IMPORT_PAGE, move || {
+                            let import = import_wallet.clone();
+                            import_page(
+                                import_mode,
+                                import_phrase,
+                                import_keystore,
+                                import_source_password,
+                                import_new_password,
+                                import_confirm,
+                                import,
                             )
                         }))
                         .child(when(move || page.get() == WIZARD_PAGE, move || wallet_wizard(
@@ -1122,6 +1387,7 @@ fn overview(
         )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn send_page(
     receiver: Signal<String>,
     amount: Signal<String>,
@@ -1130,41 +1396,110 @@ fn send_page(
     vault_path: Signal<String>,
     vault_password: Signal<String>,
     signed_hash: Signal<String>,
+    token_standard: Signal<usize>,
+    token_args: Signal<String>,
+    token_receiver: Signal<String>,
+    token_amount: Signal<String>,
+    token_plan: Signal<String>,
+    token_hash: Signal<String>,
     review: impl Fn() + 'static,
     sign_send: impl Fn() + 'static,
+    review_token: impl Fn() + 'static,
+    send_token: impl Fn() + 'static,
 ) -> View {
+    let signing = move || {
+        view()
+            .flex_row()
+            .gap(px(8.0))
+            .items_center()
+            .child(field(vault_path, "Vault file (absolute path)"))
+            .child(field(vault_password, "Vault password").masked(true))
+    };
+    view()
+        .gap(px(12.0))
+        .child(
+            card()
+                .child(body("Send CKB"))
+                .child(muted("Review the plan, then sign and broadcast with the vault password."))
+                .child(field(receiver, "Receiver ckt1…"))
+                .child(
+                    view()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .child(field(amount, "Amount in CKB"))
+                        .child(field(fee_rate, "Fee shannons/kB"))
+                        .child(primary_button("Review", review)),
+                )
+                .child(mono(move || plan.get()))
+                .child(signing())
+                .child(
+                    view()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .child(primary_button("Sign and broadcast", sign_send))
+                        .child(muted(move || {
+                            if signed_hash.get().is_empty() {
+                                "Signs with the selected account's receiving address #0.".to_owned()
+                            } else {
+                                format!("Submitted: {}", signed_hash.get())
+                            }
+                        })),
+                ),
+        )
+        .child(
+            card()
+                .child(body("Send sUDT / xUDT"))
+                .child(muted("Moves basic token units between standard locks; works with the same vault above."))
+                .child(
+                    view()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .items_center()
+                        .child(mono(move || {
+                            if token_standard.get() == 0 { "sUDT" } else { "xUDT" }
+                        }))
+                        .child(secondary_button("Switch standard", move || {
+                            token_standard.set(1 - token_standard.get())
+                        })),
+                )
+                .child(field(token_args, "Type args in hex"))
+                .child(
+                    view()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .child(field(token_receiver, "Receiver address"))
+                        .child(field(token_amount, "Token units"))
+                        .child(primary_button("Review token", review_token)),
+                )
+                .child(mono(move || token_plan.get()))
+                .child(
+                    view()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .child(primary_button("Sign and broadcast token", send_token))
+                        .child(muted(move || {
+                            if token_hash.get().is_empty() {
+                                "Uses the vault and password from the CKB card.".to_owned()
+                            } else {
+                                format!("Submitted: {}", token_hash.get())
+                            }
+                        })),
+                ),
+        )
+}
+
+fn dao_page(dao_rows: Signal<Vec<String>>, load: impl Fn() + Clone + 'static) -> View {
     card()
-        .child(body("Send CKB"))
-        .child(muted("Review the plan, then sign and broadcast with the vault password."))
-        .child(field(receiver, "Receiver ckt1…"))
+        .child(body("Nervos DAO"))
+        .child(muted("Nominal capacity only; the 180-epoch claim stays a CLI flow."))
+        .child(primary_button("Read DAO positions", move || load()))
         .child(
-            view()
-                .flex_row()
-                .gap(px(8.0))
-                .child(field(amount, "Amount in CKB"))
-                .child(field(fee_rate, "Fee shannons/kB"))
-                .child(primary_button("Review", review)),
-        )
-        .child(mono(move || plan.get()))
-        .child(
-            view()
-                .flex_row()
-                .gap(px(8.0))
-                .child(field(vault_path, "Vault file (absolute path)"))
-                .child(field(vault_password, "Vault password").masked(true)),
-        )
-        .child(
-            view()
-                .flex_row()
-                .gap(px(8.0))
-                .child(primary_button("Sign and broadcast", sign_send))
-                .child(muted(move || {
-                    if signed_hash.get().is_empty() {
-                        "Signs with the selected account's receiving address #0.".to_owned()
-                    } else {
-                        format!("Submitted: {}", signed_hash.get())
-                    }
-                })),
+            view().gap(px(4.0)).children(
+                dao_rows
+                    .get()
+                    .into_iter()
+                    .map(|row| mono(row).into_element()),
+            ),
         )
 }
 
@@ -1236,6 +1571,48 @@ fn assets_page(
                 .child(muted("Protection is a local spending preference, not an on-chain lock."))
                 .child(cell_view),
         )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn import_page(
+    mode: Signal<usize>,
+    phrase: Signal<String>,
+    keystore: Signal<String>,
+    source_password: Signal<String>,
+    new_password: Signal<String>,
+    confirm: Signal<String>,
+    import: impl Fn() + 'static,
+) -> View {
+    card()
+        .child(body("Import a wallet"))
+        .child(
+            view()
+                .flex_row()
+                .gap(px(8.0))
+                .items_center()
+                .child(mono(move || {
+                    if mode.get() == 0 { "Wallet seed" } else { "Neuron keystore" }
+                }))
+                .child(secondary_button("Switch source", move || {
+                    mode.set(1 - mode.get())
+                })),
+        )
+        .child(when(move || mode.get() == 0, move || {
+            card()
+                .flex_1()
+                .child(muted("24-word English phrase on the Neuron account path."))
+                .child(field(phrase, "Recovery phrase"))
+        }))
+        .child(when(move || mode.get() == 1, move || {
+            view()
+                .gap(px(6.0))
+                .child(field(keystore, "Neuron/Lumos v3 keystore file"))
+                .child(field(source_password, "Keystore password").masked(true))
+        }))
+        .child(field(new_password, "New vault password").masked(true))
+        .child(field(confirm, "Repeat new password").masked(true))
+        .child(muted("At least 8 characters with three of: digits, lowercase, uppercase, symbols."))
+        .child(primary_button("Import", import))
 }
 
 fn accounts_page(
@@ -1348,6 +1725,7 @@ fn settings_page(
     create_wallet: impl Fn() + 'static,
     save: impl Fn() + 'static,
     manage: impl Fn() + 'static,
+    import_wallet: impl Fn() + 'static,
 ) -> View {
     view()
         .gap(px(12.0))
@@ -1361,7 +1739,8 @@ fn settings_page(
                         .flex_row()
                         .gap(px(8.0))
                         .child(primary_button("Create a Wallet", create_wallet))
-                        .child(secondary_button("Manage accounts", manage)),
+                        .child(secondary_button("Manage accounts", manage))
+                        .child(secondary_button("Import a seed or keystore", import_wallet)),
                 )
                 .child(muted(
                     "Importing a seed or a Neon keystore is still a CLI flow in this preview.",
@@ -1535,8 +1914,9 @@ mod tests {
 
 // --- Wallet creation and signing ---------------------------------------------
 
-const WIZARD_PAGE: usize = 5;
-const ACCOUNTS_PAGE: usize = 6;
+const WIZARD_PAGE: usize = 6;
+const ACCOUNTS_PAGE: usize = 7;
+const IMPORT_PAGE: usize = 8;
 
 fn password_ok(password: &str) -> bool {
     if password.len() < 8 || password.len() > 128 {
