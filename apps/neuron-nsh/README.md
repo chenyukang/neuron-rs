@@ -36,6 +36,8 @@ build Native Shell's dependency tree.
   plain CKB into it, or closes it back to the standard address.
 - **Cheque (sUDT)** (Assets) issues an sUDT cheque to a named recipient, claims
   one as the receiver, or withdraws it as the sender after the six-epoch delay.
+- **Offline packages** (Settings → Offline packages): plan, verify, sign, and
+  submit portable plain-CKB, token, and post-quantum packages through files.
 - **Post-quantum** (Settings → Post-quantum account): creates or restores a
   separate SLH-DSA key in its own encrypted vault, and reviews/signs/broadcasts
   a transfer from that lock.
