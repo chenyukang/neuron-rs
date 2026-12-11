@@ -1,0 +1,44 @@
+{
+  "name": "Neuron",
+  "cssVars": {
+    "theme": {
+      "radius": "10px"
+    },
+    "light": {
+      "background": "#f4f7f5",
+      "foreground": "#121816",
+      "card": "#ffffff",
+      "card-foreground": "var(--foreground)",
+      "popover": "#ffffff",
+      "popover-foreground": "var(--foreground)",
+      "primary": "#12805c",
+      "primary-foreground": "#ffffff",
+      "secondary": "#e8eeeb",
+      "secondary-foreground": "var(--foreground)",
+      "muted": "#e8eeeb",
+      "muted-foreground": "#5c6a63",
+      "accent": "#e8eeeb",
+      "accent-foreground": "var(--foreground)",
+      "destructive": "#cc3b47",
+      "border": "#dce3df",
+      "input": "#dce3df",
+      "ring": "#12805c"
+    },
+    "dark": {
+      "background": "#0f1412",
+      "foreground": "#eef2f0",
+      "card": "#151b18",
+      "popover": "#1a211d",
+      "primary": "#5fd0a4",
+      "primary-foreground": "#08130f",
+      "secondary": "#1d2521",
+      "muted": "#1d2521",
+      "muted-foreground": "#93a19a",
+      "accent": "#1d2521",
+      "destructive": "#ff6b76",
+      "border": "#26302b",
+      "input": "#26302b",
+      "ring": "#5fd0a4"
+    }
+  }
+}

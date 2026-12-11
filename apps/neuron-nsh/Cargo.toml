@@ -1,0 +1,19 @@
+[package]
+name = "neuron-nsh"
+description = "Neuron Rust wallet UI on Native Shell (nsh)."
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+# Standalone app crate: the wallet workspace does not build it.
+[workspace]
+
+[dependencies]
+nsh-core = "0.9"
+nsh-base = "0.9"
+neuron-core = { path = "../../crates/neuron-core" }
+ckb-sdk = "5"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+nsh-platform-macos = "0.9"
