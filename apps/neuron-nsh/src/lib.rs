@@ -2684,6 +2684,7 @@ pub fn Shell() -> impl IntoElement {
                             refresh_history.clone(),
                             descriptors,
                             select_account.clone(),
+                            move || page.set(SEND_PAGE),
                         )))
                         .child(when(move || page.get() == 6, move || send_page(
                             receiver,
@@ -2917,7 +2918,9 @@ fn overview(
     refresh_history: impl Fn() + 'static,
     descriptors: Signal<Vec<String>>,
     switch: impl Fn(usize) + Clone + 'static,
+    open_send: impl Fn() + Clone + 'static,
 ) -> View {
+    let selected_index = descriptor_path;
     let wallets = view().gap(px(4.0)).children({
         descriptors
             .get()
@@ -2925,12 +2928,37 @@ fn overview(
             .enumerate()
             .map(|(index, path)| {
                 let switch = switch.clone();
+                let send_switch = switch.clone();
+                let open_send = open_send.clone();
+                let current = selected_index.get() == path;
                 view()
                     .flex_row()
                     .gap(px(8.0))
                     .items_center()
+                    .child(
+                        text(
+                            path.rsplit('/')
+                                .next()
+                                .unwrap_or("wallet")
+                                .trim_end_matches(".json")
+                                .to_owned(),
+                        )
+                        .text_size(px(13.0))
+                        .text_color(move || theme().foreground),
+                    )
                     .child(mono(short(&path, 22, 10)))
+                    .child(mono(move || {
+                        if current {
+                            format!("{} CKB", total.get())
+                        } else {
+                            "—".to_owned()
+                        }
+                    }))
                     .child(secondary_button("Switch", move || switch(index)))
+                    .child(secondary_button("Send", move || {
+                        send_switch(index);
+                        open_send();
+                    }))
                     .into_element()
             })
     });
@@ -3030,6 +3058,16 @@ fn send_page(
                         .child(field(fee_rate, "Fee shannons/kB"))
                         .child(primary_button("Review", review))
                         .child(secondary_button("Review send-all", review_send_all)),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .gap(px(6.0))
+                        .items_center()
+                        .child(muted("Fee presets"))
+                        .child(secondary_button("1,000", move || fee_rate.set("1000".to_owned())))
+                        .child(secondary_button("2,000", move || fee_rate.set("2000".to_owned())))
+                        .child(secondary_button("3,000", move || fee_rate.set("3000".to_owned()))),
                 )
                 .child(mono(move || plan.get()))
                 .child(signing())
