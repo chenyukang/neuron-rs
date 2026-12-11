@@ -11,7 +11,10 @@ build Native Shell's dependency tree.
 
 - Native window through `nsh-platform-macos` (AppKit), 1000×700, with the
   app's own theme (`theme.json`).
-- Navigation rail: Overview, Send, History, Settings.
+- Navigation rail: Overview, History, Nervos DAO, Settings, then an
+  Experimental group with Special Assets and sUDT. Send, accounts, the wizard,
+  imports, messages, post-quantum, and offline packages are reached from those
+  pages and show a Back button in the header.
 - Overview reads the selected watch address through the full-node indexer
   (`neuron-core`), showing total/plain capacity, live cells, and the indexer
   tip.
