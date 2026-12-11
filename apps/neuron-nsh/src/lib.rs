@@ -310,6 +310,15 @@ struct CellRow {
     index: u32,
 }
 
+/// One committed transaction row for the history list.
+#[derive(Clone, PartialEq, Eq)]
+struct TxRow {
+    hash: String,
+    block: u64,
+    inputs: usize,
+    outputs: usize,
+}
+
 /// One recognized token row.
 #[derive(Clone, PartialEq, Eq)]
 struct TokenRow {
@@ -381,7 +390,9 @@ pub fn Shell() -> impl IntoElement {
     let amount = signal(String::new());
     let fee_rate = signal("1000".to_owned());
     let plan = signal(String::new());
-    let history = signal(Vec::<String>::new());
+    let history = signal(Vec::<TxRow>::new());
+    let history_selected = signal(usize::MAX);
+    let hide_balance = signal(false);
     let busy = signal(false);
     let vault_path = signal(String::new());
     let vault_password = signal(String::new());
@@ -548,17 +559,15 @@ pub fn Shell() -> impl IntoElement {
                             .entries
                             .iter()
                             .take(20)
-                            .map(|entry| {
-                                format!(
-                                    "{} · block {} · {} in · {} out",
-                                    short(&format!("{:#x}", entry.tx_hash), 18, 8),
-                                    entry.block_number,
-                                    entry.input_indices.len(),
-                                    entry.output_indices.len()
-                                )
+                            .map(|entry| TxRow {
+                                hash: format!("{:#x}", entry.tx_hash),
+                                block: entry.block_number,
+                                inputs: entry.input_indices.len(),
+                                outputs: entry.output_indices.len(),
                             })
                             .collect::<Vec<_>>(),
                     );
+                    history_selected.set(usize::MAX);
                     status.set(format!(
                         "{} committed transactions through block {}.",
                         entries.entries.len(),
@@ -2685,6 +2694,7 @@ pub fn Shell() -> impl IntoElement {
                             descriptors,
                             select_account.clone(),
                             move || page.set(SEND_PAGE),
+                            hide_balance,
                         )))
                         .child(when(move || page.get() == 6, move || send_page(
                             receiver,
@@ -2768,6 +2778,7 @@ pub fn Shell() -> impl IntoElement {
                         )))
                         .child(when(move || page.get() == 1, move || history_page(
                             history,
+                            history_selected,
                             account_history_rows,
                             journal_rows,
                             load_journal.clone(),
@@ -2919,6 +2930,7 @@ fn overview(
     descriptors: Signal<Vec<String>>,
     switch: impl Fn(usize) + Clone + 'static,
     open_send: impl Fn() + Clone + 'static,
+    hide_balance: Signal<bool>,
 ) -> View {
     let selected_index = descriptor_path;
     let wallets = view().gap(px(4.0)).children({
@@ -2985,6 +2997,9 @@ fn overview(
             view()
                 .flex_row()
                 .gap(px(8.0))
+                .child(secondary_button("Show / hide balance", move || {
+                    hide_balance.set(!hide_balance.get())
+                }))
                 .child(tile("Plain CKB", plain, "spendable"))
                 .child(tile("Live cells", live_cells, "cells"))
                 .child(tile("Tokens", tokens, "recognized"))
@@ -3852,8 +3867,10 @@ fn accounts_page(
         )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn history_page(
-    history: Signal<Vec<String>>,
+    history: Signal<Vec<TxRow>>,
+    selected: Signal<usize>,
     account_history_rows: Signal<Vec<String>>,
     journal_rows: Signal<Vec<String>>,
     load_journal: impl Fn() + Clone + 'static,
@@ -3862,20 +3879,64 @@ fn history_page(
 ) -> View {
     let load = load_journal.clone();
     let refresh = refresh_journal.clone();
+    let detail = move || {
+        let rows = history.get();
+        let index = selected.get();
+        match rows.get(index).cloned() {
+            Some(row) => view()
+                .gap(px(6.0))
+                .p(px(14.0))
+                .rounded(move || theme().radius)
+                .bg(move || theme().background)
+                .border_1()
+                .border_color(move || theme().border)
+                .child(body("Transaction detail"))
+                .child(mono(row.hash.clone()))
+                .child(mono(format!("block {}", row.block)))
+                .child(mono(format!(
+                    "{} inputs · {} outputs",
+                    row.inputs, row.outputs
+                )))
+                .child(secondary_button("Close", move || selected.set(usize::MAX)))
+                .into_element(),
+            None => view().into_element(),
+        }
+    };
+    let list = move || {
+        let rows = history.get();
+        if rows.is_empty() {
+            return view()
+                .child(muted("No committed transaction for this address yet."))
+                .into_element();
+        }
+        view().gap(px(2.0)).children(rows.iter().enumerate().map(|(index, row)| {
+            button()
+                .w_full()
+                .px(px(8.0))
+                .py(px(5.0))
+                .rounded(move || theme().radius)
+                .bg(move || theme().background)
+                .on_press(move || selected.set(index))
+                .child(
+                    view()
+                        .flex_row()
+                        .gap(px(10.0))
+                        .items_center()
+                        .child(mono(short(&row.hash, 18, 8)))
+                        .child(muted(format!("block {}", row.block)))
+                        .child(muted(format!("{} in · {} out", row.inputs, row.outputs))),
+                )
+                .into_element()
+        }))
+        .into_element()
+    };
     view()
         .gap(px(12.0))
         .child(
             card()
                 .child(body("Committed history"))
                 .child(muted("Through a recorded canonical block; at most 20 rows here."))
-                .child(
-                    view().gap(px(4.0)).children(
-                        history
-                            .get()
-                            .into_iter()
-                            .map(|row| mono(row).into_element()),
-                    ),
-                ),
+                .child(list())
         )
         .child(
             card()
@@ -3891,6 +3952,7 @@ fn history_page(
                     ),
                 ),
         )
+        .child(detail())
         .child(
             card()
                 .child(body("Local transactions"))
