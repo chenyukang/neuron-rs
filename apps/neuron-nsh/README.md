@@ -73,8 +73,10 @@ build Native Shell's dependency tree.
   recorded status against the node in one pass.
 - A transfer can carry a local description (never broadcast); it is stored on
   the journal entry and shown with the local transactions.
-- Settings keeps a single "+ Add One More" menu for creating a wallet,
-  importing one, or managing watch-only accounts.
+- Settings follows the reference rows: Wallets (check-marked wallet list and
+  "+ Add One More" menu), General (version, language, appearance, signing
+  scope tiles), Tools, Network (radio presets with type pills, custom URL, fee
+  rates), Data (journal path and refresh), and Backup (vault check).
 - Settings persists the node URL and descriptor path under the local data
   directory and hosts **Create a Wallet**:
   a generated 24-word seed with three hidden words to type back, then a wallet
