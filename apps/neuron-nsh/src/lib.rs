@@ -16,23 +16,29 @@ use neuron_journal::{Journal, Submission};
 use neuron_vault::{VaultError, unlock, unlock_neuron_master_key};
 use zeroize::Zeroizing;
 
-const PAGES: [&str; 6] = ["Overview", "Send", "Assets", "Nervos DAO", "History", "Settings"];
+const PAGES: [&str; 6] = ["Overview", "History", "Nervos DAO", "Settings", "Special Assets", "sUDT"];
 const NETWORK: ckb_sdk::types::NetworkType = ckb_sdk::types::NetworkType::Testnet;
+
+/// Pages in the navigation rail; the rest are reached from them and show Back.
+fn in_nav(page: usize) -> bool {
+    page < 6
+}
 
 fn page_title(page: usize) -> &'static str {
     match page {
         0 => "Overview",
-        1 => "Send",
-        2 => "Assets",
-        3 => "Nervos DAO",
-        4 => "History",
-        5 => "Settings",
-        6 => "Create a Wallet",
-        7 => "Accounts",
-        8 => "Import a Wallet",
-        9 => "Messages",
-        10 => "Post-quantum",
-        11 => "Offline packages",
+        1 => "History",
+        2 => "Nervos DAO",
+        3 => "Settings",
+        4 => "Special Assets",
+        5 => "sUDT accounts",
+        6 => "Send",
+        7 => "Create a Wallet",
+        8 => "Accounts",
+        9 => "Import a Wallet",
+        10 => "Messages",
+        11 => "Post-quantum",
+        12 => "Offline packages",
         _ => "Neuron",
     }
 }
@@ -186,6 +192,14 @@ fn tile(label: &'static str, value: Signal<String>, unit: &'static str) -> View 
 fn sidebar(page: Signal<usize>) -> View {
     let mut items: Vec<AnyElement> = Vec::new();
     for (index, label) in PAGES.iter().enumerate() {
+        if index == 4 {
+            items.push(
+                text("EXPERIMENTAL")
+                    .text_size(px(11.0))
+                    .text_color(move || theme().muted_foreground)
+                    .into_element(),
+            );
+        }
         let selected = move || page.get() == index;
         items.push(
             button()
@@ -578,6 +592,68 @@ pub fn Shell() -> impl IntoElement {
                     ));
                 }
                 Err(error) => plan.set(format!("Could not plan the transfer: {error}")),
+            }
+        });
+    };
+
+    let review_send_all = move || {
+        let watch = address.get();
+        let url = node.get();
+        let to = receiver.get();
+        let rate = fee_rate.get().parse::<u64>().unwrap_or(1_000);
+        if watch.is_empty() || to.is_empty() || busy.get() {
+            plan.set("Enter a receiver before sweeping the address.".to_owned());
+            return;
+        }
+        let selected = selected_cells.get();
+        busy.set(true);
+        plan.set("Building the send-all transfer…".to_owned());
+        spawn(async move {
+            let joined = blocking(move || {
+                let excluded = neuron_journal::CellProtection::open_local()
+                    .and_then(|protection| protection.excluded_outpoints("testnet"))
+                    .map_err(|error| error.to_string())?;
+                neuron_core::prepare_send_all_selected(
+                    &neuron_core::SendAllRequest {
+                        node_url: &url,
+                        network: NETWORK,
+                        sender: &watch,
+                        receiver: &to,
+                        fee_rate: rate,
+                        max_fee_shannons: 100_000_000,
+                        max_cells: 1_000,
+                    },
+                    &excluded,
+                    &selected,
+                )
+                .map_err(|error| error.to_string())
+            })
+            .await;
+            let result = match joined {
+                Ok(inner) => inner,
+                Err(error) => Err(error.to_string()),
+            };
+            busy.set(false);
+            match result {
+                Ok(prepared) => {
+                    let transaction = prepared.transaction();
+                    let fee = prepared.fee_shannons;
+                    let amount = transaction
+                        .inner
+                        .outputs
+                        .first()
+                        .map(|output| output.capacity.value())
+                        .unwrap_or(0);
+                    pending_plan.replace(Some(prepared));
+                    plan.set(format!(
+                        "send all · amount {} CKB · fee {} shannons · {} inputs · {:#x}",
+                        dump_ckb(amount),
+                        fee,
+                        transaction.inner.inputs.len(),
+                        transaction.hash
+                    ));
+                }
+                Err(error) => plan.set(format!("Could not plan the sweep: {error}")),
             }
         });
     };
@@ -2349,6 +2425,8 @@ pub fn Shell() -> impl IntoElement {
     let manage_accounts = move || page.set(ACCOUNTS_PAGE);
 
     refresh_sync();
+    let tokens_load = load_assets.clone();
+    let assets_load = load_assets.clone();
     let refresh_for_header = refresh_balance.clone();
     view()
         .flex_1()
@@ -2369,10 +2447,20 @@ pub fn Shell() -> impl IntoElement {
                         .border_b_1()
                         .border_color(move || theme().border)
                         .child(
-                            text(move || page_title(page.get()).to_owned())
-                                .text_size(px(18.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(move || theme().foreground),
+                            view()
+                                .flex_row()
+                                .gap(px(8.0))
+                                .items_center()
+                                .child(when(
+                                    move || !in_nav(page.get()),
+                                    move || secondary_button("Back", move || page.set(0)),
+                                ))
+                                .child(
+                                    text(move || page_title(page.get()).to_owned())
+                                        .text_size(px(18.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(move || theme().foreground),
+                                ),
                         )
                         .child(
                             view()
@@ -2431,7 +2519,7 @@ pub fn Shell() -> impl IntoElement {
                             descriptors,
                             select_account.clone(),
                         )))
-                        .child(when(move || page.get() == 1, move || send_page(
+                        .child(when(move || page.get() == 6, move || send_page(
                             receiver,
                             amount,
                             fee_rate,
@@ -2445,13 +2533,19 @@ pub fn Shell() -> impl IntoElement {
                             token_amount,
                             token_plan,
                             token_hash,
+                            total,
                             review_send.clone(),
+                            review_send_all.clone(),
                             sign_send.clone(),
                             review_token.clone(),
                             send_token.clone(),
                         )))
-                        .child(when(move || page.get() == 2, move || {
-                            let load = load_assets.clone();
+                        .child(when(move || page.get() == TOKENS_PAGE, move || {
+                            let load = tokens_load.clone();
+                            tokens_page(token_rows, load)
+                        }))
+                        .child(when(move || page.get() == 4, move || {
+                            let load = assets_load.clone();
                             let protect = protect_action.clone();
                             let select = select_action.clone();
                             let plan_acp = plan_acp.clone();
@@ -2485,15 +2579,16 @@ pub fn Shell() -> impl IntoElement {
                                 acp_rows,
                                 load_account_assets.clone(),
                                 load_acp.clone(),
+                                move || page.set(TOKENS_PAGE),
                             )
                         }))
-                        .child(when(move || page.get() == 3, move || dao_page(
+                        .child(when(move || page.get() == 2, move || dao_page(
                             dao_rows,
                             account_dao_rows,
                             load_dao.clone(),
                             load_account_dao.clone(),
                         )))
-                        .child(when(move || page.get() == 4, move || history_page(
+                        .child(when(move || page.get() == 1, move || history_page(
                             history,
                             account_history_rows,
                             journal_rows,
@@ -2501,7 +2596,7 @@ pub fn Shell() -> impl IntoElement {
                             refresh_journal.clone(),
                             load_account_history.clone(),
                         )))
-                        .child(when(move || page.get() == 5, move || settings_page(
+                        .child(when(move || page.get() == 3, move || settings_page(
                             node,
                             descriptor_path,
                             address,
@@ -2728,7 +2823,9 @@ fn send_page(
     token_amount: Signal<String>,
     token_plan: Signal<String>,
     token_hash: Signal<String>,
+    total: Signal<String>,
     review: impl Fn() + 'static,
+    review_send_all: impl Fn() + 'static,
     sign_send: impl Fn() + 'static,
     review_token: impl Fn() + 'static,
     send_token: impl Fn() + 'static,
@@ -2746,7 +2843,7 @@ fn send_page(
         .child(
             card()
                 .child(body("Send CKB"))
-                .child(muted("Review the plan, then sign and broadcast with the vault password."))
+                .child(muted(move || format!("Balance at the selected address: {} CKB", total.get())))
                 .child(field(receiver, "Receiver ckt1…"))
                 .child(
                     view()
@@ -2754,7 +2851,8 @@ fn send_page(
                         .gap(px(8.0))
                         .child(field(amount, "Amount in CKB"))
                         .child(field(fee_rate, "Fee shannons/kB"))
-                        .child(primary_button("Review", review)),
+                        .child(primary_button("Review", review))
+                        .child(secondary_button("Review send-all", review_send_all)),
                 )
                 .child(mono(move || plan.get()))
                 .child(signing())
@@ -2876,6 +2974,7 @@ fn assets_page(
     acp_rows: Signal<Vec<String>>,
     load_account_assets: impl Fn() + Clone + 'static,
     load_acp: impl Fn() + Clone + 'static,
+    open_tokens: impl Fn() + 'static,
 ) -> View {
     let make_acp = plan_acp.clone();
     let deposit_acp = plan_acp.clone();
@@ -3009,6 +3108,7 @@ fn assets_page(
                         .gap(px(8.0))
                         .items_center()
                         .child(primary_button("Read assets", move || load_button()))
+                        .child(secondary_button("sUDT accounts", open_tokens))
                         .child(muted(move || {
                             format!("{} cells selected for the next plan", selected_count.get())
                         })),
@@ -3301,6 +3401,31 @@ fn import_page(
         .child(primary_button("Import", import))
 }
 
+fn tokens_page(
+    tokens: Signal<Vec<TokenRow>>,
+    load: std::rc::Rc<dyn Fn()>,
+) -> View {
+    card()
+        .child(body("sUDT and xUDT accounts"))
+        .child(muted(
+            "Balances by exact type script for the selected address. Sending and ACP lookups stay on Special Assets and Send.",
+        ))
+        .child(primary_button("Read tokens", move || load()))
+        .child(
+            view().gap(px(4.0)).children(tokens.get().into_iter().map(|row| {
+                view()
+                    .flex_row()
+                    .gap(px(8.0))
+                    .items_center()
+                    .child(mono(row.kind))
+                    .child(mono(row.amount))
+                    .child(muted(format!("{} cells", row.cells)))
+                    .child(muted(row.type_args))
+                    .into_element()
+            })),
+        )
+}
+
 fn accounts_page(
     descriptor_path: Signal<String>,
     load_path: Signal<String>,
@@ -3590,8 +3715,34 @@ fn wallet_wizard(
     let generate_inner = generate.clone();
     let verify_inner = verify.clone();
     let finish_inner = finish.clone();
+    let progress = move || {
+        view()
+            .flex_row()
+            .gap(px(6.0))
+            .children((0..3).map(|index| {
+                when(
+                    move || step.get() >= index + 1,
+                    move || {
+                        view()
+                            .w(px(44.0))
+                            .h(px(4.0))
+                            .rounded(px(999.0))
+                            .bg(move || theme().primary)
+                    },
+                )
+                .otherwise(move || {
+                    view()
+                        .w(px(44.0))
+                        .h(px(4.0))
+                        .rounded(px(999.0))
+                        .bg(move || theme().border)
+                })
+                .into_element()
+            }))
+    };
     view()
         .gap(px(12.0))
+        .child(progress())
         .child(when(move || step.get() == 0, move || {
             let generate = generate_inner.clone();
             card()
@@ -3619,7 +3770,8 @@ fn wallet_wizard(
                     view()
                         .flex_row()
                         .gap(px(8.0))
-                        .child(primary_button("I wrote it down", move || step.set(2))),
+                        .child(primary_button("I wrote it down", move || step.set(2)))
+                        .child(secondary_button("Back", move || step.set(0))),
                 )
         }))
         .child(when(move || step.get() == 2, move || {
@@ -3695,12 +3847,14 @@ mod tests {
 
 // --- Wallet creation and signing ---------------------------------------------
 
-const WIZARD_PAGE: usize = 6;
-const ACCOUNTS_PAGE: usize = 7;
-const IMPORT_PAGE: usize = 8;
-const MESSAGES_PAGE: usize = 9;
-const PQ_PAGE: usize = 10;
-const OFFLINE_PAGE: usize = 11;
+const WIZARD_PAGE: usize = 7;
+const ACCOUNTS_PAGE: usize = 8;
+const IMPORT_PAGE: usize = 9;
+const MESSAGES_PAGE: usize = 10;
+const PQ_PAGE: usize = 11;
+const OFFLINE_PAGE: usize = 12;
+const TOKENS_PAGE: usize = 5;
+const SEND_PAGE: usize = 6;
 
 fn password_ok(password: &str) -> bool {
     if password.len() < 8 || password.len() > 128 {
