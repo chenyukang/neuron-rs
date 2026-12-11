@@ -61,7 +61,9 @@ build Native Shell's dependency tree.
   with the selected account.
 - Overview lists the saved wallets for switching; History and DAO can merge
   account-wide results across both HD branches.
-- History also lists the local transaction journal and can refresh every
+- History lists committed transactions as rows; selecting one shows its hash,
+  block, and input/output counts. The journal below can load and refresh.
+- Overview can hide the total balance behind a toggle. and can refresh every
   recorded status against the node in one pass.
 - Settings persists the node URL and descriptor path under the local data
   directory and hosts **Create a Wallet**:
