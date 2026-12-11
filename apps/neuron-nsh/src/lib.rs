@@ -203,12 +203,23 @@ const fn rail(light: u32, dark: u32) -> AdaptiveColor {
     }
 }
 
+fn rail_glyph(index: usize) -> &'static str {
+    match index {
+        0 => "▦",
+        1 => "◷",
+        2 => "◉",
+        3 => "⚙",
+        4 => "◈",
+        _ => "◎",
+    }
+}
+
 fn rail_item(page: Signal<usize>, index: usize, label: &'static str) -> impl IntoElement {
     let selected = move || page.get() == index;
     button()
         .w_full()
-        .px(px(14.0))
-        .py(px(9.0))
+        .px(px(12.0))
+        .py(px(8.0))
         .rounded(move || theme().radius)
         .bg(move || {
             if selected() {
@@ -219,9 +230,20 @@ fn rail_item(page: Signal<usize>, index: usize, label: &'static str) -> impl Int
         })
         .on_press(move || page.set(index))
         .child(
-            text(label).text_size(px(14.0)).text_color(move || {
-                if selected() { theme().card } else { RAIL_TEXT }
-            }),
+            view()
+                .flex_row()
+                .gap(px(10.0))
+                .items_center()
+                .child(
+                    text(rail_glyph(index)).text_size(px(15.0)).text_color(move || {
+                        if selected() { theme().card } else { RAIL_FAINT }
+                    }),
+                )
+                .child(
+                    text(label).text_size(px(14.0)).text_color(move || {
+                        if selected() { theme().card } else { RAIL_TEXT }
+                    }),
+                ),
         )
 }
 
@@ -256,15 +278,26 @@ fn sidebar(
                     .justify_between()
                     .items_center()
                     .child(
-                        text("Experimental")
-                            .text_size(px(14.0))
-                            .text_color(move || {
-                                if page.get() >= 4 {
-                                    theme().card
-                                } else {
-                                    RAIL_FAINT
-                                }
-                            }),
+                        view()
+                            .flex_row()
+                            .gap(px(10.0))
+                            .items_center()
+                            .child(
+                                text("⚗")
+                                    .text_size(px(15.0))
+                                    .text_color(move || RAIL_FAINT),
+                            )
+                            .child(
+                                text("Experimental")
+                                    .text_size(px(14.0))
+                                    .text_color(move || {
+                                        if page.get() >= 4 {
+                                            theme().card
+                                        } else {
+                                            RAIL_FAINT
+                                        }
+                                    }),
+                            ),
                     )
                     .child(
                         text(move || if open() { "⌄" } else { "›" }.to_owned())
