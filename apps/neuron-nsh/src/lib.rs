@@ -423,6 +423,11 @@ pub fn App() -> impl IntoElement {
     let pq_pkg_path = signal(String::new());
     let pq_signed_path = signal(String::new());
     let pq_pkg_text = signal(String::new());
+    let backup_vault = signal(String::new());
+    let backup_password = signal(String::new());
+    let backup_result = signal(String::new());
+    let account_history_rows = signal(Vec::<String>::new());
+    let account_dao_rows = signal(Vec::<String>::new());
 
     let refresh_balance = move || {
         let watch = address.get();
@@ -1963,6 +1968,159 @@ pub fn App() -> impl IntoElement {
         });
     };
 
+    let check_backup_action = move || {
+        let vault = backup_vault.get();
+        let password = Zeroizing::new(backup_password.get());
+        let expected = address.get();
+        match check_backup(&vault, &password, &expected) {
+            Ok(text) => backup_result.set(text),
+            Err(error) => backup_result.set(format!("Could not check the backup: {error}")),
+        }
+    };
+
+    let load_account_history = move || {
+        let path = descriptor_path.get();
+        let url = node.get();
+        spawn(async move {
+            let joined = blocking(move || {
+                let json = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
+                let descriptor =
+                    AccountDescriptor::from_json(&json).map_err(|error| error.to_string())?;
+                let account = descriptor
+                    .neuron_account()
+                    .map_err(|error| error.to_string())?
+                    .ok_or("Only Neuron mnemonic accounts merge account history")?;
+                let source = IndexerAddressSource::connect(&url, NETWORK, 10)
+                    .map_err(|error| error.to_string())?;
+                let report = neuron_core::discover_account(
+                    &account,
+                    &source,
+                    NETWORK,
+                    neuron_core::DiscoveryOptions {
+                        gap_limit: 20,
+                        max_addresses_per_branch: 100,
+                    },
+                )
+                .map_err(|error| error.to_string())?;
+                let histories = report
+                    .receiving
+                    .used
+                    .iter()
+                    .chain(&report.change.used)
+                    .map(|used| {
+                        source
+                            .address_history(&used.address, 100)
+                            .map_err(|error| error.to_string())
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let merged = neuron_core::merge_account_history(&histories, 100)
+                    .map_err(|error| error.to_string())?;
+                Ok::<_, String>(merged)
+            })
+            .await;
+            match joined {
+                Ok(Ok(merged)) => {
+                    account_history_rows.set(
+                        merged
+                            .entries
+                            .iter()
+                            .map(|entry| {
+                                format!(
+                                    "{} · block {} · {} account in · {} account out",
+                                    short(&format!("{:#x}", entry.tx_hash), 18, 8),
+                                    entry.block_number,
+                                    entry.input_indices.len(),
+                                    entry.output_indices.len()
+                                )
+                            })
+                            .collect::<Vec<_>>(),
+                    );
+                    status.set(format!(
+                        "{} account transactions across {} addresses (tips {:?}–{:?}).",
+                        merged.entries.len(),
+                        merged.queried_addresses,
+                        merged.oldest_indexer_tip,
+                        merged.newest_indexer_tip
+                    ));
+                }
+                Ok(Err(error)) => status.set(format!("Could not merge history: {error}")),
+                Err(error) => status.set(format!("Could not merge history: {error}")),
+            }
+        });
+    };
+
+    let load_account_dao = move || {
+        let path = descriptor_path.get();
+        let url = node.get();
+        spawn(async move {
+            let joined = blocking(move || {
+                let json = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
+                let descriptor =
+                    AccountDescriptor::from_json(&json).map_err(|error| error.to_string())?;
+                let account = descriptor
+                    .neuron_account()
+                    .map_err(|error| error.to_string())?
+                    .ok_or("Only Neuron mnemonic accounts merge account DAO")?;
+                let source = IndexerAddressSource::connect(&url, NETWORK, 10)
+                    .map_err(|error| error.to_string())?;
+                let report = neuron_core::discover_account(
+                    &account,
+                    &source,
+                    NETWORK,
+                    neuron_core::DiscoveryOptions {
+                        gap_limit: 20,
+                        max_addresses_per_branch: 100,
+                    },
+                )
+                .map_err(|error| error.to_string())?;
+                let positions = report
+                    .receiving
+                    .used
+                    .iter()
+                    .chain(&report.change.used)
+                    .map(|used| {
+                        source
+                            .dao_positions(&used.address, 100)
+                            .map(|positions| (used.address.clone(), positions))
+                            .map_err(|error| error.to_string())
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let merged = neuron_core::merge_account_dao(&positions, 100)
+                    .map_err(|error| error.to_string())?;
+                Ok::<_, String>(merged)
+            })
+            .await;
+            match joined {
+                Ok(Ok(merged)) => {
+                    account_dao_rows.set(
+                        merged
+                            .positions
+                            .iter()
+                            .map(|entry| {
+                                format!(
+                                    "{:?} · {} CKB · {} · block {}",
+                                    entry.position.phase,
+                                    dump_ckb(entry.position.capacity_shannons),
+                                    short(&entry.address, 12, 6),
+                                    entry.position.block_number
+                                )
+                            })
+                            .collect::<Vec<_>>(),
+                    );
+                    status.set(format!(
+                        "{} account DAO positions · {} CKB nominal (tips {:?}–{:?}).",
+                        merged.positions.len(),
+                        dump_ckb(merged.nominal_capacity_shannons),
+                        merged.oldest_indexer_tip,
+                        merged.newest_indexer_tip
+                    ));
+                }
+                Ok(Err(error)) => status.set(format!("Could not merge DAO positions: {error}")),
+                Err(error) => status.set(format!("Could not merge DAO positions: {error}")),
+            }
+        });
+    };
+
     let plain_pkg_plan = move || {
         let watch = address.get();
         let url = node.get();
@@ -2223,6 +2381,8 @@ pub fn App() -> impl IntoElement {
                             tokens,
                             refresh_balance.clone(),
                             refresh_history.clone(),
+                            descriptors,
+                            select_account.clone(),
                         )))
                         .child(when(move || page.get() == 1, move || send_page(
                             receiver,
@@ -2280,12 +2440,19 @@ pub fn App() -> impl IntoElement {
                                 load_acp.clone(),
                             )
                         }))
-                        .child(when(move || page.get() == 3, move || dao_page(dao_rows, load_dao.clone())))
+                        .child(when(move || page.get() == 3, move || dao_page(
+                            dao_rows,
+                            account_dao_rows,
+                            load_dao.clone(),
+                            load_account_dao.clone(),
+                        )))
                         .child(when(move || page.get() == 4, move || history_page(
                             history,
+                            account_history_rows,
                             journal_rows,
                             load_journal.clone(),
                             refresh_journal.clone(),
+                            load_account_history.clone(),
                         )))
                         .child(when(move || page.get() == 5, move || settings_page(
                             node,
@@ -2305,6 +2472,11 @@ pub fn App() -> impl IntoElement {
                             move || page.set(MESSAGES_PAGE),
                             move || page.set(PQ_PAGE),
                             move || page.set(OFFLINE_PAGE),
+                            backup_vault,
+                            backup_password,
+                            backup_result,
+                            check_backup_action.clone(),
+                            node,
                         )))
                         .child(when(move || page.get() == ACCOUNTS_PAGE, move || {
                             let load = load_descriptor.clone();
@@ -2411,6 +2583,7 @@ pub fn App() -> impl IntoElement {
         )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn overview(
     address: Signal<String>,
     descriptor_path: Signal<String>,
@@ -2421,9 +2594,33 @@ fn overview(
     tokens: Signal<String>,
     refresh_balance: impl Fn() + 'static,
     refresh_history: impl Fn() + 'static,
+    descriptors: Signal<Vec<String>>,
+    switch: impl Fn(usize) + Clone + 'static,
 ) -> View {
+    let wallets = view().gap(px(4.0)).children({
+        descriptors
+            .get()
+            .into_iter()
+            .enumerate()
+            .map(|(index, path)| {
+                let switch = switch.clone();
+                view()
+                    .flex_row()
+                    .gap(px(8.0))
+                    .items_center()
+                    .child(mono(short(&path, 22, 10)))
+                    .child(secondary_button("Switch", move || switch(index)))
+                    .into_element()
+            })
+    });
     view()
         .gap(px(12.0))
+        .child(
+            card()
+                .child(body("Wallets"))
+                .child(muted("The selected account drives every read and send below."))
+                .child(wallets),
+        )
         .child(
             card()
                 .child(muted("Total balance"))
@@ -2568,14 +2765,33 @@ fn send_page(
         )
 }
 
-fn dao_page(dao_rows: Signal<Vec<String>>, load: impl Fn() + Clone + 'static) -> View {
+fn dao_page(
+    dao_rows: Signal<Vec<String>>,
+    account_dao_rows: Signal<Vec<String>>,
+    load: impl Fn() + Clone + 'static,
+    load_account: impl Fn() + Clone + 'static,
+) -> View {
     card()
         .child(body("Nervos DAO"))
         .child(muted("Nominal capacity only; the 180-epoch claim stays a CLI flow."))
-        .child(primary_button("Read DAO positions", move || load()))
+        .child(
+            view()
+                .flex_row()
+                .gap(px(8.0))
+                .child(primary_button("Read address positions", move || load()))
+                .child(secondary_button("Merge account positions", move || load_account())),
+        )
         .child(
             view().gap(px(4.0)).children(
                 dao_rows
+                    .get()
+                    .into_iter()
+                    .map(|row| mono(row).into_element()),
+            ),
+        )
+        .child(
+            view().gap(px(4.0)).children(
+                account_dao_rows
                     .get()
                     .into_iter()
                     .map(|row| mono(row).into_element()),
@@ -3096,9 +3312,11 @@ fn accounts_page(
 
 fn history_page(
     history: Signal<Vec<String>>,
+    account_history_rows: Signal<Vec<String>>,
     journal_rows: Signal<Vec<String>>,
     load_journal: impl Fn() + Clone + 'static,
     refresh_journal: impl Fn() + Clone + 'static,
+    load_account_history: impl Fn() + Clone + 'static,
 ) -> View {
     let load = load_journal.clone();
     let refresh = refresh_journal.clone();
@@ -3111,6 +3329,20 @@ fn history_page(
                 .child(
                     view().gap(px(4.0)).children(
                         history
+                            .get()
+                            .into_iter()
+                            .map(|row| mono(row).into_element()),
+                    ),
+                ),
+        )
+        .child(
+            card()
+                .child(body("Account history"))
+                .child(muted("Merges both HD branches; tips are non-atomic."))
+                .child(primary_button("Merge account history", move || load_account_history()))
+                .child(
+                    view().gap(px(4.0)).children(
+                        account_history_rows
                             .get()
                             .into_iter()
                             .map(|row| mono(row).into_element()),
@@ -3157,6 +3389,11 @@ fn settings_page(
     open_messages: impl Fn() + 'static,
     open_pq: impl Fn() + 'static,
     open_offline: impl Fn() + 'static,
+    backup_vault: Signal<String>,
+    backup_password: Signal<String>,
+    backup_result: Signal<String>,
+    check_backup: impl Fn() + 'static,
+    node_signal: Signal<String>,
 ) -> View {
     view()
         .gap(px(12.0))
@@ -3207,6 +3444,35 @@ fn settings_page(
                         fee_median.get()
                     )
                 })),
+        )
+        .child(
+            card()
+                .child(body("Network presets"))
+                .child(
+                    view()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .child(secondary_button("Local node :8114", move || {
+                            node_signal.set("http://127.0.0.1:8114".to_owned())
+                        }))
+                        .child(secondary_button("Light client :9000", move || {
+                            node_signal.set("http://127.0.0.1:9000".to_owned())
+                        }))
+                        .child(secondary_button("ckb.dev testnet", move || {
+                            node_signal.set("https://testnet.ckb.dev".to_owned())
+                        })),
+                ),
+        )
+        .child(
+            card()
+                .child(body("Check a backup vault"))
+                .child(muted(
+                    "Unlocks a copied mnemonic, master-key, or post-quantum vault and compares its address with the selected account.",
+                ))
+                .child(field(backup_vault, "Backup vault file"))
+                .child(field(backup_password, "Backup password").masked(true))
+                .child(primary_button("Check backup", check_backup))
+                .child(mono(move || backup_result.get())),
         )
         .child(
             card()
@@ -3814,6 +4080,47 @@ fn plan_pq_package(
         review.fee_shannons,
         review.transaction_hash
     ))
+}
+
+/// Unlock a backup vault of any supported kind and compare its address with the
+/// selected account.
+fn check_backup(vault: &str, password: &str, expected: &str) -> Result<String, String> {
+    let path = std::path::Path::new(vault);
+    if let Ok(phrase) = unlock(path, password) {
+        let candidate = derive_address(&phrase)?;
+        return Ok(if candidate == expected {
+            "Backup matches the selected account (mnemonic vault).".to_owned()
+        } else {
+            format!("Backup derives {candidate}, not the selected account.")
+        });
+    }
+    if let Ok(master) = unlock_neuron_master_key(path, password) {
+        let account = NeuronAccount::from_master_key(&master).map_err(|error| error.to_string())?;
+        let candidate = AccountDescriptor::neuron(&account, DescriptorNetwork::Testnet)
+            .primary_address_on(NETWORK)
+            .map_err(|error| error.to_string())?;
+        return Ok(if candidate == expected {
+            "Backup matches the selected account (master-key vault).".to_owned()
+        } else {
+            format!("Backup derives {candidate}, not the selected account.")
+        });
+    }
+    if let Ok(secret) = neuron_vault::unlock_post_quantum_key(path, password) {
+        let key = neuron_core::PostQuantumKey::from_secret_bytes(&secret)
+            .map_err(|error| error.to_string())?;
+        let descriptor = key
+            .descriptor(DescriptorNetwork::Testnet)
+            .map_err(|error| error.to_string())?;
+        let candidate = descriptor
+            .post_quantum_address()
+            .map_err(|error| error.to_string())?;
+        return Ok(if candidate == expected {
+            "Backup matches the selected account (post-quantum vault).".to_owned()
+        } else {
+            format!("Backup derives {candidate}, not the selected account.")
+        });
+    }
+    Err("Could not unlock the backup with any supported vault format.".to_owned())
 }
 
 fn verify_plain_package(path: &str) -> Result<String, String> {

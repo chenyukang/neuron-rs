@@ -49,6 +49,11 @@ build Native Shell's dependency tree.
 - Settings also switches light/dark appearance and reads the node's fee
   baseline (node minimum and 21-block median), with one button to copy the
   baseline into the CKB send form.
+- Settings also carries network presets and a backup-vault check that unlocks a
+  copied mnemonic, master-key, or post-quantum vault and compares its address
+  with the selected account.
+- Overview lists the saved wallets for switching; History and DAO can merge
+  account-wide results across both HD branches.
 - History also lists the local transaction journal and can refresh every
   recorded status against the node in one pass.
 - Settings persists the node URL and descriptor path under the local data
