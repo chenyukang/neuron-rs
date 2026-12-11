@@ -251,6 +251,7 @@ fn sidebar(
     page: Signal<usize>,
     address: Signal<String>,
     descriptor_path: Signal<String>,
+    descriptors: Signal<Vec<String>>,
     experimental_open: Signal<bool>,
 ) -> View {
     let mut items: Vec<AnyElement> = Vec::new();
@@ -366,13 +367,13 @@ fn sidebar(
                 .bg(move || RAIL_SELECTED)
                 .child(
                     text(move || {
-                        descriptor_path
+                        let current = descriptor_path.get();
+                        descriptors
                             .get()
-                            .rsplit('/')
-                            .next()
-                            .unwrap_or("wallet")
-                            .trim_end_matches(".json")
-                            .to_owned()
+                            .iter()
+                            .position(|path| path == &current)
+                            .map(|index| format!("Wallet {}", index + 1))
+                            .unwrap_or_else(|| "Wallet".to_owned())
                     })
                     .text_size(px(14.0))
                     .font_weight(FontWeight::SEMIBOLD)
@@ -2729,7 +2730,7 @@ pub fn Shell() -> impl IntoElement {
         .flex_1()
         .flex_row()
         .bg(move || theme().background)
-        .child(sidebar(page, address, descriptor_path, experimental_open))
+        .child(sidebar(page, address, descriptor_path, descriptors, experimental_open))
         .child(
             view()
                 .flex_1()
@@ -3075,15 +3076,10 @@ fn overview(
                     .gap(px(8.0))
                     .items_center()
                     .child(
-                        text(
-                            path.rsplit('/')
-                                .next()
-                                .unwrap_or("wallet")
-                                .trim_end_matches(".json")
-                                .to_owned(),
-                        )
-                        .text_size(px(13.0))
-                        .text_color(move || theme().foreground),
+                        text(format!("Wallet {}", index + 1))
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(move || theme().foreground),
                     )
                     .child(mono(short(&path, 22, 10)))
                     .child(mono(move || {
