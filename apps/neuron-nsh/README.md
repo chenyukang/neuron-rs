@@ -21,6 +21,10 @@ build Native Shell's dependency tree.
   (`neuron-core`), showing total/plain capacity, live cells, and the indexer
   tip.
 - History lists up to 20 committed transactions for that address.
+- Send follows the reference form: two columns (Send to + Amount with Max on
+  the left, Description / transaction fee / Price with presets / vault fields
+  and Reset·Review·Send on the right); token transfers and the other sending
+  flows sit under an "Advanced send" toggle.
 - Send builds an unsigned CKB transfer plan with `neuron-core`'s checked
   planner, then signs it with an encrypted vault (mnemonic or imported master
   key), validates it with `estimate_cycles`, records the expected hash in the

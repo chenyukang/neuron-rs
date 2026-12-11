@@ -503,6 +503,7 @@ pub fn Shell() -> impl IntoElement {
     let add_menu_open = signal(false);
     let receive_open = signal(false);
     let experimental_open = signal(false);
+    let advanced_open = signal(false);
     let busy = signal(false);
     let vault_path = signal(String::new());
     let vault_password = signal(String::new());
@@ -2841,6 +2842,7 @@ pub fn Shell() -> impl IntoElement {
                             sign_send.clone(),
                             review_token.clone(),
                             send_token.clone(),
+                            advanced_open,
                         )))
                         .child(when(move || page.get() == TOKENS_PAGE, move || {
                             let load = tokens_load.clone();
@@ -3168,6 +3170,7 @@ fn overview(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 fn send_page(
     receiver: Signal<String>,
     amount: Signal<String>,
@@ -3184,103 +3187,185 @@ fn send_page(
     token_hash: Signal<String>,
     total: Signal<String>,
     description: Signal<String>,
-    review: impl Fn() + 'static,
-    review_send_all: impl Fn() + 'static,
-    sign_send: impl Fn() + 'static,
-    review_token: impl Fn() + 'static,
-    send_token: impl Fn() + 'static,
+    review: impl Fn() + Clone + 'static,
+    review_send_all: impl Fn() + Clone + 'static,
+    sign_send: impl Fn() + Clone + 'static,
+    review_token: impl Fn() + Clone + 'static,
+    send_token: impl Fn() + Clone + 'static,
+    advanced_open: Signal<bool>,
 ) -> View {
-    let signing = move || {
-        view()
-            .flex_row()
-            .gap(px(8.0))
-            .items_center()
-            .child(field(vault_path, "Vault file (absolute path)"))
-            .child(field(vault_password, "Vault password").masked(true))
-    };
+    let max_button = review_send_all.clone();
+    let review_button = review.clone();
+    let send_button = sign_send.clone();
+    let token_review_button = review_token.clone();
+    let token_send_button = send_token.clone();
     view()
         .gap(px(12.0))
         .child(
-            card()
-                .child(body("Send CKB"))
-                .child(muted(move || format!("Balance at the selected address: {} CKB", total.get())))
-                .child(field(receiver, "Receiver ckt1…"))
-                .child(field(description, "Description (local note, never sent)"))
+            view()
+                .flex_row()
+                .gap(px(12.0))
+                .items_start()
                 .child(
-                    view()
-                        .flex_row()
-                        .gap(px(8.0))
-                        .child(field(amount, "Amount in CKB"))
-                        .child(field(fee_rate, "Fee shannons/kB"))
-                        .child(primary_button("Review", review))
-                        .child(secondary_button("Review send-all", review_send_all)),
-                )
-                .child(
-                    view()
-                        .flex_row()
-                        .gap(px(6.0))
-                        .items_center()
-                        .child(muted("Fee presets"))
-                        .child(secondary_button("1,000", move || fee_rate.set("1000".to_owned())))
-                        .child(secondary_button("2,000", move || fee_rate.set("2000".to_owned())))
-                        .child(secondary_button("3,000", move || fee_rate.set("3000".to_owned()))),
-                )
-                .child(mono(move || plan.get()))
-                .child(signing())
-                .child(
-                    view()
-                        .flex_row()
-                        .gap(px(8.0))
-                        .child(primary_button("Sign and broadcast", sign_send))
+                    card()
+                        .flex_1()
+                        .gap(px(10.0))
+                        .child(body("Send to"))
+                        .child(field(receiver, "Please input receiving address"))
+                        .child(
+                            view()
+                                .flex_row()
+                                .gap(px(8.0))
+                                .items_end()
+                                .child(view().flex_1().child(field(amount, "Amount (CKB)")))
+                                .child(
+                                    view()
+                                        .pb(px(7.0))
+                                        .child(secondary_button("Max", move || max_button())),
+                                ),
+                        )
                         .child(muted(move || {
+                            format!("Available: {} CKB", total.get())
+                        })),
+                )
+                .child(
+                    card()
+                        .flex_1()
+                        .gap(px(10.0))
+                        .child(body("Description"))
+                        .child(field(description, "Please input description, optional"))
+                        .child(body("Transaction fee"))
+                        .child(mono(move || {
+                            let text = plan.get();
+                            if text.is_empty() {
+                                "— CKB".to_owned()
+                            } else {
+                                text.lines()
+                                    .next()
+                                    .unwrap_or_default()
+                                    .to_owned()
+                            }
+                        }))
+                        .child(body("Price"))
+                        .child(
+                            view()
+                                .flex_row()
+                                .gap(px(8.0))
+                                .items_end()
+                                .child(view().flex_1().child(field(fee_rate, "shannons/kB")))
+                                .child(secondary_button("1,000", move || fee_rate.set("1000".to_owned())))
+                                .child(secondary_button("2,000", move || fee_rate.set("2000".to_owned())))
+                                .child(secondary_button("3,000", move || fee_rate.set("3000".to_owned()))),
+                        )
+                        .child(
+                            view()
+                                .flex_row()
+                                .gap(px(8.0))
+                                .items_end()
+                                .child(view().flex_1().child(field(vault_path, "Vault file")))
+                                .child(
+                                    view()
+                                        .flex_1()
+                                        .child(field(vault_password, "Vault password").masked(true)),
+                                ),
+                        )
+                        .child(
+                            view()
+                                .flex_row()
+                                .gap(px(8.0))
+                                .child(
+                                    view()
+                                        .flex_1()
+                                        .child(secondary_button("Reset", move || {
+                                            receiver.set(String::new());
+                                            amount.set(String::new());
+                                            plan.set(String::new());
+                                            signed_hash.set(String::new());
+                                        })),
+                                )
+                                .child(
+                                    view()
+                                        .flex_1()
+                                        .child(secondary_button("Review", move || review_button())),
+                                )
+                                .child(
+                                    view()
+                                        .flex_1()
+                                        .child(primary_button("Send", move || send_button())),
+                                ),
+                        )
+                        .child(mono(move || {
                             if signed_hash.get().is_empty() {
-                                "Signs with the selected account's receiving address #0.".to_owned()
+                                "Review first, then Send signs with the vault and broadcasts.".to_owned()
                             } else {
                                 format!("Submitted: {}", signed_hash.get())
                             }
                         })),
                 ),
         )
-        .child(
-            card()
-                .child(body("Send sUDT / xUDT"))
-                .child(muted("Moves basic token units between standard locks; works with the same vault above."))
+        .child(mono(move || plan.get()))
+        .child(secondary_button("Advanced send", move || {
+            advanced_open.set(!advanced_open.get())
+        }))
+        .child(when(move || advanced_open.get(), move || {
+            let token_review_button = token_review_button.clone();
+            let token_send_button = token_send_button.clone();
+            view()
+                .gap(px(12.0))
                 .child(
-                    view()
-                        .flex_row()
-                        .gap(px(8.0))
-                        .items_center()
-                        .child(mono(move || {
-                            if token_standard.get() == 0 { "sUDT" } else { "xUDT" }
-                        }))
-                        .child(secondary_button("Switch standard", move || {
-                            token_standard.set(1 - token_standard.get())
-                        })),
+                    card()
+                        .child(body("Send sUDT / xUDT"))
+                        .child(muted(
+                            "Moves basic token units between standard locks with the vault above.",
+                        ))
+                        .child(
+                            view()
+                                .flex_row()
+                                .gap(px(8.0))
+                                .items_center()
+                                .child(mono(move || {
+                                    if token_standard.get() == 0 { "sUDT" } else { "xUDT" }
+                                }))
+                                .child(secondary_button("Switch standard", move || {
+                                    token_standard.set(1 - token_standard.get())
+                                })),
+                        )
+                        .child(field(token_args, "Type args in hex"))
+                        .child(
+                            view()
+                                .flex_row()
+                                .gap(px(8.0))
+                                .child(field(token_receiver, "Receiver address"))
+                                .child(field(token_amount, "Token units"))
+                                .child(primary_button("Review token", move || {
+                                    token_review_button()
+                                })),
+                        )
+                        .child(mono(move || token_plan.get()))
+                        .child(
+                            view()
+                                .flex_row()
+                                .gap(px(8.0))
+                                .child(primary_button("Sign and broadcast token", move || {
+                                    token_send_button()
+                                }))
+                                .child(muted(move || {
+                                    if token_hash.get().is_empty() {
+                                        "Uses the vault and password from above.".to_owned()
+                                    } else {
+                                        format!("Submitted: {}", token_hash.get())
+                                    }
+                                })),
+                        ),
                 )
-                .child(field(token_args, "Type args in hex"))
                 .child(
-                    view()
-                        .flex_row()
-                        .gap(px(8.0))
-                        .child(field(token_receiver, "Receiver address"))
-                        .child(field(token_amount, "Token units"))
-                        .child(primary_button("Review token", review_token)),
+                    card()
+                        .child(body("More sending flows"))
+                        .child(muted(
+                            "ACP creation, deposit, and withdrawal plus Cheque issue/claim/withdraw live on Special Assets. Post-quantum transfers and portable packages live in Settings.",
+                        )),
                 )
-                .child(mono(move || token_plan.get()))
-                .child(
-                    view()
-                        .flex_row()
-                        .gap(px(8.0))
-                        .child(primary_button("Sign and broadcast token", send_token))
-                        .child(muted(move || {
-                            if token_hash.get().is_empty() {
-                                "Uses the vault and password from the CKB card.".to_owned()
-                            } else {
-                                format!("Submitted: {}", token_hash.get())
-                            }
-                        })),
-                ),
-        )
+        }))
 }
 
 #[allow(clippy::too_many_arguments)]
