@@ -197,6 +197,16 @@ fn next_wallet_name(names: &[(String, String)], language: &str) -> String {
     }
 }
 
+/// A reactive list of one-line rows, so a read that lands after the page was
+/// built still shows up without leaving the page.
+fn mono_rows(rows: Signal<Vec<String>>) -> View {
+    view().gap(px(4.0)).child(each(
+        rows,
+        |row: &String| row.clone(),
+        move |row: ReadSignal<String>, _: ReadSignal<usize>| mono(move || row.get()),
+    ))
+}
+
 fn display_name(names: &[(String, String)], index: usize, path: &str) -> String {
     names
         .iter()
@@ -4567,7 +4577,7 @@ fn overview(
                         .child(view().w(px(110.0)).child(muted(localized(language, "Status"))))
                         .child(view().w(px(130.0)).child(muted(localized(language, "Transaction")))),
                 )
-                .child(activities()),
+                .child(dynamic(move || activities())),
         )
 }
 
@@ -4925,20 +4935,15 @@ fn dao_page(
                         .child(primary_button("Read DAO positions", move || load()))
                         .child(muted("Nominal capacity; the 180-epoch claim stays a CLI flow.")),
                 )
-                .child(
+                .child(dynamic(move || {
                     view().gap(px(4.0)).children(
                         dao_selected_rows(deposit_rows, withdraw_rows, tab)
                             .into_iter()
                             .map(|row| mono(row).into_element()),
-                    ),
-                )
+                    )
+                }))
                 .child(
-                    view().gap(px(4.0)).children(
-                        account_dao_rows
-                            .get()
-                            .into_iter()
-                            .map(|row| mono(row).into_element()),
-                    ),
+                    mono_rows(account_dao_rows),
                 ),
         )
 }
@@ -5034,42 +5039,63 @@ fn assets_page(
     let claim_cheque = plan_cheque.clone();
     let withdraw_cheque = plan_cheque.clone();
     let load_button = load.clone();
-    let token_view = view().gap(px(4.0)).children(tokens.get().into_iter().map(|row| {
-        view()
-            .flex_row()
-            .gap(px(8.0))
-            .items_center()
-            .child(mono(row.kind.clone()))
-            .child(mono(format_token_amount(&row.amount, &row.type_args, &metas.get())))
-            .child(muted(format!("{} cells", row.cells)))
-            .child(muted(short(&row.type_args, 18, 8)))
-            .into_element()
-    }));
-    let cell_view = view().gap(px(4.0)).children(cells.get().into_iter().map(|row| {
-        let protect = protect.clone();
-        let select = select.clone();
-        let protect_hash = row.hash.clone();
-        let select_hash = row.hash.clone();
-        let protected = row.protected;
-        let index = row.index;
-        view()
-            .flex_row()
-            .gap(px(8.0))
-            .items_center()
-            .child(mono(row.kind))
-            .child(mono(row.capacity))
-            .child(mono(row.outpoint))
-            .child(mono(row.token))
-            .child(muted(if protected { "protected" } else { "available" }))
-            .child(secondary_button(
-                if protected { "Unprotect" } else { "Protect" },
-                move || protect(protect_hash.clone(), index, !protected),
-            ))
-            .child(secondary_button("Select", move || {
-                select(select_hash.clone(), index, true)
-            }))
-            .into_element()
-    }));
+    let token_view = view().gap(px(4.0)).child(each(
+        tokens,
+        |row: &TokenRow| format!("{}:{}", row.kind, row.type_args),
+        move |row: ReadSignal<TokenRow>, _: ReadSignal<usize>| {
+            view()
+                .flex_row()
+                .gap(px(8.0))
+                .items_center()
+                .child(mono(move || row.get().kind.clone()))
+                .child(mono(move || {
+                    let row = row.get();
+                    format_token_amount(&row.amount, &row.type_args, &metas.get())
+                }))
+                .child(muted(move || format!("{} cells", row.get().cells)))
+                .child(muted(move || short(&row.get().type_args, 18, 8)))
+        },
+    ));
+    let cell_view = view().gap(px(4.0)).child(each(
+        cells,
+        |row: &CellRow| format!("{}:{}", row.hash, row.index),
+        move |row: ReadSignal<CellRow>, _: ReadSignal<usize>| {
+            let protect = protect.clone();
+            let select = select.clone();
+            view()
+                .flex_row()
+                .gap(px(8.0))
+                .items_center()
+                .child(mono(move || row.get().kind.clone()))
+                .child(mono(move || row.get().capacity.clone()))
+                .child(mono(move || row.get().outpoint.clone()))
+                .child(mono(move || row.get().token.clone()))
+                .child(muted(move || {
+                    if row.get().protected {
+                        "protected".to_owned()
+                    } else {
+                        "available".to_owned()
+                    }
+                }))
+                .child(secondary_button(
+                    move || {
+                        if row.get().protected {
+                            "Unprotect"
+                        } else {
+                            "Protect"
+                        }
+                    },
+                    move || {
+                        let row = row.get();
+                        protect(row.hash.clone(), row.index, !row.protected);
+                    },
+                ))
+                .child(secondary_button("Select", move || {
+                    let row = row.get();
+                    select(row.hash.clone(), row.index, true);
+                }))
+        },
+    ));
     let signing_fields = move || {
         view()
             .flex_row()
@@ -5179,12 +5205,7 @@ fn assets_page(
                         .child(mono(move || format!("{} CKB", account_capacity.get()))),
                 )
                 .child(
-                    view().gap(px(4.0)).children(
-                        account_token_rows
-                            .get()
-                            .into_iter()
-                            .map(|row| mono(row).into_element()),
-                    ),
+                    mono_rows(account_token_rows),
                 ),
         )
         .child(
@@ -5193,12 +5214,7 @@ fn assets_page(
                 .child(muted("Reads the exact ACP lock derived from the selected address."))
                 .child(primary_button("Read ACP cells", load_acp))
                 .child(
-                    view().gap(px(4.0)).children(
-                        acp_rows
-                            .get()
-                            .into_iter()
-                            .map(|row| mono(row).into_element()),
-                    ),
+                    mono_rows(acp_rows),
                 ),
         )
         .child(
@@ -5464,21 +5480,23 @@ fn tokens_page(
         ))
         .child(primary_button("Read tokens", move || load()))
         .child(
-            view().gap(px(4.0)).children(tokens.get().into_iter().map(|row| {
-                view()
-                    .flex_row()
-                    .gap(px(8.0))
-                    .items_center()
-                    .child(mono(row.kind))
-                    .child(mono(format_token_amount(
-                        &row.amount,
-                        &row.type_args,
-                        &metas.get(),
-                    )))
-                    .child(muted(format!("{} cells", row.cells)))
-                    .child(muted(short(&row.type_args, 18, 8)))
-                    .into_element()
-            })),
+            view().gap(px(4.0)).child(each(
+                tokens,
+                |row: &TokenRow| format!("{}:{}", row.kind, row.type_args),
+                move |row: ReadSignal<TokenRow>, _: ReadSignal<usize>| {
+                    view()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .items_center()
+                        .child(mono(move || row.get().kind.clone()))
+                        .child(mono(move || {
+                            let row = row.get();
+                            format_token_amount(&row.amount, &row.type_args, &metas.get())
+                        }))
+                        .child(muted(move || format!("{} cells", row.get().cells)))
+                        .child(muted(move || short(&row.get().type_args, 18, 8)))
+                },
+            )),
         )
 }
 
@@ -5539,12 +5557,7 @@ fn accounts_page(
             }
         }))
         .child(
-            view().gap(px(4.0)).children(
-                account_rows
-                    .get()
-                    .into_iter()
-                    .map(|row| mono(row).into_element()),
-            ),
+            mono_rows(account_rows),
         )
 }
 
@@ -5654,7 +5667,7 @@ fn history_page(
                         .child(tab_pill("Receive", 2usize, filter))
                         .child(view().w(px(220.0)).child(field(query, "Search hash"))),
                 )
-                .child(list())
+                .child(dynamic(move || list()))
                 .child(
                     view()
                         .flex_row()
@@ -5675,15 +5688,10 @@ fn history_page(
                 .child(muted("Merges both HD branches; tips are non-atomic."))
                 .child(primary_button("Merge account history", move || load_account_history()))
                 .child(
-                    view().gap(px(4.0)).children(
-                        account_history_rows
-                            .get()
-                            .into_iter()
-                            .map(|row| mono(row).into_element()),
-                    ),
+                    mono_rows(account_history_rows),
                 ),
         )
-        .child(detail())
+        .child(dynamic(move || detail()))
         .child(
             card()
                 .child(body("Local transactions"))
@@ -5696,12 +5704,7 @@ fn history_page(
                         .child(secondary_button("Refresh statuses", move || refresh())),
                 )
                 .child(
-                    view().gap(px(4.0)).children(
-                        journal_rows
-                            .get()
-                            .into_iter()
-                            .map(|row| mono(row).into_element()),
-                    ),
+                    mono_rows(journal_rows),
                 ),
         )
 }
@@ -6135,15 +6138,19 @@ fn settings_page(
                         .child(view().w(px(120.0)).child(field(token_decimals_input, "Decimals")))
                         .child(primary_button("Save token", add_token_meta)),
                 )
-                .child(
-                    view().gap(px(2.0)).children(token_metas.get().into_iter().map(|meta| {
-                        mono(format!(
-                            "{} · {} decimals · 0x{}",
-                            meta.symbol, meta.decimals, meta.type_args
-                        ))
-                        .into_element()
-                    })),
-                ),
+                .child(view().gap(px(2.0)).child(each(
+                    token_metas,
+                    |meta: &TokenMeta| meta.type_args.clone(),
+                    move |meta: ReadSignal<TokenMeta>, _: ReadSignal<usize>| {
+                        mono(move || {
+                            let meta = meta.get();
+                            format!(
+                                "{} · {} decimals · 0x{}",
+                                meta.symbol, meta.decimals, meta.type_args
+                            )
+                        })
+                    },
+                ))),
         ))
         .child(settings_divider())
         .child(settings_row(localized(language, "Data"), data))
