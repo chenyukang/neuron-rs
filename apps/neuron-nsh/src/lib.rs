@@ -5429,9 +5429,13 @@ fn settings_divider() -> View {
 
 fn settings_tile(title: &'static str, content: View) -> View {
     view()
-        .flex_1()
-        .gap(px(4.0))
-        .p(px(14.0))
+        .w_full()
+        .flex_row()
+        .justify_between()
+        .items_center()
+        .gap(px(16.0))
+        .px(px(14.0))
+        .py(px(10.0))
         .rounded(move || theme().radius)
         .bg(move || theme().secondary)
         .child(
@@ -5573,13 +5577,14 @@ fn settings_page(
         .child(muted(move || format!("descriptor {}", current.get())));
 
     let general = view()
-        .flex_row()
+        .w_full()
         .gap(px(8.0))
-        .items_start()
         .child(settings_tile(
             "Version",
             view()
-                .gap(px(4.0))
+                .flex_row()
+                .gap(px(8.0))
+                .items_center()
                 .child(muted(format!("v{} · development preview", env!("CARGO_PKG_VERSION"))))
                 .child(secondary_button("Check for Updates", move || {
                     status.set(
@@ -5590,7 +5595,9 @@ fn settings_page(
         .child(settings_tile(
             "Language",
             view()
-                .gap(px(4.0))
+                .flex_row()
+                .gap(px(8.0))
+                .items_center()
                 .child(muted(move || {
                     format!("English (United States) · {}", language.get())
                 }))
@@ -5601,7 +5608,9 @@ fn settings_page(
         .child(settings_tile(
             "Keep the screen awake during synchronization",
             view()
-                .gap(px(4.0))
+                .flex_row()
+                .gap(px(8.0))
+                .items_center()
                 .child(muted(move || {
                     if keep_awake.get() { "On" } else { "Off" }.to_owned()
                 }))
@@ -5610,7 +5619,9 @@ fn settings_page(
         .child(settings_tile(
             "Lock window password",
             view()
-                .gap(px(4.0))
+                .flex_row()
+                .gap(px(8.0))
+                .items_center()
                 .child(muted("Not implemented in this preview"))
                 .child(secondary_button("Set lock window password", move || {
                     status.set(
@@ -5644,7 +5655,9 @@ fn settings_page(
         ))
         .child(settings_tile(
             "Signing scope",
-            view().child(muted("Testnet only")),
+            view().child(muted(move || {
+                if net_kind.get() == 1 { "Mainnet read-only" } else { "Testnet only" }.to_owned()
+            })),
         ));
     let _ = (&open_messages, &open_pq, &open_offline);
 
