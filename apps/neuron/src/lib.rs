@@ -6005,14 +6005,14 @@ fn settings_page(
             "ckb.dev",
             "https://mainnet.ckb.dev",
             "Mainnet",
-            net_kind.get() == 1,
+            move || net_kind.get() == 1,
             move || pick_mainnet(1),
         ))
         .child(radio_row(
             "Internal Node",
             "http://127.0.0.1:8114",
             "Full node",
-            false,
+            move || node_signal.get() == "http://127.0.0.1:8114",
             {
                 let node_signal = node_signal;
                 move || node_signal.set("http://127.0.0.1:8114".to_owned())
@@ -6022,7 +6022,7 @@ fn settings_page(
             "Light Client",
             "http://127.0.0.1:9000",
             "Light client",
-            false,
+            move || node_signal.get() == "http://127.0.0.1:9000",
             {
                 let node_signal = node_signal;
                 move || node_signal.set("http://127.0.0.1:9000".to_owned())
@@ -6032,7 +6032,7 @@ fn settings_page(
             "ckb.dev",
             "https://testnet.ckb.dev",
             "Testnet",
-            net_kind.get() == 0,
+            move || net_kind.get() == 0,
             move || pick_testnet(0),
         ))
         .child(
@@ -6192,9 +6192,11 @@ fn radio_row(
     label: &'static str,
     url: &'static str,
     kind: &'static str,
-    active: bool,
+    active: impl IntoReactive<bool> + 'static,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
+    let active = active.into_reactive();
+    let active_for_indicator = active.clone();
     button()
         .w_full()
         .px(px(12.0))
@@ -6208,12 +6210,19 @@ fn radio_row(
                 .flex_row()
                 .gap(px(10.0))
                 .items_center()
-                .child(radio_indicator(active))
+                .child(
+                    when(move || active_for_indicator.get(), move || radio_indicator(true))
+                        .otherwise(move || radio_indicator(false)),
+                )
                 .child(
                     text(format!("{label} ({url})"))
                         .text_size(px(14.0))
                         .text_color(move || {
-                            if active { theme().primary } else { theme().foreground }
+                            if active.get() {
+                                theme().primary
+                            } else {
+                                theme().foreground
+                            }
                         }),
                 )
                 .child(type_pill(kind)),
