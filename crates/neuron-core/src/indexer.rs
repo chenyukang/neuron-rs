@@ -250,6 +250,10 @@ pub struct DaoPositions {
 pub struct AddressHistoryEntry {
     pub tx_hash: H256,
     pub block_number: u64,
+    /// Block timestamp in milliseconds since the Unix epoch; 0 when the node
+    /// did not return the header.
+    #[serde(default)]
+    pub timestamp_ms: u64,
     pub input_indices: Vec<u32>,
     pub output_indices: Vec<u32>,
 }
@@ -605,6 +609,23 @@ impl IndexerAddressSource {
         if canonical_hash.as_ref() != Some(&before.block_hash) {
             return Err(IndexerError::HistorySnapshotInvalidated);
         }
+        let mut timestamps: HashMap<u64, u64> = HashMap::new();
+        for entry in &mut entries {
+            if let Some(timestamp) = timestamps.get(&entry.block_number) {
+                entry.timestamp_ms = *timestamp;
+                continue;
+            }
+            // The timestamp is cosmetic: a node that cannot serve the header
+            // still yields the grouped history with a zero timestamp.
+            let timestamp = self
+                .node
+                .get_header_by_number(entry.block_number.into())
+                .ok()
+                .flatten()
+                .map_or(0, |header| header.inner.timestamp.value());
+            timestamps.insert(entry.block_number, timestamp);
+            entry.timestamp_ms = timestamp;
+        }
         Ok(AddressHistory {
             entries,
             indexer_tip: before.block_number.value(),
@@ -834,6 +855,7 @@ fn grouped_history_entry(transaction: Tx) -> Result<AddressHistoryEntry, Indexer
     Ok(AddressHistoryEntry {
         tx_hash: transaction.tx_hash,
         block_number: transaction.block_number.value(),
+        timestamp_ms: 0,
         input_indices,
         output_indices,
     })
@@ -1182,6 +1204,7 @@ mod tests {
             AddressHistoryEntry {
                 tx_hash: H256::from_str(MAINNET_GENESIS.trim_start_matches("0x")).unwrap(),
                 block_number: 10,
+                timestamp_ms: 0,
                 input_indices: vec![2],
                 output_indices: vec![3, 4],
             }
@@ -1226,6 +1249,7 @@ mod tests {
         let entry = AddressHistoryEntry {
             tx_hash: tx.hash.clone(),
             block_number: 1,
+            timestamp_ms: 0,
             input_indices: vec![0],
             output_indices: vec![0],
         };

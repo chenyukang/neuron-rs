@@ -510,6 +510,47 @@ struct TxRow {
     block: u64,
     inputs: usize,
     outputs: usize,
+    timestamp_ms: u64,
+}
+
+impl TxRow {
+    fn kind(&self) -> &'static str {
+        match (self.inputs > 0, self.outputs > 0) {
+            (true, true) => "Self",
+            (true, false) => "Send",
+            (false, true) => "Receive",
+            (false, false) => "Unknown",
+        }
+    }
+}
+
+/// `YYYY-MM-DD HH:MM` in UTC from milliseconds since the Unix epoch.
+fn format_timestamp(ms: u64) -> String {
+    if ms == 0 {
+        return "—".to_owned();
+    }
+    let seconds = ms / 1000;
+    let days = (seconds / 86_400) as i64;
+    let rest = seconds % 86_400;
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02}",
+        rest / 3600,
+        (rest % 3600) / 60
+    )
+}
+
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
 /// One recognized token row.
@@ -766,6 +807,7 @@ pub fn Shell() -> impl IntoElement {
                                 block: entry.block_number,
                                 inputs: entry.input_indices.len(),
                                 outputs: entry.output_indices.len(),
+                                timestamp_ms: entry.timestamp_ms,
                             })
                             .collect::<Vec<_>>(),
                     );
@@ -3804,8 +3846,8 @@ fn overview(
                 .py(px(5.0))
                 .border_b_1()
                 .border_color(move || theme().border)
-                .child(view().w(px(120.0)).child(mono(format!("block {}", row.block))))
-                .child(view().w(px(120.0)).child(mono("Transaction")))
+                .child(view().w(px(150.0)).child(mono(format_timestamp(row.timestamp_ms))))
+                .child(view().w(px(120.0)).child(mono(row.kind())))
                 .child(view().flex_1().child(mono("CKB")))
                 .child(
                     view()
@@ -3971,7 +4013,7 @@ fn overview(
                         .pb(px(4.0))
                         .border_b_1()
                         .border_color(move || theme().border)
-                        .child(view().w(px(120.0)).child(muted("Date")))
+                        .child(view().w(px(150.0)).child(muted("Date")))
                         .child(view().w(px(120.0)).child(muted("Type")))
                         .child(view().flex_1().child(muted("Asset")))
                         .child(view().w(px(110.0)).child(muted("Status")))
@@ -4977,7 +5019,12 @@ fn history_page(
                 .border_color(move || theme().border)
                 .child(body("Transaction detail"))
                 .child(mono(row.hash.clone()))
-                .child(mono(format!("block {}", row.block)))
+                .child(mono(format!(
+                    "{} · block {} · {}",
+                    format_timestamp(row.timestamp_ms),
+                    row.block,
+                    row.kind()
+                )))
                 .child(mono(format!(
                     "{} inputs · {} outputs",
                     row.inputs, row.outputs
@@ -5742,6 +5789,28 @@ mod tests {
     fn short_middle_keeps_both_ends() {
         assert_eq!(short("ckt1abcdefghijklmnop", 6, 4), "ckt1ab…mnop");
         assert_eq!(short("ckt1", 6, 4), "ckt1");
+    }
+
+    #[test]
+    fn timestamps_format_in_utc() {
+        assert_eq!(format_timestamp(0), "—");
+        assert_eq!(format_timestamp(1_000), "1970-01-01 00:00");
+        assert_eq!(format_timestamp(1_700_000_000_000), "2023-11-14 22:13");
+        assert_eq!(format_timestamp(1_735_689_600_000), "2025-01-01 00:00");
+    }
+
+    #[test]
+    fn transaction_kind_follows_its_sides() {
+        let row = |inputs, outputs| TxRow {
+            hash: String::new(),
+            block: 0,
+            inputs,
+            outputs,
+            timestamp_ms: 0,
+        };
+        assert_eq!(row(1, 0).kind(), "Send");
+        assert_eq!(row(0, 1).kind(), "Receive");
+        assert_eq!(row(1, 1).kind(), "Self");
     }
 }
 

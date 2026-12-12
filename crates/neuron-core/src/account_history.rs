@@ -91,6 +91,7 @@ mod tests {
         AddressHistoryEntry {
             tx_hash: H256::from([hash_byte; 32]),
             block_number: block,
+            timestamp_ms: 0,
             input_indices: inputs.to_vec(),
             output_indices: outputs.to_vec(),
         }
