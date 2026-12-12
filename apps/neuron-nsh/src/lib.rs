@@ -635,7 +635,11 @@ fn format_token_amount(amount: &str, type_args: &str, metas: &[TokenMeta]) -> St
     let Ok(units) = amount.parse::<u128>() else {
         return amount.to_owned();
     };
-    match metas.iter().find(|meta| meta.type_args == type_args) {
+    let key = type_args.trim_start_matches("0x");
+    match metas
+        .iter()
+        .find(|meta| meta.type_args.trim_start_matches("0x") == key)
+    {
         Some(meta) => {
             let scale = 10u128.pow(u32::from(meta.decimals.min(38)));
             let whole = units / scale;
@@ -4014,6 +4018,7 @@ pub fn Shell() -> impl IntoElement {
                                 load_account_assets.clone(),
                                 load_acp.clone(),
                                 move || page.set(TOKENS_PAGE),
+                                token_metas,
                             )
                         }))
                         .child(when(move || page.get() == 2, move || dao_page(
@@ -4999,6 +5004,7 @@ fn assets_page(
     load_account_assets: impl Fn() + Clone + 'static,
     load_acp: impl Fn() + Clone + 'static,
     open_tokens: impl Fn() + 'static,
+    metas: Signal<Vec<TokenMeta>>,
 ) -> View {
     let make_acp = plan_acp.clone();
     let deposit_acp = plan_acp.clone();
@@ -5012,10 +5018,10 @@ fn assets_page(
             .flex_row()
             .gap(px(8.0))
             .items_center()
-            .child(mono(row.kind))
-            .child(mono(row.amount))
+            .child(mono(row.kind.clone()))
+            .child(mono(format_token_amount(&row.amount, &row.type_args, &metas.get())))
             .child(muted(format!("{} cells", row.cells)))
-            .child(muted(row.type_args))
+            .child(muted(short(&row.type_args, 18, 8)))
             .into_element()
     }));
     let cell_view = view().gap(px(4.0)).children(cells.get().into_iter().map(|row| {
@@ -5445,7 +5451,7 @@ fn tokens_page(
                     .child(mono(row.kind))
                     .child(mono(format_token_amount(
                         &row.amount,
-                        row.type_args.trim_start_matches("0x"),
+                        &row.type_args,
                         &metas.get(),
                     )))
                     .child(muted(format!("{} cells", row.cells)))
@@ -6623,9 +6629,13 @@ fn inventory_rows(
             },
             amount: token.amount.clone(),
             cells: token.live_cells,
-            type_args: format!("{:?}", token.type_script.args)
-                .trim_start_matches("0x")
-                .to_owned(),
+            type_args: token
+                .type_script
+                .args
+                .as_bytes()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect(),
         })
         .collect::<Vec<_>>();
     let cells = inventory
