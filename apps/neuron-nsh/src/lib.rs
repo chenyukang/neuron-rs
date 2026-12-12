@@ -3786,6 +3786,34 @@ pub fn Shell() -> impl IntoElement {
 }
 
 #[allow(clippy::too_many_arguments)]
+/// A QR code for `value`, drawn module by module on a canvas.
+fn qr_code(value: String) -> View {
+    view().w(px(144.0)).h(px(144.0)).child(
+        canvas(move || {
+            let mut painter = Painter::new().fill_color(color(theme().foreground));
+            let Ok(code) = qrcode::QrCode::new(value.as_bytes()) else {
+                return painter;
+            };
+            let width = code.width();
+            let colors = code.to_colors();
+            let scale = 144.0 / width as f32;
+            for y in 0..width {
+                for x in 0..width {
+                    if colors[y * width + x] == qrcode::types::Color::Dark {
+                        let rect = nsh_core::Bounds::new(
+                            point(px(x as f32 * scale), px(y as f32 * scale)),
+                            size(px(scale), px(scale)),
+                        );
+                        painter = painter.begin_path().rect(rect).fill();
+                    }
+                }
+            }
+            painter
+        })
+        .size_full(),
+    )
+}
+
 /// An outline eye drawn with the canvas API (an emoji rendered in colour and
 /// did not match the rest of the chrome).
 fn eye_icon() -> View {
@@ -3984,6 +4012,7 @@ fn overview(
             card()
                 .child(body("Receive"))
                 .child(muted("Share this address only after confirming the network and account."))
+                .child(qr_code(address.get()))
                 .child(mono(move || address.get()))
                 .child(muted(move || {
                     let next = next_receive_address.get();
