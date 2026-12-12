@@ -289,7 +289,10 @@ fn mono(content: impl IntoReactive<SharedString>) -> Text {
         .text_color(move || theme().foreground)
 }
 
-fn primary_button(label: &'static str, action: impl Fn() + 'static) -> impl IntoElement {
+fn primary_button(
+    label: impl IntoReactive<SharedString>,
+    action: impl Fn() + 'static,
+) -> impl IntoElement {
     button()
         .items_center()
         .justify_center()
@@ -299,11 +302,16 @@ fn primary_button(label: &'static str, action: impl Fn() + 'static) -> impl Into
         .bg(move || theme().primary)
         .on_press(action)
         .child(
-            body(label).text_color(move || theme().primary_foreground),
+            text(label)
+                .text_size(px(13.0))
+                .text_color(move || theme().primary_foreground),
         )
 }
 
-fn secondary_button(label: &'static str, action: impl Fn() + 'static) -> impl IntoElement {
+fn secondary_button(
+    label: impl IntoReactive<SharedString>,
+    action: impl Fn() + 'static,
+) -> impl IntoElement {
     button()
         .items_center()
         .justify_center()
@@ -314,7 +322,7 @@ fn secondary_button(label: &'static str, action: impl Fn() + 'static) -> impl In
         .border_1()
         .border_color(move || theme().border)
         .on_press(action)
-        .child(body(label))
+        .child(text(label).text_size(px(13.0)).text_color(move || theme().foreground))
 }
 
 fn card() -> View {
@@ -5459,27 +5467,27 @@ fn accounts_page(
 ) -> View {
     let load_button = load.clone();
     let scan_button = scan.clone();
-    let rows = view().gap(px(4.0)).children({
-        descriptors
-            .get()
-            .into_iter()
-            .enumerate()
-            .map(|(index, path)| {
-                let switch = switch.clone();
-                view()
-                    .flex_row()
-                    .gap(px(8.0))
-                    .items_center()
-                    .child(
-                        text(display_name(&wallet_names.get(), index, &path))
-                            .text_size(px(13.0))
-                            .text_color(move || theme().foreground),
-                    )
-                    .child(mono(short(&path, 20, 10)))
-                    .child(secondary_button("Switch", move || switch(index)))
-                    .into_element()
-            })
-    });
+    let rows = view().gap(px(4.0)).child(each(
+        descriptors,
+        |path: &String| path.clone(),
+        move |path: ReadSignal<String>, index: ReadSignal<usize>| {
+            let switch = switch.clone();
+            view()
+                .flex_row()
+                .gap(px(8.0))
+                .items_center()
+                .child(
+                    text(move || {
+                        let index = index.get();
+                        display_name(&wallet_names.get(), index, &path.get())
+                    })
+                    .text_size(px(13.0))
+                    .text_color(move || theme().foreground),
+                )
+                .child(mono(move || short(&path.get(), 20, 10)))
+                .child(secondary_button("Switch", move || switch(index.get())))
+        },
+    ));
     card()
         .child(body("Watch-only accounts"))
         .child(muted(move || format!("Selected descriptor: {}", descriptor_path.get())))
@@ -5764,31 +5772,45 @@ fn settings_page(
     let switch_list = switch_account.clone();
     let current = descriptor_path;
 
-    let wallets = view()
-        .gap(px(6.0))
-        .children(descriptors.get().into_iter().enumerate().map(|(index, path)| {
+    // Each row is reconciled against the descriptor list, so switching a
+    // wallet updates the check mark and the name in place instead of waiting
+    // for the next page rebuild.
+    let wallets = view().gap(px(6.0)).child(each(
+        descriptors,
+        |path: &String| path.clone(),
+        move |path: ReadSignal<String>, index: ReadSignal<usize>| {
             let switch = switch_list.clone();
-            let active = current.get() == path;
             view()
                 .flex_row()
                 .gap(px(8.0))
                 .items_center()
-                .child(radio_indicator(active))
+                .child(when(
+                    move || current.get() == path.get(),
+                    move || radio_indicator(true),
+                )
+                .otherwise(move || radio_indicator(false)))
                 .child(
                     button()
                         .px(px(2.0))
                         .py(px(2.0))
-                        .on_press(move || switch(index))
+                        .on_press(move || switch(index.get()))
                         .child(
-                            text(display_name(&wallet_names.get(), index, &path))
-                                .text_size(px(14.0))
-                                .text_color(move || {
-                                    if active { theme().primary } else { theme().foreground }
-                                }),
+                            text(move || {
+                                let index = index.get();
+                                display_name(&wallet_names.get(), index, &path.get())
+                            })
+                            .text_size(px(14.0))
+                            .text_color(move || {
+                                if current.get() == path.get() {
+                                    theme().primary
+                                } else {
+                                    theme().foreground
+                                }
+                            }),
                         ),
                 )
-                .into_element()
-        }))
+        },
+    ))
         .child(
             button()
                 .px(px(6.0))
