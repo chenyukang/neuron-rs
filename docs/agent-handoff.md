@@ -121,7 +121,7 @@ change output. The node validated both sUDT and xUDT partial spends live.
 ## Desktop client
 
 The GPUI desktop crate (`crates/neuron-desktop`) was removed from the workspace.
-The desktop client is `apps/neuron-nsh`, a standalone Native Shell app (its own
+The desktop client is `apps/neuron`, a standalone Native Shell app (its own
 Cargo workspace) that reimplements the wallet UI in Rust and covers the GPUI
 feature set: navigation, wallet wizard and imports, signing/broadcast for CKB,
 sUDT/xUDT, ACP, Cheque, and post-quantum transfers, asset protection and input

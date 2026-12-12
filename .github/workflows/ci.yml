@@ -27,8 +27,8 @@ jobs:
         if: matrix.os == 'macos-15'
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
-  nsh-app:
-    # The Native Shell app is a standalone crate (apps/neuron-nsh); it is built
+  app:
+    # The Native Shell app is a standalone crate (apps/neuron); it is built
     # on macOS only for now, with the AppKit backend.
     runs-on: macos-15
     env:
@@ -36,8 +36,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Test the nsh app
-        working-directory: apps/neuron-nsh
+        working-directory: apps/neuron
         run: cargo test --locked
       - name: Build the nsh app
-        working-directory: apps/neuron-nsh
+        working-directory: apps/neuron
         run: cargo build --locked

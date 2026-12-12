@@ -1,10 +1,10 @@
-# neuron-nsh
+# neuron
 
-A second desktop shell for the Neuron Rust wallet, written in Rust on
-[Native Shell](https://github.com/longbridge/nsh) instead of GPUI Kit.
+The Neuron wallet desktop app, written in Rust on
+[Native Shell](https://github.com/longbridge/nsh).
 
 This is an experiment on the `nsh-ui` branch. It is a standalone crate
-(`apps/neuron-nsh` has its own `[workspace]`) so the wallet workspace does not
+(`apps/neuron` has its own `[workspace]`) so the wallet workspace does not
 build Native Shell's dependency tree.
 
 ## What it does today
@@ -109,7 +109,7 @@ declares its windows, so `App` mounts the shell inside `window().id("main")`.
 ## Run
 
 ```sh
-cd apps/neuron-nsh
+cd apps/neuron
 NEURON_WATCH_DESCRIPTOR=/path/to/public-account.json \
 NEURON_NODE=https://testnet.ckb.dev \
 cargo run

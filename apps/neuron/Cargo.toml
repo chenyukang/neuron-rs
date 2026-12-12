@@ -1,6 +1,6 @@
 [package]
-name = "neuron-nsh"
-description = "Neuron Rust wallet UI on Native Shell (nsh)."
+name = "neuron"
+description = "Neuron wallet, written in Rust on Native Shell."
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
