@@ -638,6 +638,9 @@ pub fn Shell() -> impl IntoElement {
     let plan = signal(String::new());
     let history = signal(Vec::<TxRow>::new());
     let history_selected = signal(usize::MAX);
+    let history_page_no = signal(0usize);
+    let history_filter = signal(0usize);
+    let history_query = signal(String::new());
     let hide_balance = signal(false);
     let add_menu_open = signal(false);
     let receive_open = signal(false);
@@ -799,7 +802,7 @@ pub fn Shell() -> impl IntoElement {
         spawn(async move {
             let joined = blocking(move || {
                 let source = IndexerAddressSource::connect(&url, network(), 10)?;
-                source.address_history(&watch, 20)
+                source.address_history(&watch, 100)
             })
             .await;
             let result = match joined {
@@ -813,7 +816,7 @@ pub fn Shell() -> impl IntoElement {
                         entries
                             .entries
                             .iter()
-                            .take(20)
+                            .take(100)
                             .map(|entry| TxRow {
                                 hash: format!("{:#x}", entry.tx_hash),
                                 block: entry.block_number,
@@ -3651,6 +3654,9 @@ pub fn Shell() -> impl IntoElement {
                         .child(when(move || page.get() == 1, move || history_page(
                             history,
                             history_selected,
+                            history_page_no,
+                            history_filter,
+                            history_query,
                             account_history_rows,
                             journal_rows,
                             load_journal.clone(),
@@ -5055,6 +5061,9 @@ fn accounts_page(
 fn history_page(
     history: Signal<Vec<TxRow>>,
     selected: Signal<usize>,
+    page_no: Signal<usize>,
+    filter: Signal<usize>,
+    query: Signal<String>,
     account_history_rows: Signal<Vec<String>>,
     journal_rows: Signal<Vec<String>>,
     load_journal: impl Fn() + Clone + 'static,
@@ -5092,10 +5101,29 @@ fn history_page(
         }
     };
     let list = move || {
-        let rows = history.get();
+        let keyword = query.get().trim().to_ascii_lowercase();
+        let filtered = history
+            .get()
+            .into_iter()
+            .filter(|row| {
+                (match filter.get() {
+                    1 => row.kind() == "Send",
+                    2 => row.kind() == "Receive",
+                    _ => true,
+                }) && (keyword.is_empty() || row.hash.to_ascii_lowercase().contains(&keyword))
+            })
+            .collect::<Vec<_>>();
+        let per_page = 10usize;
+        let pages = filtered.len().div_ceil(per_page).max(1);
+        let current = page_no.get().min(pages - 1);
+        let rows = filtered
+            .into_iter()
+            .skip(current * per_page)
+            .take(per_page)
+            .collect::<Vec<_>>();
         if rows.is_empty() {
             return view()
-                .child(muted("No committed transaction for this address yet."))
+                .child(muted("No committed transaction matches this filter."))
                 .into_element();
         }
         view().gap(px(2.0)).children(rows.iter().enumerate().map(|(index, row)| {
@@ -5124,8 +5152,31 @@ fn history_page(
         .child(
             card()
                 .child(body("Committed history"))
-                .child(muted("Through a recorded canonical block; at most 20 rows here."))
+                .child(muted("Through a recorded canonical block; the newest 100 rows are fetched."))
+                .child(
+                    view()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .items_center()
+                        .child(tab_pill("All", 0usize, filter))
+                        .child(tab_pill("Send", 1usize, filter))
+                        .child(tab_pill("Receive", 2usize, filter))
+                        .child(view().w(px(220.0)).child(field(query, "Search hash"))),
+                )
                 .child(list())
+                .child(
+                    view()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .items_center()
+                        .child(secondary_button("Previous", move || {
+                            page_no.set(page_no.get().saturating_sub(1))
+                        }))
+                        .child(secondary_button("Next", move || {
+                            page_no.set(page_no.get() + 1)
+                        }))
+                        .child(muted(move || format!("Page {}", page_no.get() + 1))),
+                )
         )
         .child(
             card()
