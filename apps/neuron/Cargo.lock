@@ -3410,6 +3410,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "neuron"
+version = "0.1.0"
+dependencies = [
+ "ckb-jsonrpc-types",
+ "ckb-sdk",
+ "ckb-types",
+ "dirs",
+ "neuron-core",
+ "neuron-journal",
+ "neuron-vault",
+ "nsh-base",
+ "nsh-core",
+ "nsh-platform-macos",
+ "qrcode",
+ "serde",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
 name = "neuron-core"
 version = "0.1.0"
 dependencies = [
@@ -3439,26 +3459,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
-]
-
-[[package]]
-name = "neuron-nsh"
-version = "0.1.0"
-dependencies = [
- "ckb-jsonrpc-types",
- "ckb-sdk",
- "ckb-types",
- "dirs",
- "neuron-core",
- "neuron-journal",
- "neuron-vault",
- "nsh-base",
- "nsh-core",
- "nsh-platform-macos",
- "qrcode",
- "serde",
- "serde_json",
- "zeroize",
 ]
 
 [[package]]
