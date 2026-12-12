@@ -500,6 +500,47 @@ struct SavedSettings {
     /// Display names for saved descriptors, keyed by path.
     #[serde(default)]
     names: Vec<(String, String)>,
+    /// Local token labels (sUDT/xUDT symbol and decimals), keyed by type args.
+    #[serde(default)]
+    tokens: Vec<TokenMeta>,
+    #[serde(default)]
+    keep_awake: bool,
+    #[serde(default = "default_language")]
+    language: String,
+}
+
+fn default_language() -> String {
+    "en-US".to_owned()
+}
+
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct TokenMeta {
+    type_args: String,
+    symbol: String,
+    decimals: u8,
+}
+
+/// `amount` units with `decimals`, plus the token's symbol when known.
+fn format_token_amount(amount: &str, type_args: &str, metas: &[TokenMeta]) -> String {
+    let Ok(units) = amount.parse::<u128>() else {
+        return amount.to_owned();
+    };
+    match metas.iter().find(|meta| meta.type_args == type_args) {
+        Some(meta) => {
+            let scale = 10u128.pow(u32::from(meta.decimals.min(38)));
+            let whole = units / scale;
+            let mut fraction = format!("{:0width$}", units % scale, width = meta.decimals as usize);
+            while fraction.len() > 2 && fraction.ends_with('0') {
+                fraction.pop();
+            }
+            if meta.decimals == 0 {
+                format!("{whole} {}", meta.symbol)
+            } else {
+                format!("{whole}.{fraction} {}", meta.symbol)
+            }
+        }
+        None => group_units(amount),
+    }
 }
 
 /// One live cell row shown in the assets table.
@@ -666,6 +707,14 @@ pub fn Shell() -> impl IntoElement {
     let wallet_confirm = signal(String::new());
     let journal_rows = signal(Vec::<String>::new());
     let wallet_names = signal(saved.names.clone());
+    let token_metas = signal(saved.tokens.clone());
+    let keep_awake = signal(saved.keep_awake);
+    let language = signal(saved.language.clone());
+    let awake_process = stored(Option::<std::process::Child>::None);
+    let rename_input = signal(String::new());
+    let token_args_input = signal(String::new());
+    let token_symbol_input = signal(String::new());
+    let token_decimals_input = signal(String::new());
     let descriptors = signal(if saved.descriptors.is_empty() {
         vec![descriptor_path.get()]
     } else {
@@ -1095,6 +1144,9 @@ pub fn Shell() -> impl IntoElement {
                                 descriptors: paths,
                                 descriptor_index: index,
                                 names,
+                                tokens: token_metas.get(),
+                                keep_awake: keep_awake.get(),
+                                language: language.get(),
                             });
                             seed_phrase.replace(String::new());
                             seed_words.set(Vec::new());
@@ -1121,6 +1173,9 @@ pub fn Shell() -> impl IntoElement {
             descriptors: descriptors.get(),
             descriptor_index: descriptor_index.get(),
             names: wallet_names.get(),
+            tokens: token_metas.get(),
+            keep_awake: keep_awake.get(),
+            language: language.get(),
         };
         match save_settings(&settings) {
             Ok(()) => status.set("Settings saved.".to_owned()),
@@ -1212,6 +1267,9 @@ pub fn Shell() -> impl IntoElement {
             descriptors: descriptors.get(),
             descriptor_index: descriptor_index.get(),
             names: wallet_names.get(),
+            tokens: token_metas.get(),
+            keep_awake: keep_awake.get(),
+            language: language.get(),
         };
         let _ = save_settings(&settings);
     };
@@ -1711,6 +1769,9 @@ pub fn Shell() -> impl IntoElement {
                     descriptors: paths,
                     descriptor_index: index,
                     names,
+                    tokens: token_metas.get(),
+                    keep_awake: keep_awake.get(),
+                    language: language.get(),
                 });
                 page.set(0);
                 status.set(format!("{name} imported at {}. Back up the vault file and its password.", path.display()));
@@ -3291,6 +3352,9 @@ pub fn Shell() -> impl IntoElement {
             descriptors: descriptors.get(),
             descriptor_index: descriptor_index.get(),
             names: wallet_names.get(),
+            tokens: token_metas.get(),
+            keep_awake: keep_awake.get(),
+            language: language.get(),
         };
         let _ = save_settings(&settings);
         status.set("Node URL reset to the testnet default.".to_owned());
@@ -3426,6 +3490,95 @@ pub fn Shell() -> impl IntoElement {
         plan.set(String::new());
         signed_hash.set(String::new());
         pending_plan.with(|slot| slot.take());
+    };
+
+    let toggle_keep_awake = move || {
+        let enable = !keep_awake.get();
+        keep_awake.set(enable);
+        if enable {
+            match std::process::Command::new("caffeinate").args(["-d", "-i"]).spawn() {
+                Ok(child) => {
+                    awake_process.replace(Some(child));
+                    status.set("Screen-awake assertion on while this preview runs.".to_owned());
+                }
+                Err(error) => status.set(format!("Could not keep the screen awake: {error}")),
+            }
+        } else {
+            if let Some(mut child) = awake_process.with(|slot| slot.take()) {
+                let _ = child.kill();
+            }
+            status.set("Screen-awake assertion off.".to_owned());
+        }
+        let _ = save_settings(&SavedSettings {
+            node: Some(node.get()),
+            descriptor: Some(descriptor_path.get()),
+            descriptors: descriptors.get(),
+            descriptor_index: descriptor_index.get(),
+            names: wallet_names.get(),
+            tokens: token_metas.get(),
+            keep_awake: keep_awake.get(),
+            language: language.get(),
+        });
+    };
+
+    let rename_wallet = move || {
+        let name = rename_input.get().trim().to_owned();
+        if name.is_empty() || name.len() > 20 {
+            status.set("Choose a wallet name of at most 20 characters.".to_owned());
+            return;
+        }
+        let current = descriptor_path.get();
+        if current.is_empty() {
+            status.set("Select a wallet first.".to_owned());
+            return;
+        }
+        let mut names = wallet_names.get();
+        names.retain(|(path, _)| path != &current);
+        names.push((current.clone(), name.clone()));
+        wallet_names.set(names.clone());
+        rename_input.set(String::new());
+        let _ = save_settings(&SavedSettings {
+            node: Some(node.get()),
+            descriptor: Some(current),
+            descriptors: descriptors.get(),
+            descriptor_index: descriptor_index.get(),
+            names,
+            tokens: token_metas.get(),
+            keep_awake: keep_awake.get(),
+            language: language.get(),
+        });
+        status.set(format!("Wallet renamed to {name}."));
+    };
+
+    let add_token_meta = move || {
+        let args = token_args_input.get().trim().trim_start_matches("0x").to_ascii_lowercase();
+        let symbol = token_symbol_input.get().trim().to_owned();
+        let Ok(decimals) = token_decimals_input.get().trim().parse::<u8>() else {
+            status.set("Token decimals must be a whole number from 0 to 38.".to_owned());
+            return;
+        };
+        if args.is_empty() || symbol.is_empty() || decimals > 38 {
+            status.set("Enter the type args, a symbol, and decimals 0–38.".to_owned());
+            return;
+        }
+        let mut metas = token_metas.get();
+        metas.retain(|meta| meta.type_args != args);
+        metas.push(TokenMeta { type_args: args, symbol: symbol.clone(), decimals });
+        token_metas.set(metas.clone());
+        token_args_input.set(String::new());
+        token_symbol_input.set(String::new());
+        token_decimals_input.set(String::new());
+        let _ = save_settings(&SavedSettings {
+            node: Some(node.get()),
+            descriptor: Some(descriptor_path.get()),
+            descriptors: descriptors.get(),
+            descriptor_index: descriptor_index.get(),
+            names: wallet_names.get(),
+            tokens: metas,
+            keep_awake: keep_awake.get(),
+            language: language.get(),
+        });
+        status.set(format!("Saved token metadata for {symbol}."));
     };
 
     let manage_accounts = move || page.set(ACCOUNTS_PAGE);
@@ -3594,7 +3747,7 @@ pub fn Shell() -> impl IntoElement {
                         )))
                         .child(when(move || page.get() == TOKENS_PAGE, move || {
                             let load = tokens_load.clone();
-                            tokens_page(token_rows, load)
+                            tokens_page(token_rows, token_metas, load)
                         }))
                         .child(when(move || page.get() == 4, move || {
                             let load = assets_load.clone();
@@ -3695,6 +3848,17 @@ pub fn Shell() -> impl IntoElement {
                             refresh_journal.clone(),
                             node,
                             reset_node.clone(),
+                            keep_awake,
+                            toggle_keep_awake.clone(),
+                            language,
+                            rename_input,
+                            rename_wallet.clone(),
+                            token_metas,
+                            token_args_input,
+                            token_symbol_input,
+                            token_decimals_input,
+                            add_token_meta.clone(),
+                            status,
                         )))
                         .child(when(move || page.get() == ACCOUNTS_PAGE, move || {
                             let load = load_descriptor.clone();
@@ -4968,6 +5132,7 @@ fn import_page(
 
 fn tokens_page(
     tokens: Signal<Vec<TokenRow>>,
+    metas: Signal<Vec<TokenMeta>>,
     load: std::rc::Rc<dyn Fn()>,
 ) -> View {
     card()
@@ -4983,9 +5148,13 @@ fn tokens_page(
                     .gap(px(8.0))
                     .items_center()
                     .child(mono(row.kind))
-                    .child(mono(row.amount))
+                    .child(mono(format_token_amount(
+                        &row.amount,
+                        row.type_args.trim_start_matches("0x"),
+                        &metas.get(),
+                    )))
                     .child(muted(format!("{} cells", row.cells)))
-                    .child(muted(row.type_args))
+                    .child(muted(short(&row.type_args, 18, 8)))
                     .into_element()
             })),
         )
@@ -5287,6 +5456,17 @@ fn settings_page(
     refresh_journal: impl Fn() + 'static,
     node_signal: Signal<String>,
     reset_node: impl Fn() + 'static,
+    keep_awake: Signal<bool>,
+    toggle_keep_awake: impl Fn() + 'static,
+    language: Signal<String>,
+    rename_input: Signal<String>,
+    rename_wallet: impl Fn() + 'static,
+    token_metas: Signal<Vec<TokenMeta>>,
+    token_args_input: Signal<String>,
+    token_symbol_input: Signal<String>,
+    token_decimals_input: Signal<String>,
+    add_token_meta: impl Fn() + 'static,
+    status: Signal<String>,
 ) -> View {
     let menu = add_menu_open;
     let create = create_wallet.clone();
@@ -5379,13 +5559,46 @@ fn settings_page(
         .items_start()
         .child(settings_tile(
             "Version",
-            view().child(
-                muted(format!("v{} · development preview", env!("CARGO_PKG_VERSION"))),
-            ),
+            view()
+                .gap(px(4.0))
+                .child(muted(format!("v{} · development preview", env!("CARGO_PKG_VERSION"))))
+                .child(secondary_button("Check for Updates", move || {
+                    status.set(
+                        "This preview is built from source and has no update channel.".to_owned(),
+                    );
+                })),
         ))
         .child(settings_tile(
             "Language",
-            view().child(muted("English (United States)")),
+            view()
+                .gap(px(4.0))
+                .child(muted(move || {
+                    format!("English (United States) · {}", language.get())
+                }))
+                .child(secondary_button("Change", move || {
+                    status.set("Only English ships today.".to_owned());
+                })),
+        ))
+        .child(settings_tile(
+            "Keep the screen awake during synchronization",
+            view()
+                .gap(px(4.0))
+                .child(muted(move || {
+                    if keep_awake.get() { "On" } else { "Off" }.to_owned()
+                }))
+                .child(secondary_button("Toggle", toggle_keep_awake)),
+        ))
+        .child(settings_tile(
+            "Lock window password",
+            view()
+                .gap(px(4.0))
+                .child(muted("Not implemented in this preview"))
+                .child(secondary_button("Set lock window password", move || {
+                    status.set(
+                        "The window lock needs a reviewed password design; it is not implemented."
+                            .to_owned(),
+                    );
+                })),
         ))
         .child(settings_tile(
             "Appearance",
@@ -5524,6 +5737,47 @@ fn settings_page(
         .child(settings_row("General", general))
         .child(settings_divider())
         .child(settings_row("Network", network))
+        .child(settings_divider())
+        .child(settings_row(
+            "Rename",
+            view()
+                .gap(px(8.0))
+                .child(muted("Rename the selected wallet; the new name is stored locally."))
+                .child(
+                    view()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .child(view().w(px(220.0)).child(field(rename_input, "New wallet name")))
+                        .child(primary_button("Rename", rename_wallet)),
+                ),
+        ))
+        .child(settings_divider())
+        .child(settings_row(
+            "Tokens",
+            view()
+                .gap(px(8.0))
+                .child(muted(
+                    "Local symbol and decimals for a token type. Amounts show with the symbol where this is saved.",
+                ))
+                .child(
+                    view()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .child(view().w(px(360.0)).child(field(token_args_input, "Type args in hex")))
+                        .child(view().w(px(140.0)).child(field(token_symbol_input, "Symbol")))
+                        .child(view().w(px(120.0)).child(field(token_decimals_input, "Decimals")))
+                        .child(primary_button("Save token", add_token_meta)),
+                )
+                .child(
+                    view().gap(px(2.0)).children(token_metas.get().into_iter().map(|meta| {
+                        mono(format!(
+                            "{} · {} decimals · 0x{}",
+                            meta.symbol, meta.decimals, meta.type_args
+                        ))
+                        .into_element()
+                    })),
+                ),
+        ))
         .child(settings_divider())
         .child(settings_row("Data", data))
         .child(settings_divider())
@@ -5908,6 +6162,20 @@ mod tests {
     }
 
     #[test]
+    fn token_amounts_use_saved_symbol_and_decimals() {
+        let metas = vec![TokenMeta {
+            type_args: "ab".repeat(32),
+            symbol: "RUSD".to_owned(),
+            decimals: 2,
+        }];
+        assert_eq!(
+            format_token_amount("12345", &"ab".repeat(32), &metas),
+            "123.45 RUSD"
+        );
+        assert_eq!(format_token_amount("12345", "cd", &metas), "12,345");
+    }
+
+    #[test]
     fn transaction_kind_follows_its_sides() {
         let row = |inputs, outputs| TxRow {
             hash: String::new(),
@@ -6015,7 +6283,9 @@ fn inventory_rows(
             },
             amount: token.amount.clone(),
             cells: token.live_cells,
-            type_args: short(&format!("{:?}", token.type_script.args), 18, 8),
+            type_args: format!("{:?}", token.type_script.args)
+                .trim_start_matches("0x")
+                .to_owned(),
         })
         .collect::<Vec<_>>();
     let cells = inventory
