@@ -52,6 +52,114 @@ fn in_nav(page: usize) -> bool {
     page < 6
 }
 
+/// Simplified Chinese for the chrome and the main labels. Keys are the
+/// English source strings, so a missing entry falls back to English instead of
+/// showing a blank or a key.
+const ZH: &[(&str, &str)] = &[
+    ("Overview", "总览"),
+    ("History", "交易记录"),
+    ("Nervos DAO", "Nervos DAO"),
+    ("Settings", "设置"),
+    ("Special Assets", "特殊资产"),
+    ("sUDT", "sUDT"),
+    ("Send", "发送"),
+    ("Receive", "接收"),
+    ("Refresh", "刷新"),
+    ("Back", "返回"),
+    ("Create a Wallet", "创建钱包"),
+    ("Accounts", "账户"),
+    ("Import a Wallet", "导入钱包"),
+    ("Messages", "消息"),
+    ("Post-quantum", "抗量子"),
+    ("Offline packages", "离线包"),
+    ("sUDT accounts", "sUDT 账户"),
+    ("Wallet", "钱包"),
+    ("Balance", "余额"),
+    ("Recent Activities", "最近活动"),
+    ("Date", "日期"),
+    ("Type", "类型"),
+    ("Asset", "资产"),
+    ("Status", "状态"),
+    ("Transaction", "交易"),
+    ("No Recent Activities", "暂无最近活动"),
+    ("Committed", "已确认"),
+    ("Locked Balance", "锁定余额"),
+    ("Send to", "发送到"),
+    ("Amount (CKB)", "金额（CKB）"),
+    ("Description", "备注"),
+    ("Transaction fee", "手续费"),
+    ("Price", "费率"),
+    ("Max", "最大"),
+    ("Reset", "重置"),
+    ("Review", "预览"),
+    ("Advanced send", "高级发送"),
+    ("Wallets", "钱包"),
+    ("General", "通用"),
+    ("Network", "网络"),
+    ("Data", "数据"),
+    ("Backup", "备份"),
+    ("Experimental", "实验功能"),
+    ("Rename", "重命名"),
+    ("Tokens", "代币"),
+    ("Version", "版本"),
+    ("Language", "语言"),
+    ("Appearance", "外观"),
+    ("Signing scope", "签名范围"),
+    ("Check for Updates", "检查更新"),
+    ("Change", "更改"),
+    ("Toggle", "切换"),
+    ("Lock window password", "锁屏密码"),
+    ("Keep the screen awake during synchronization", "同步时保持屏幕常亮"),
+    ("Testnet only", "仅测试网"),
+    ("Mainnet read-only", "主网只读"),
+    ("Save settings", "保存设置"),
+    ("Reset URL", "重置 URL"),
+    ("Read fee rates", "读取费率"),
+    ("Use baseline", "使用基线"),
+    ("Refresh journal", "刷新本地记录"),
+    ("Create a Wallet", "创建钱包"),
+    ("Manage accounts", "管理账户"),
+    ("Import a Wallet Seed or Keystore", "导入助记词或 Keystore"),
+    ("Create a New Wallet", "创建新钱包"),
+    ("Next", "下一步"),
+    ("Finish Create", "完成创建"),
+    ("Your new wallet seed has been generated", "新的钱包助记词已生成"),
+    ("Replenish your seed", "补全助记词"),
+    ("Copy address", "复制地址"),
+    ("Close", "关闭"),
+    ("Show / hide balance", "显示/隐藏余额"),
+    ("Check balance", "查询余额"),
+    ("Check history", "查询记录"),
+    ("Read assets", "读取资产"),
+    ("Account-wide", "账户级"),
+    ("Anyone-Can-Pay", "任何人可支付"),
+    ("Cheque (sUDT)", "支票（sUDT）"),
+    ("Live cells", "活跃 cell"),
+    ("Type args in hex", "类型参数（hex）"),
+    ("Receiver address", "收款地址"),
+    ("Token units", "代币数量"),
+    ("Sign / verify message", "签名 / 验签"),
+    ("Post-quantum account", "抗量子账户"),
+    ("Backup vault file", "备份 vault 文件"),
+    ("Backup password", "备份密码"),
+    ("Check backup", "校验备份"),
+];
+
+fn tr(language: &str, text: &'static str) -> &'static str {
+    if language.starts_with("zh") {
+        ZH.iter()
+            .find(|(english, _)| *english == text)
+            .map(|(_, chinese)| *chinese)
+            .unwrap_or(text)
+    } else {
+        text
+    }
+}
+
+fn localized(language: Signal<String>, text: &'static str) -> impl Fn() -> String + Copy {
+    move || tr(&language.get(), text).to_owned()
+}
+
 fn clear_signal(signal: &Signal<String>) {
     signal.set(String::new());
 }
@@ -282,7 +390,12 @@ fn rail_glyph(index: usize) -> &'static str {
     }
 }
 
-fn rail_item(page: Signal<usize>, index: usize, label: &'static str) -> impl IntoElement {
+fn rail_item(
+    page: Signal<usize>,
+    index: usize,
+    label: &'static str,
+    language: Signal<String>,
+) -> impl IntoElement {
     let selected = move || page.get() == index;
     button()
         .w_full()
@@ -308,9 +421,11 @@ fn rail_item(page: Signal<usize>, index: usize, label: &'static str) -> impl Int
                     }),
                 )
                 .child(
-                    text(label).text_size(px(14.0)).text_color(move || {
-                        if selected() { theme().card } else { RAIL_TEXT }
-                    }),
+                    text(localized(language, label))
+                        .text_size(px(14.0))
+                        .text_color(move || {
+                            if selected() { theme().card } else { RAIL_TEXT }
+                        }),
                 ),
         )
 }
@@ -323,10 +438,11 @@ fn sidebar(
     experimental_open: Signal<bool>,
     net_kind: Signal<usize>,
     wallet_names: Signal<Vec<(String, String)>>,
+    language: Signal<String>,
 ) -> View {
     let mut items: Vec<AnyElement> = Vec::new();
     for index in 0..4usize {
-        items.push(rail_item(page, index, PAGES[index]).into_element());
+        items.push(rail_item(page, index, PAGES[index], language).into_element());
     }
     let open = move || experimental_open.get();
     items.push(
@@ -359,7 +475,7 @@ fn sidebar(
                                     .text_color(move || RAIL_FAINT),
                             )
                             .child(
-                                text("Experimental")
+                                text(localized(language, "Experimental"))
                                     .text_size(px(14.0))
                                     .text_color(move || {
                                         if page.get() >= 4 {
@@ -382,11 +498,11 @@ fn sidebar(
         view()
             .gap(px(2.0))
             .pl(px(10.0))
-            .child(rail_item(page, 4, "Special Assets"))
-            .child(rail_item(page, 5, "sUDT"))
-            .child(rail_item(page, 10, "Messages"))
-            .child(rail_item(page, 11, "Post-quantum"))
-            .child(rail_item(page, 12, "Offline packages"))
+            .child(rail_item(page, 4, "Special Assets", language))
+            .child(rail_item(page, 5, "sUDT", language))
+            .child(rail_item(page, 10, "Messages", language))
+            .child(rail_item(page, 11, "Post-quantum", language))
+            .child(rail_item(page, 12, "Offline packages", language))
     }).into_element());
     view()
         .w(px(200.0))
@@ -3674,7 +3790,7 @@ pub fn Shell() -> impl IntoElement {
         .flex_1()
         .flex_row()
         .bg(move || theme().background)
-        .child(sidebar(page, address, descriptor_path, descriptors, experimental_open, net_kind, wallet_names))
+        .child(sidebar(page, address, descriptor_path, descriptors, experimental_open, net_kind, wallet_names, language))
         .child(
             view()
                 .flex_1()
@@ -3698,7 +3814,9 @@ pub fn Shell() -> impl IntoElement {
                                     move || secondary_button("Back", move || page.set(0)),
                                 ))
                                 .child(
-                                    text(move || page_title(page.get()).to_owned())
+                                    text(move || {
+                                        tr(&language.get(), page_title(page.get())).to_owned()
+                                    })
                                         .text_size(px(18.0))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(move || theme().foreground),
@@ -3781,6 +3899,7 @@ pub fn Shell() -> impl IntoElement {
                             next_receive_address,
                             wallet_names,
                             address_full,
+                            language,
                         )))
 
                         .child(when(move || page.get() == 6, move || send_page(
@@ -4110,12 +4229,13 @@ fn overview(
     next_receive_address: Signal<String>,
     _wallet_names: Signal<Vec<(String, String)>>,
     address_full: Signal<bool>,
+    language: Signal<String>,
 ) -> View {
     let activities = move || {
         let rows = history.get();
         if rows.is_empty() {
             return view()
-                .child(muted("No Recent Activities"))
+                .child(muted(localized(language, "No Recent Activities")))
                 .into_element();
         }
         view().gap(px(2.0)).children(rows.iter().take(8).enumerate().map(|(_position, row)| {
@@ -4159,7 +4279,9 @@ fn overview(
                                         .flex_row()
                                         .gap(px(8.0))
                                         .items_center()
-                                        .child(muted("Balance").text_size(px(15.0)))
+                                        .child(
+                                            text(localized(language, "Balance")).text_size(px(15.0)),
+                                        )
                                         .child(
                                             button()
                                                 .items_center()
@@ -4226,10 +4348,17 @@ fn overview(
                                                 .bg(move || theme().secondary)
                                                 .on_press(move || open_dao())
                                                 .child(body(move || {
-                                                    format!("Locked Balance : {} CKB  ›", locked.get())
+                                                    format!(
+                                                        "{} : {} CKB  ›",
+                                                        tr(&language.get(), "Locked Balance"),
+                                                        locked.get()
+                                                    )
                                                 })),
                                         )
-                                        .child(secondary_button("History", open_history)),
+                                        .child(secondary_button(
+                                            tr(&language.get(), "History"),
+                                            open_history,
+                                        )),
                                 ),
                         )
                         .child(
@@ -4246,7 +4375,9 @@ fn overview(
                                         .bg(move || theme().primary)
                                         .on_press(move || open_send())
                                         .child(
-                                            body("Send").text_color(move || theme().primary_foreground),
+                                            text(localized(language, "Send"))
+                                                .text_size(px(13.0))
+                                                .text_color(move || theme().primary_foreground),
                                         ),
                                 )
                                 .child(
@@ -4259,7 +4390,9 @@ fn overview(
                                         .bg(move || theme().primary)
                                         .on_press(move || receive_open.set(!receive_open.get()))
                                         .child(
-                                            body("Receive").text_color(move || theme().primary_foreground),
+                                            text(localized(language, "Receive"))
+                                                .text_size(px(13.0))
+                                                .text_color(move || theme().primary_foreground),
                                         ),
                                 ),
                         ),
@@ -4270,7 +4403,7 @@ fn overview(
                         .gap(px(8.0))
                         .items_center()
                         .child(mono(move || address.get()))
-                        .child(secondary_button("Refresh", refresh)),
+                        .child(secondary_button(tr(&language.get(), "Refresh"), refresh)),
                 ),
         )
         .child(when(move || receive_open.get(), move || {
@@ -4313,7 +4446,7 @@ fn overview(
         }))
         .child(
             card()
-                .child(body("Recent Activities"))
+                .child(body(localized(language, "Recent Activities")))
                 .child(
                     view()
                         .flex_row()
@@ -4321,11 +4454,11 @@ fn overview(
                         .pb(px(4.0))
                         .border_b_1()
                         .border_color(move || theme().border)
-                        .child(view().w(px(150.0)).child(muted("Date")))
-                        .child(view().w(px(120.0)).child(muted("Type")))
-                        .child(view().flex_1().child(muted("Asset")))
-                        .child(view().w(px(110.0)).child(muted("Status")))
-                        .child(view().w(px(130.0)).child(muted("Transaction"))),
+                        .child(view().w(px(150.0)).child(muted(localized(language, "Date"))))
+                        .child(view().w(px(120.0)).child(muted(localized(language, "Type"))))
+                        .child(view().flex_1().child(muted(localized(language, "Asset"))))
+                        .child(view().w(px(110.0)).child(muted(localized(language, "Status"))))
+                        .child(view().w(px(130.0)).child(muted(localized(language, "Transaction")))),
                 )
                 .child(activities()),
         )
@@ -5465,7 +5598,7 @@ fn history_page(
         )
 }
 
-fn settings_row(label: &'static str, content: View) -> View {
+fn settings_row(label: impl IntoReactive<SharedString>, content: View) -> View {
     view()
         .flex_row()
         .gap(px(16.0))
@@ -5489,7 +5622,7 @@ fn settings_divider() -> View {
     view().h(px(1.0)).w_full().bg(move || theme().border)
 }
 
-fn settings_tile(title: &'static str, content: View) -> View {
+fn settings_tile(title: impl IntoReactive<SharedString>, content: View) -> View {
     view()
         .w_full()
         .flex_row()
@@ -5516,7 +5649,7 @@ fn settings_page(
     _address: Signal<String>,
     wallet_names: Signal<Vec<(String, String)>>,
     create_wallet: impl Fn() + Clone + 'static,
-    save: impl Fn() + 'static,
+    save: impl Fn() + Clone + 'static,
     manage: impl Fn() + Clone + 'static,
     import_wallet: impl Fn() + Clone + 'static,
     switch_account: impl Fn(usize) + Clone + 'static,
@@ -5642,7 +5775,7 @@ fn settings_page(
         .w_full()
         .gap(px(8.0))
         .child(settings_tile(
-            "Version",
+            localized(language, "Version"),
             view()
                 .flex_row()
                 .gap(px(8.0))
@@ -5655,20 +5788,35 @@ fn settings_page(
                 })),
         ))
         .child(settings_tile(
-            "Language",
+            localized(language, "Language"),
             view()
                 .flex_row()
                 .gap(px(8.0))
                 .items_center()
                 .child(muted(move || {
-                    format!("English (United States) · {}", language.get())
+                    if language.get().starts_with("zh") {
+                        "简体中文".to_owned()
+                    } else {
+                        "English (United States)".to_owned()
+                    }
                 }))
-                .child(secondary_button("Change", move || {
-                    status.set("Only English ships today.".to_owned());
+                .child(secondary_button("English", {
+                    let save = save.clone();
+                    move || {
+                        language.set("en-US".to_owned());
+                        save();
+                    }
+                }))
+                .child(secondary_button("简体中文", {
+                    let save = save.clone();
+                    move || {
+                        language.set("zh-CN".to_owned());
+                        save();
+                    }
                 })),
         ))
         .child(settings_tile(
-            "Keep the screen awake during synchronization",
+            localized(language, "Keep the screen awake during synchronization"),
             view()
                 .flex_row()
                 .gap(px(8.0))
@@ -5679,7 +5827,7 @@ fn settings_page(
                 .child(secondary_button("Toggle", toggle_keep_awake)),
         ))
         .child(settings_tile(
-            "Lock window password",
+            localized(language, "Lock window password"),
             view()
                 .flex_row()
                 .gap(px(8.0))
@@ -5693,7 +5841,7 @@ fn settings_page(
                 })),
         ))
         .child(settings_tile(
-            "Appearance",
+            localized(language, "Appearance"),
             view().child(
                 button()
                     .items_center()
@@ -5716,9 +5864,13 @@ fn settings_page(
             ),
         ))
         .child(settings_tile(
-            "Signing scope",
+            localized(language, "Signing scope"),
             view().child(muted(move || {
-                if net_kind.get() == 1 { "Mainnet read-only" } else { "Testnet only" }.to_owned()
+                tr(
+                    &language.get(),
+                    if net_kind.get() == 1 { "Mainnet read-only" } else { "Testnet only" },
+                )
+                .to_owned()
             })),
         ));
     let _ = (&open_messages, &open_pq, &open_offline);
@@ -5825,11 +5977,11 @@ fn settings_page(
         .border_1()
         .border_color(move || theme().border)
         .px(px(20.0))
-        .child(settings_row("Wallets", wallets))
+        .child(settings_row(localized(language, "Wallets"), wallets))
         .child(settings_divider())
-        .child(settings_row("General", general))
+        .child(settings_row(localized(language, "General"), general))
         .child(settings_divider())
-        .child(settings_row("Network", network))
+        .child(settings_row(localized(language, "Network"), network))
         .child(settings_divider())
         .child(settings_row(
             "Rename",
@@ -5872,9 +6024,9 @@ fn settings_page(
                 ),
         ))
         .child(settings_divider())
-        .child(settings_row("Data", data))
+        .child(settings_row(localized(language, "Data"), data))
         .child(settings_divider())
-        .child(settings_row("Backup", backup))
+        .child(settings_row(localized(language, "Backup"), backup))
 }
 
 fn radio_indicator(active: bool) -> View {

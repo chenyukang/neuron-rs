@@ -57,6 +57,9 @@ build Native Shell's dependency tree.
   the derived ACP lock.
 - **Messages** (Settings → Sign / verify message) verifies Neuron personal
   messages and signs one with the selected account's vault.
+- Settings offers English and Simplified Chinese for the chrome, navigation,
+  Overview, and Settings labels; deeper hints and status messages are still
+  English only.
 - Settings also switches light/dark appearance and reads the node's fee
   baseline (node minimum and 21-block median), with one button to copy the
   baseline into the CKB send form.
