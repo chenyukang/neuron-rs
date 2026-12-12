@@ -38,12 +38,6 @@ fn set_network(kind: ckb_sdk::types::NetworkType) {
     NETWORK_KIND.store(value, std::sync::atomic::Ordering::Relaxed);
 }
 
-fn network_name() -> &'static str {
-    match network() {
-        ckb_sdk::types::NetworkType::Mainnet => "Mainnet",
-        _ => "Testnet",
-    }
-}
 
 fn signing_allowed() -> Result<(), String> {
     if network() == ckb_sdk::types::NetworkType::Testnet {
@@ -263,15 +257,6 @@ fn field(value: Signal<String>, placeholder: impl Into<String>) -> Input {
         .on_change(move |typed: &str| value.set(typed.to_owned()))
 }
 
-fn tile(label: &'static str, value: Signal<String>, unit: &'static str) -> View {
-    card()
-        .flex_1()
-        .gap(px(2.0))
-        .p(px(10.0))
-        .child(muted(label))
-        .child(mono(move || value.get()).text_size(px(15.0)))
-        .child(muted(unit))
-}
 
 const RAIL: AdaptiveColor = rail(0x22252a, 0x1b1d21);
 const RAIL_SELECTED: AdaptiveColor = rail(0x353a36, 0x3a3f3c);
@@ -1390,6 +1375,87 @@ pub fn Shell() -> impl IntoElement {
                     ));
                 }
                 Err(error) => status.set(format!("Could not scan the account: {error}")),
+            }
+        });
+    };
+
+    // One task per address change: balance, cells, tokens, and history in a
+    // single indexer session. Four separate tasks made a wallet switch issue
+    // four connections and re-render on each of their many signal writes.
+    let wallet_request = signal(0u64);
+    let refresh_wallet = move || {
+        let watch = address.get();
+        let url = node.get();
+        if watch.is_empty() {
+            return;
+        }
+        let request = wallet_request.get().wrapping_add(1);
+        wallet_request.set(request);
+        status.set("Loading the selected wallet…".to_owned());
+        spawn(async move {
+            let joined = blocking(move || {
+                let source = IndexerAddressSource::connect(&url, network(), 10)
+                    .map_err(|error| error.to_string())?;
+                let inventory = source
+                    .address_inventory(&watch, 1_000)
+                    .map_err(|error| error.to_string())?;
+                let history_report = source
+                    .address_history(&watch, 100)
+                    .map_err(|error| error.to_string())?;
+                let protected = neuron_journal::CellProtection::open_local()
+                    .and_then(|protection| protection.list("testnet"))
+                    .map_err(|error| error.to_string())?
+                    .into_iter()
+                    .map(|cell| (format!("{:#x}", cell.tx_hash), cell.index))
+                    .collect::<Vec<_>>();
+                Ok::<_, String>((inventory, history_report, protected))
+            })
+            .await;
+            if wallet_request.get() != request {
+                return;
+            }
+            let result = match joined {
+                Ok(inner) => inner,
+                Err(error) => Err(error.to_string()),
+            };
+            match result {
+                Ok((inventory, history_report, protected)) => {
+                    let balance = inventory.balance;
+                    total.set(dump_ckb(balance.total_shannons));
+                    plain.set(dump_ckb(balance.plain_shannons));
+                    dao_available.set(dump_ckb(balance.plain_shannons));
+                    dao_locked.set(dump_ckb(balance.dao_shannons));
+                    live_cells.set(balance.live_cells.to_string());
+                    tip.set(balance.indexer_tip.to_string());
+                    tokens.set(inventory.tokens.len().to_string());
+                    let (token_rows_value, cell_rows_value) =
+                        inventory_rows(&inventory, &protected);
+                    token_rows.set(token_rows_value);
+                    cell_rows.set(cell_rows_value);
+                    history.set(
+                        history_report
+                            .entries
+                            .iter()
+                            .take(100)
+                            .map(|entry| TxRow {
+                                hash: format!("{:#x}", entry.tx_hash),
+                                block: entry.block_number,
+                                inputs: entry.input_indices.len(),
+                                outputs: entry.output_indices.len(),
+                                timestamp_ms: entry.timestamp_ms,
+                            })
+                            .collect::<Vec<_>>(),
+                    );
+                    history_selected.set(usize::MAX);
+                    status.set(format!(
+                        "{} token types · {} live cells · {} transactions at indexer block {}.",
+                        inventory.tokens.len(),
+                        inventory.cells.len(),
+                        history_report.entries.len(),
+                        balance.indexer_tip
+                    ));
+                }
+                Err(error) => status.set(format!("Could not load the wallet: {error}")),
             }
         });
     };
@@ -3588,19 +3654,15 @@ pub fn Shell() -> impl IntoElement {
     // wallet) start on their own; only `address` is tracked so the effect does
     // not re-run on the status and busy writes the refresh makes.
     {
-        let refresh = refresh_balance.clone();
-        let load = load_assets.clone();
+        let refresh_wallet = refresh_wallet.clone();
         let sync = refresh_sync.clone();
-        let history = refresh_history.clone();
         effect(move || {
             let watch = address.get();
             let _node = node.get();
             untracked(|| {
                 sync();
                 if !watch.is_empty() {
-                    refresh();
-                    load();
-                    history();
+                    refresh_wallet();
                 }
             });
         });
@@ -4046,7 +4108,7 @@ fn overview(
     open_dao: impl Fn() + 'static,
     open_history: impl Fn() + 'static,
     next_receive_address: Signal<String>,
-    wallet_names: Signal<Vec<(String, String)>>,
+    _wallet_names: Signal<Vec<(String, String)>>,
     address_full: Signal<bool>,
 ) -> View {
     let activities = move || {
@@ -4056,7 +4118,7 @@ fn overview(
                 .child(muted("No Recent Activities"))
                 .into_element();
         }
-        view().gap(px(2.0)).children(rows.iter().take(8).enumerate().map(|(position, row)| {
+        view().gap(px(2.0)).children(rows.iter().take(8).enumerate().map(|(_position, row)| {
             view()
                 .flex_row()
                 .gap(px(8.0))
@@ -4244,7 +4306,7 @@ fn overview(
                         .flex_row()
                         .gap(px(8.0))
                         .child(secondary_button("Copy address", move || {
-                            set_clipboard_text(address.get());
+                            let _ = set_clipboard_text(address.get());
                         }))
                         .child(secondary_button("Close", move || receive_open.set(false))),
                 )
@@ -5451,7 +5513,7 @@ fn settings_page(
     node: Signal<String>,
     descriptor_path: Signal<String>,
     descriptors: Signal<Vec<String>>,
-    address: Signal<String>,
+    _address: Signal<String>,
     wallet_names: Signal<Vec<(String, String)>>,
     create_wallet: impl Fn() + Clone + 'static,
     save: impl Fn() + 'static,
@@ -5663,7 +5725,6 @@ fn settings_page(
 
     let pick_mainnet = select_network.clone();
     let pick_testnet = select_network.clone();
-    let pick_mainnet_local = select_network.clone();
     let network = view()
         .gap(px(6.0))
         .child(radio_row(
