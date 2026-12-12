@@ -176,6 +176,19 @@ fn full_address(address: &str) -> String {
     ckb_sdk::types::Address::new(parsed.network(), parsed.payload().clone(), false).to_string()
 }
 
+/// The first `Wallet N` no saved wallet uses, so a second wallet is
+/// `Wallet 2` instead of a count that grows with stale entries.
+fn next_wallet_name(names: &[(String, String)]) -> String {
+    let mut number = 1usize;
+    loop {
+        let candidate = format!("Wallet {number}");
+        if !names.iter().any(|(_, name)| name == &candidate) {
+            return candidate;
+        }
+        number += 1;
+    }
+}
+
 fn display_name(names: &[(String, String)], index: usize, path: &str) -> String {
     names
         .iter()
@@ -1193,7 +1206,7 @@ pub fn Shell() -> impl IntoElement {
         let blanks = seed_blanks.get();
         let typed = [word_a.get(), word_b.get(), word_c.get()];
         if verify_words(&phrase, &blanks, &typed) {
-            wallet_name.set(format!("Wallet {}", seed_words.get().len().max(1)));
+            wallet_name.set(next_wallet_name(&wallet_names.get()));
             wallet_password.set(String::new());
             wallet_confirm.set(String::new());
             wizard_step.set(3);
@@ -1944,7 +1957,7 @@ pub fn Shell() -> impl IntoElement {
             return;
         }
         let descriptor = AccountDescriptor::neuron(&account, DescriptorNetwork::Testnet);
-        let name = format!("Wallet {}", descriptors.get().len() + 1);
+        let name = next_wallet_name(&wallet_names.get());
         match store_wallet_descriptor(&descriptor, &path, &name) {
             Ok(descriptor_path_new) => {
                 if let Ok(new_address) = descriptor.primary_address_on(network()) {
