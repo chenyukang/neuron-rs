@@ -62,6 +62,17 @@ fn clear_signal(signal: &Signal<String>) {
     signal.set(String::new());
 }
 
+/// Re-encode an address in the legacy full format (the original wallet's
+/// address-format toggle).
+fn full_address(address: &str) -> String {
+    let Ok(parsed) =
+        <ckb_sdk::types::Address as std::str::FromStr>::from_str(address)
+    else {
+        return address.to_owned();
+    };
+    ckb_sdk::types::Address::new(parsed.network(), parsed.payload().clone(), false).to_string()
+}
+
 fn display_name(names: &[(String, String)], index: usize, path: &str) -> String {
     names
         .iter()
@@ -630,6 +641,7 @@ pub fn Shell() -> impl IntoElement {
     let hide_balance = signal(false);
     let add_menu_open = signal(false);
     let receive_open = signal(false);
+    let address_full = signal(false);
     let experimental_open = signal(false);
     let advanced_open = signal(false);
     let add_network_open = signal(false);
@@ -3550,6 +3562,7 @@ pub fn Shell() -> impl IntoElement {
                             move || page.set(1),
                             next_receive_address,
                             wallet_names,
+                            address_full,
                         )))
 
                         .child(when(move || page.get() == 6, move || send_page(
@@ -3859,6 +3872,7 @@ fn overview(
     open_history: impl Fn() + 'static,
     next_receive_address: Signal<String>,
     wallet_names: Signal<Vec<(String, String)>>,
+    address_full: Signal<bool>,
 ) -> View {
     let activities = move || {
         let rows = history.get();
@@ -4012,8 +4026,22 @@ fn overview(
             card()
                 .child(body("Receive"))
                 .child(muted("Share this address only after confirming the network and account."))
-                .child(qr_code(address.get()))
-                .child(mono(move || address.get()))
+                .child(when(move || address_full.get(), move || {
+                    qr_code(full_address(&address.get()))
+                }))
+                .child(when(move || !address_full.get(), move || qr_code(address.get())))
+                .child(mono(move || {
+                    let address = address.get();
+                    if address_full.get() {
+                        full_address(&address)
+                    } else {
+                        address
+                    }
+                }))
+                .child(secondary_button(
+                    "Switch address format",
+                    move || address_full.set(!address_full.get()),
+                ))
                 .child(muted(move || {
                     let next = next_receive_address.get();
                     if next.is_empty() {
