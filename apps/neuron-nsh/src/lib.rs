@@ -176,13 +176,21 @@ fn full_address(address: &str) -> String {
     ckb_sdk::types::Address::new(parsed.network(), parsed.payload().clone(), false).to_string()
 }
 
-/// The first `Wallet N` no saved wallet uses, so a second wallet is
-/// `Wallet 2` instead of a count that grows with stale entries.
-fn next_wallet_name(names: &[(String, String)]) -> String {
-    let mut number = 1usize;
+/// Neuron's default wallet name: start at the number of saved wallets plus
+/// one (so the first is `Wallet 1`) and step past names already taken. In
+/// Chinese the same suffix reads `钱包 N`, as `wizard.wallet-suffix` does.
+fn next_wallet_name(names: &[(String, String)], language: &str) -> String {
+    let chinese = language.starts_with("zh");
+    let prefix = if chinese { "钱包" } else { "Wallet" };
+    let mut number = names.len() + 1;
     loop {
-        let candidate = format!("Wallet {number}");
-        if !names.iter().any(|(_, name)| name == &candidate) {
+        let candidate = format!("{prefix} {number}");
+        let taken = names.iter().any(|(_, name)| {
+            name == &candidate
+                || name == &format!("Wallet {number}")
+                || name == &format!("钱包 {number}")
+        });
+        if !taken {
             return candidate;
         }
         number += 1;
@@ -1206,7 +1214,7 @@ pub fn Shell() -> impl IntoElement {
         let blanks = seed_blanks.get();
         let typed = [word_a.get(), word_b.get(), word_c.get()];
         if verify_words(&phrase, &blanks, &typed) {
-            wallet_name.set(next_wallet_name(&wallet_names.get()));
+            wallet_name.set(next_wallet_name(&wallet_names.get(), &language.get()));
             wallet_password.set(String::new());
             wallet_confirm.set(String::new());
             wizard_step.set(3);
@@ -1957,7 +1965,7 @@ pub fn Shell() -> impl IntoElement {
             return;
         }
         let descriptor = AccountDescriptor::neuron(&account, DescriptorNetwork::Testnet);
-        let name = next_wallet_name(&wallet_names.get());
+        let name = next_wallet_name(&wallet_names.get(), &language.get());
         match store_wallet_descriptor(&descriptor, &path, &name) {
             Ok(descriptor_path_new) => {
                 if let Ok(new_address) = descriptor.primary_address_on(network()) {
