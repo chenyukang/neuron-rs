@@ -65,6 +65,7 @@ const ZH: &[(&str, &str)] = &[
     ("Send", "发送"),
     ("Receive", "接收"),
     ("Refresh", "刷新"),
+    ("Refreshing…", "刷新中…"),
     ("Back", "返回"),
     ("Create a Wallet", "创建钱包"),
     ("Accounts", "账户"),
@@ -784,6 +785,7 @@ pub fn Shell() -> impl IntoElement {
     let history_filter = signal(0usize);
     let history_query = signal(String::new());
     let hide_balance = signal(false);
+    let refreshing = signal(false);
     let add_menu_open = signal(false);
     let receive_open = signal(false);
     let address_full = signal(false);
@@ -1503,10 +1505,12 @@ pub fn Shell() -> impl IntoElement {
         let watch = address.get();
         let url = node.get();
         if watch.is_empty() {
+            refreshing.set(false);
             return;
         }
         let request = wallet_request.get().wrapping_add(1);
         wallet_request.set(request);
+        refreshing.set(true);
         status.set("Loading the selected wallet…".to_owned());
         spawn(async move {
             let joined = blocking(move || {
@@ -1530,6 +1534,7 @@ pub fn Shell() -> impl IntoElement {
             if wallet_request.get() != request {
                 return;
             }
+            refreshing.set(false);
             let result = match joined {
                 Ok(inner) => inner,
                 Err(error) => Err(error.to_string()),
@@ -3765,6 +3770,10 @@ pub fn Shell() -> impl IntoElement {
 
     let manage_accounts = move || page.set(ACCOUNTS_PAGE);
 
+    let refresh_all = move || {
+        refresh_sync();
+        refresh_wallet();
+    };
     refresh_sync();
     // Reads for a newly selected address (startup, account switch, a fresh
     // wallet) start on their own; only `address` is tracked so the effect does
@@ -3785,7 +3794,7 @@ pub fn Shell() -> impl IntoElement {
     }
     let tokens_load = load_assets.clone();
     let assets_load = load_assets.clone();
-    let refresh_for_header = refresh_balance.clone();
+    let refresh_for_header = refresh_all.clone();
     view()
         .flex_1()
         .flex_row()
@@ -3872,7 +3881,37 @@ pub fn Shell() -> impl IntoElement {
                                         ),
                                 )
                                 .child(mono(move || short(&address.get(), 10, 6)))
-                                .child(secondary_button("Refresh", refresh_for_header)),
+                                .child(
+                                    button()
+                                        .items_center()
+                                        .justify_center()
+                                        .px(px(12.0))
+                                        .py(px(6.0))
+                                        .rounded(move || theme().radius)
+                                        .bg(move || theme().card)
+                                        .border_1()
+                                        .border_color(move || theme().border)
+                                        .disabled(move || refreshing.get())
+                                        .on_press(move || refresh_for_header())
+                                        .child(
+                                            text(move || {
+                                                let key = if refreshing.get() {
+                                                    "Refreshing…"
+                                                } else {
+                                                    "Refresh"
+                                                };
+                                                tr(&language.get(), key).to_owned()
+                                            })
+                                            .text_size(px(13.0))
+                                            .text_color(move || {
+                                                if refreshing.get() {
+                                                    theme().muted_foreground
+                                                } else {
+                                                    theme().foreground
+                                                }
+                                            }),
+                                        ),
+                                ),
                         ),
                 )
                 .child(
@@ -3900,6 +3939,7 @@ pub fn Shell() -> impl IntoElement {
                             wallet_names,
                             address_full,
                             language,
+                            refreshing,
                         )))
 
                         .child(when(move || page.get() == 6, move || send_page(
@@ -4230,6 +4270,7 @@ fn overview(
     _wallet_names: Signal<Vec<(String, String)>>,
     address_full: Signal<bool>,
     language: Signal<String>,
+    refreshing: Signal<bool>,
 ) -> View {
     let activities = move || {
         let rows = history.get();
@@ -4403,7 +4444,37 @@ fn overview(
                         .gap(px(8.0))
                         .items_center()
                         .child(mono(move || address.get()))
-                        .child(secondary_button(tr(&language.get(), "Refresh"), refresh)),
+                        .child(
+                            button()
+                                .items_center()
+                                .justify_center()
+                                .px(px(12.0))
+                                .py(px(6.0))
+                                .rounded(move || theme().radius)
+                                .bg(move || theme().card)
+                                .border_1()
+                                .border_color(move || theme().border)
+                                .disabled(move || refreshing.get())
+                                .on_press(move || refresh())
+                                .child(
+                                    text(move || {
+                                        let key = if refreshing.get() {
+                                            "Refreshing…"
+                                        } else {
+                                            "Refresh"
+                                        };
+                                        tr(&language.get(), key).to_owned()
+                                    })
+                                    .text_size(px(13.0))
+                                    .text_color(move || {
+                                        if refreshing.get() {
+                                            theme().muted_foreground
+                                        } else {
+                                            theme().foreground
+                                        }
+                                    }),
+                                ),
+                        ),
                 ),
         )
         .child(when(move || receive_open.get(), move || {
