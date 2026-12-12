@@ -4329,7 +4329,9 @@ fn overview(
                                         .gap(px(8.0))
                                         .items_center()
                                         .child(
-                                            text(localized(language, "Balance")).text_size(px(15.0)),
+                                            text(localized(language, "Balance"))
+                                                .text_size(px(15.0))
+                                                .text_color(move || theme().muted_foreground),
                                         )
                                         .child(
                                             button()
