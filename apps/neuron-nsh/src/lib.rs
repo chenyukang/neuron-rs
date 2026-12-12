@@ -3999,9 +3999,10 @@ fn qr_code(value: String) -> View {
 
 /// An outline eye drawn with the canvas API (an emoji rendered in colour and
 /// did not match the rest of the chrome).
-fn eye_icon() -> View {
+fn eye_icon(hidden: Signal<bool>) -> View {
     view().w(px(18.0)).h(px(18.0)).child(
         canvas(move || {
+            let hide = hidden.get();
             let tint = color(theme().muted_foreground);
             let p = Painter::new()
                 .stroke_color(tint)
@@ -4020,9 +4021,13 @@ fn eye_icon() -> View {
                 )
                 .close_path()
                 .stroke();
-            p.begin_path()
-                .arc(9.0, 9.0, 2.2, 0.0, std::f32::consts::TAU)
-                .fill()
+            if hide {
+                p.begin_path().move_to(3.0, 3.0).line_to(15.0, 15.0).stroke()
+            } else {
+                p.begin_path()
+                    .arc(9.0, 9.0, 2.2, 0.0, std::f32::consts::TAU)
+                    .fill()
+            }
         })
         .size_full(),
     )
@@ -4095,16 +4100,30 @@ fn overview(
                                         .child(muted("Balance").text_size(px(15.0)))
                                         .child(
                                             button()
+                                                .items_center()
+                                                .justify_center()
                                                 .px(px(8.0))
                                                 .py(px(5.0))
                                                 .rounded(px(999.0))
-                                                .bg(move || theme().card)
+                                                .bg(move || {
+                                                    if hide_balance.get() {
+                                                        theme().secondary
+                                                    } else {
+                                                        theme().card
+                                                    }
+                                                })
                                                 .border_1()
-                                                .border_color(move || theme().border)
+                                                .border_color(move || {
+                                                    if hide_balance.get() {
+                                                        theme().muted_foreground
+                                                    } else {
+                                                        theme().border
+                                                    }
+                                                })
                                                 .on_press(move || {
                                                     hide_balance.set(!hide_balance.get())
                                                 })
-                                                .child(eye_icon()),
+                                                .child(eye_icon(hide_balance)),
                                         ),
                                 )
                                 .child(
