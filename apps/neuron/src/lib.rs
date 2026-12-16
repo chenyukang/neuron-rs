@@ -909,6 +909,10 @@ pub fn Shell() -> impl IntoElement {
     let pending_token = stored(Option::<PreparedTransfer>::None);
     let reviewed_send = signal(String::new());
     let reviewed_token = signal(String::new());
+    let reviewed_acp = signal(String::new());
+    let reviewed_cheque = signal(String::new());
+    let reviewed_pq = signal(String::new());
+    let reviewed_dao = signal(String::new());
     let import_mode = signal(0usize);
     let import_phrase = signal(String::new());
     let import_keystore = signal(String::new());
@@ -1473,6 +1477,10 @@ pub fn Shell() -> impl IntoElement {
         pending_pq.with(|slot| slot.take());
         reviewed_send.set(String::new());
         reviewed_token.set(String::new());
+        reviewed_acp.set(String::new());
+        reviewed_cheque.set(String::new());
+        reviewed_pq.set(String::new());
+        reviewed_dao.set(String::new());
     };
     let invalidate_send = invalidate_plans;
     let invalidate_on_network = invalidate_plans;
@@ -2594,6 +2602,7 @@ pub fn Shell() -> impl IntoElement {
             return;
         }
         busy.set(true);
+        let review_prefix = review_context(&watch, net_kind.get(), &url);
         acp_plan.set("Building the ACP transaction…".to_owned());
         spawn(async move {
             let joined = blocking(move || {
@@ -2668,6 +2677,7 @@ pub fn Shell() -> impl IntoElement {
                         transaction.inner.inputs.len(),
                         transaction.hash
                     ));
+                    reviewed_acp.set(format!("{review_prefix}|{:#x}", transaction.hash));
                     pending_acp.replace(Some((plan, mode)));
                 }
                 Err(error) => acp_plan.set(format!("Could not plan the ACP transaction: {error}")),
@@ -2688,6 +2698,13 @@ pub fn Shell() -> impl IntoElement {
             status.set("Review the ACP transaction first.".to_owned());
             return;
         };
+        if reviewed_acp.get() != review_key(&watch, net_kind.get(), &url, plan.transaction().hash) {
+            status.set(
+                "The reviewed ACP transaction no longer matches this account, network, or node; review it again."
+                    .to_owned(),
+            );
+            return;
+        }
         busy.set(true);
         status.set("Signing and submitting the ACP transaction…".to_owned());
         spawn(async move {
@@ -2723,6 +2740,7 @@ pub fn Shell() -> impl IntoElement {
         }
         let amount = cheque_amount.get().parse::<u128>().unwrap_or(0);
         busy.set(true);
+        let review_prefix = review_context(&watch, net_kind.get(), &url);
         cheque_plan.set("Building the Cheque transaction…".to_owned());
         spawn(async move {
             let joined = blocking(move || {
@@ -2803,6 +2821,7 @@ pub fn Shell() -> impl IntoElement {
                         transaction.inner.inputs.len(),
                         transaction.hash
                     ));
+                    reviewed_cheque.set(format!("{review_prefix}|{:#x}", transaction.hash));
                     pending_cheque.replace(Some((plan, mode)));
                 }
                 Err(error) => cheque_plan.set(format!("Could not plan the cheque: {error}")),
@@ -2823,6 +2842,15 @@ pub fn Shell() -> impl IntoElement {
             status.set("Review the Cheque transaction first.".to_owned());
             return;
         };
+        if reviewed_cheque.get()
+            != review_key(&watch, net_kind.get(), &url, plan.transaction().hash)
+        {
+            status.set(
+                "The reviewed Cheque transaction no longer matches this account, network, or node; review it again."
+                    .to_owned(),
+            );
+            return;
+        }
         busy.set(true);
         status.set("Signing and submitting the Cheque transaction…".to_owned());
         spawn(async move {
@@ -3217,6 +3245,7 @@ pub fn Shell() -> impl IntoElement {
             return;
         }
         busy.set(true);
+        let review_prefix = review_context(&sender, net_kind.get(), &url);
         pq_plan.set("Building the unsigned post-quantum transfer…".to_owned());
         spawn(async move {
             let joined = blocking(move || {
@@ -3247,6 +3276,7 @@ pub fn Shell() -> impl IntoElement {
                 Ok(prepared) => {
                     let transaction = prepared.transaction();
                     let fee = prepared.fee_shannons;
+                    reviewed_pq.set(format!("{review_prefix}|{:#x}", transaction.hash));
                     pending_pq.replace(Some(prepared));
                     pq_plan.set(format!(
                         "amount {} CKB · fee {} shannons · {} inputs · {:#x}",
@@ -3274,6 +3304,13 @@ pub fn Shell() -> impl IntoElement {
             status.set("Review the PQ transfer before signing it.".to_owned());
             return;
         };
+        if reviewed_pq.get() != review_key(&sender, net_kind.get(), &url, plan.transaction().hash) {
+            status.set(
+                "The reviewed post-quantum transfer no longer matches this account, network, or node; review it again."
+                    .to_owned(),
+            );
+            return;
+        }
         busy.set(true);
         status.set("Signing and submitting the post-quantum transfer…".to_owned());
         spawn(async move {
@@ -3688,6 +3725,7 @@ pub fn Shell() -> impl IntoElement {
             return;
         }
         busy.set(true);
+        let review_prefix = review_context(&watch, net_kind.get(), &url);
         dao_plan.set("Building the DAO deposit…".to_owned());
         spawn(async move {
             let joined = blocking(move || {
@@ -3714,6 +3752,10 @@ pub fn Shell() -> impl IntoElement {
                         dump_ckb(amount_shannons),
                         prepared.fee_shannons
                     ));
+                    reviewed_dao.set(format!(
+                        "{review_prefix}|{:#x}",
+                        prepared.transaction().hash
+                    ));
                     pending_dao.replace(Some(prepared));
                 }
                 Err(error) => dao_plan.set(format!("Could not plan the deposit: {error}")),
@@ -3734,6 +3776,13 @@ pub fn Shell() -> impl IntoElement {
             status.set("Plan the deposit first.".to_owned());
             return;
         };
+        if reviewed_dao.get() != review_key(&watch, net_kind.get(), &url, plan.transaction().hash) {
+            status.set(
+                "The reviewed DAO deposit no longer matches this account, network, or node; review it again."
+                    .to_owned(),
+            );
+            return;
+        }
         busy.set(true);
         status.set("Signing and submitting the DAO deposit…".to_owned());
         spawn(async move {

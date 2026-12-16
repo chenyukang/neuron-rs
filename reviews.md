@@ -6,6 +6,10 @@ below remains open when the desktop flow, recovery path, or live acceptance gate
 is incomplete. Priorities are ordered for a wallet that could eventually handle
 mainnet funds; they are not estimates of implementation effort.
 
+R03 and R14 were double-checked against `a8cc0ce` on 2026-12-16. Their
+`check-res:` notes below supersede the earlier completion labels in the progress
+log.
+
 ## P0 — safety and mainnet gate
 
 - [ ] **R01 · Spend from recovered HD addresses**
@@ -18,10 +22,11 @@ mainnet funds; they are not estimates of implementation effort.
   - **Acceptance:** Editing any transaction field, switching account/network/node, or changing selected inputs forces a new review. The signer rejects a plan whose reviewed context differs from the current context.
   - **Evidence:** [Token fields](apps/neuron/src/lib.rs#L4894), [stored token plan](apps/neuron/src/lib.rs#L1874), [network switch](apps/neuron/src/lib.rs#L3697), [plain review](apps/neuron/src/lib.rs#L1036)
 
-- [x] **R03 · Enforce cell protection at submission**
-  - **Implementation:** Recheck local cell protection immediately before broadcast on every direct and offline path. Planning already excludes or checks protected inputs, but the common submission path does not recheck after a cell is protected.
+- [ ] **R03 · Enforce cell protection at submission**
+  - **Implementation:** The shared desktop submission path now rechecks local cell protection before broadcast. Add an after-review regression test for this gate and retain coverage for every direct and offline caller.
   - **Acceptance:** Protect an input after review and verify that plain CKB, token, DAO, ACP, Cheque, post-quantum, and offline submission refuse to broadcast it.
-  - **Evidence:** [Token planning check](apps/neuron/src/lib.rs#L1842), [common submission](apps/neuron/src/lib.rs#L7399), [cell controls](apps/neuron/src/lib.rs#L1680)
+  - **Evidence:** [Token planning check](apps/neuron/src/lib.rs#L1906), [common submission](apps/neuron/src/lib.rs#L7500), [cell controls](apps/neuron/src/lib.rs#L1746)
+  - check-res: Partial. Source review confirms the desktop has one `send_transaction` call, inside [submit_signed](apps/neuron/src/lib.rs#L7500), and it calls `ensure_unprotected` before node validation, journaling, and broadcast. The CLI also checks protection at its [broadcast gate](crates/neuron-cli/src/main.rs#L3627). The focused [CellProtection unit test](crates/neuron-journal/src/cell_protection.rs#L204) passed (1 test), but no desktop after-review submission test covers the listed flows. Keep the acceptance item open until that test passes.
 
 - [ ] **R04 · Recovery and secret handling**
   - **Implementation:** Complete independent, clean-profile restore drills for mnemonic, imported keystore, and post-quantum vault. Review desktop input storage and clearing of secret-bearing state. Correct the root README: the creation screen displays the generated words, contrary to its current claim.
@@ -77,10 +82,11 @@ mainnet funds; they are not estimates of implementation effort.
   - **Acceptance:** Network switches restore their own configured URL; translated critical flows and accessibility checks pass; DAO packages can be reviewed and signed offline.
   - **Evidence:** [Settings model](apps/neuron/src/lib.rs#L633), [lock placeholder](apps/neuron/src/lib.rs#L6103), [offline matrix](docs/feature-matrix.md#L23)
 
-- [x] **R14 · Keep progress documentation accurate**
-  - **Implementation:** Track core/CLI implementation, desktop implementation, and live acceptance separately. The feature matrix claims per-network URLs, English-only UI, and desktop protection enforcement that do not match the current code; the app README lists already implemented features as missing.
+- [ ] **R14 · Keep progress documentation accurate**
+  - **Implementation:** The earlier node-URL, language, protection, and app README claims were corrected. Audit the remaining matrix rows against code and acceptance evidence, and fix the CI platform claim below.
   - **Acceptance:** Every matrix row is checked against code and acceptance evidence; documentation no longer overstates release readiness.
   - **Evidence:** [Feature matrix](docs/feature-matrix.md#L28), [app README](apps/neuron/README.md#L94), [settings model](apps/neuron/src/lib.rs#L633)
+  - check-res: Not complete. [The feature matrix](docs/feature-matrix.md#L33) says workspace CI covers macOS arm64 and Intel, but [the workflow](.github/workflows/ci.yml#L20) has an Intel macOS runner only for the app job. The revised navigation description matches the [sidebar code](apps/neuron/src/lib.rs#L479), and the earlier README/seed-display mismatch is fixed. Correct the remaining CI claim and finish the row-by-row evidence audit before checking this item.
 
 ## Scope decision
 
@@ -100,7 +106,7 @@ established as product regressions. No physical Ledger device was available.
 
 ## Progress log
 
-- **R03 (done, this pass):** `submit_signed` in `apps/neuron/src/lib.rs` now opens the
+- **R03 (implementation landed):** `submit_signed` in `apps/neuron/src/lib.rs` now opens the
   local `CellProtection` store and calls `ensure_unprotected("testnet", &transaction)`
   before node validation, journaling, and broadcast. Every desktop broadcast path —
   plain CKB, token, DAO deposit, ACP, Cheque, post-quantum, and the plain/token/PQ
@@ -114,7 +120,9 @@ established as product regressions. No physical Ledger device was available.
   review cannot leave the old plan signable. Plain and token reviews now record
   `review_context(address, network, node)|tx hash` and both signing closures refuse
   to sign when the current account, network, node, or plan hash differs from the
-  recorded review. Remaining: bind the same context for DAO/ACP/Cheque/PQ plans,
+  recorded review. Remaining: ACP, Cheque, post-quantum, and DAO deposit plans now record and check the
+  same reviewed context at sign time too (account/PQ address, network, node, hash).
+  Remaining: invalidate DAO/ACP/Cheque/PQ plans when their form fields change,
   record recipient/amount/fee/selected inputs in the reviewed context, and show
   exact outputs, change, and fee in the reviewed text.
 - **R04 (in progress):** root `README.md` now states that the creation wizard shows
@@ -122,7 +130,7 @@ established as product regressions. No physical Ledger device was available.
   the phrase), and the app README matches the actual wizard. Remaining: clean-profile
   restore drills for mnemonic, imported keystore, and post-quantum vault, and the
   secret-input memory review.
-- **R14 (done, this pass):** `docs/feature-matrix.md` no longer claims per-network
+- **R14 (documentation update landed):** `docs/feature-matrix.md` no longer claims per-network
   node URLs, English-only UI, or unstaged desktop protection enforcement; it records
   the real navigation, the English + Simplified Chinese coverage, CI on macOS/Linux/
   Windows, and the submission-time protection check. `apps/neuron/README.md` now
