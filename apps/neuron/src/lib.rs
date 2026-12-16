@@ -1421,6 +1421,32 @@ pub fn Shell() -> impl IntoElement {
         let _ = save_settings(&settings);
     };
 
+    // Any edit, account switch, or network switch drops every reviewed plan:
+    // a signer must never act on a transaction the user did not just review.
+    let invalidate_plans = move || {
+        plan.set(String::new());
+        token_plan.set(String::new());
+        dao_plan.set(String::new());
+        acp_plan.set(String::new());
+        cheque_plan.set(String::new());
+        pq_plan.set(String::new());
+        signed_hash.set(String::new());
+        token_hash.set(String::new());
+        dao_hash.set(String::new());
+        acp_hash.set(String::new());
+        cheque_hash.set(String::new());
+        pq_hash.set(String::new());
+        pending_plan.with(|slot| slot.take());
+        pending_token.with(|slot| slot.take());
+        pending_dao.with(|slot| slot.take());
+        pending_acp.with(|slot| slot.take());
+        pending_cheque.with(|slot| slot.take());
+        pending_pq.with(|slot| slot.take());
+    };
+    let invalidate_send = invalidate_plans;
+    let invalidate_on_network = invalidate_plans;
+
+    let invalidate_on_account = invalidate_plans;
     let select_account = move |index: usize| {
         let paths = descriptors.get();
         if let Some(path) = paths.get(index).cloned() {
@@ -1430,6 +1456,7 @@ pub fn Shell() -> impl IntoElement {
                     address.set(new_address);
                     descriptor_index.set(index);
                     persist_accounts();
+                    invalidate_on_account();
                     status.set("Account selected.".to_owned());
                 }
                 Err(error) => status.set(format!("Could not read the descriptor: {error}")),
@@ -1454,6 +1481,7 @@ pub fn Shell() -> impl IntoElement {
                 descriptor_path.set(path);
                 address.set(new_address);
                 persist_accounts();
+                invalidate_on_account();
                 status.set("Public account loaded.".to_owned());
             }
             Err(error) => status.set(format!("Could not load the descriptor: {error}")),
@@ -1800,6 +1828,10 @@ pub fn Shell() -> impl IntoElement {
     };
 
     let review_token = move || {
+        // A new review always replaces the previous plan, even if it fails.
+        pending_token.with(|slot| slot.take());
+        token_plan.set(String::new());
+        token_hash.set(String::new());
         let watch = address.get();
         let url = node.get();
         let receiver = token_receiver.get();
@@ -2021,6 +2053,7 @@ pub fn Shell() -> impl IntoElement {
                     address.set(new_address);
                     descriptor_index.set(index);
                     persist_accounts();
+                    invalidate_on_account();
                     status.set("Account selected.".to_owned());
                 }
                 Err(error) => status.set(format!("Could not read the descriptor: {error}")),
@@ -2045,6 +2078,7 @@ pub fn Shell() -> impl IntoElement {
                 descriptor_path.set(path);
                 address.set(new_address);
                 persist_accounts();
+                invalidate_on_account();
                 status.set("Public account loaded.".to_owned());
             }
             Err(error) => status.set(format!("Could not load the descriptor: {error}")),
@@ -2307,6 +2341,10 @@ pub fn Shell() -> impl IntoElement {
     };
 
     let review_token = move || {
+        // A new review always replaces the previous plan, even if it fails.
+        pending_token.with(|slot| slot.take());
+        token_plan.set(String::new());
+        token_hash.set(String::new());
         let watch = address.get();
         let url = node.get();
         let receiver = token_receiver.get();
@@ -3720,13 +3758,8 @@ pub fn Shell() -> impl IntoElement {
         clear_signal(&tokens);
         clear_signal(&dao_available);
         clear_signal(&dao_locked);
+        invalidate_on_network();
         status.set("Network switched; reads reload for the new network.".to_owned());
-    };
-
-    let invalidate_send = move || {
-        plan.set(String::new());
-        signed_hash.set(String::new());
-        pending_plan.with(|slot| slot.take());
     };
 
     let toggle_keep_awake = move || {
@@ -4871,6 +4904,10 @@ fn send_page(
         .child(when(move || advanced_open.get(), move || {
             let token_review_button = token_review_button.clone();
             let token_send_button = token_send_button.clone();
+            let invalidate_token_args = invalidate.clone();
+            let invalidate_token_receiver = invalidate.clone();
+            let invalidate_token_amount = invalidate.clone();
+            let invalidate_token_standard = invalidate.clone();
             view()
                 .gap(px(12.0))
                 .child(
@@ -4888,16 +4925,29 @@ fn send_page(
                                     if token_standard.get() == 0 { "sUDT" } else { "xUDT" }
                                 }))
                                 .child(secondary_button("Switch standard", move || {
-                                    token_standard.set(1 - token_standard.get())
+                                    token_standard.set(1 - token_standard.get());
+                                    invalidate_token_standard();
                                 })),
                         )
-                        .child(field(token_args, "Type args in hex"))
+                        .child(field_changed(
+                            token_args,
+                            "Type args in hex",
+                            invalidate_token_args,
+                        ))
                         .child(
                             view()
                                 .flex_row()
                                 .gap(px(8.0))
-                                .child(field(token_receiver, "Receiver address"))
-                                .child(field(token_amount, "Token units"))
+                                .child(field_changed(
+                                    token_receiver,
+                                    "Receiver address",
+                                    invalidate_token_receiver,
+                                ))
+                                .child(field_changed(
+                                    token_amount,
+                                    "Token units",
+                                    invalidate_token_amount,
+                                ))
                                 .child(primary_button("Review token", move || {
                                     token_review_button()
                                 })),
@@ -7401,6 +7451,10 @@ fn submit_signed(
     node_url: &str,
 ) -> Result<String, String> {
     signing_allowed()?;
+    // Local protection is a spending preference checked again here so a cell
+    // protected after review cannot be broadcast by any direct or offline path.
+    let protection = neuron_journal::CellProtection::open_local()?;
+    protection.ensure_unprotected("testnet", &transaction)?;
     let node =
         ckb_sdk::rpc::CkbRpcClient::new_with_timeout(node_url, std::time::Duration::from_secs(30))
             .map_err(|error| error.to_string())?;

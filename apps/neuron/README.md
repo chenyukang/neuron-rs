@@ -9,8 +9,8 @@ build Native Shell's dependency tree.
 
 ## What it does today
 
-- Native window through `nsh-platform-macos` (AppKit), 1000×700, with the
-  app's own theme (`theme.json`).
+- Native window, 1000×700, with the app's own theme (`theme.json`): AppKit on
+  macOS, GTK 4 on Linux, Win32/Direct2D on Windows.
 - Navigation rail: Overview, History, Nervos DAO, Settings, then an
   Experimental group with Special Assets and sUDT. Send, accounts, the wizard,
   imports, messages, post-quantum, and offline packages are reached from those
@@ -20,7 +20,8 @@ build Native Shell's dependency tree.
 - Overview reads the selected watch address through the full-node indexer
   (`neuron-core`), showing total/plain capacity, live cells, and the indexer
   tip.
-- History lists up to 20 committed transactions for that address.
+- History lists committed transactions for that address with All/Send/Receive
+  filters, hash search, 10-per-page paging, and a detail card.
 - Send follows the reference form: two columns (Send to + Amount with Max on
   the left, Description / transaction fee / Price with presets / vault fields
   and Reset·Review·Send on the right); token transfers and the other sending
@@ -91,19 +92,21 @@ build Native Shell's dependency tree.
   symbols. Finishing writes an exclusive encrypted vault under the local data
   directory and selects its address.
 
-Still missing against the GPUI desktop: watch-only account scanning and
-switching, importing a seed or a Neuron keystore into a vault, post-quantum
-keys, DAO, sUDT/xUDT and ACP cells, Cheques, cell protection, multisig, offline
-package review, personal message signing, persisted settings, and the desktop
-transaction journal view.
+Still missing: DAO phase-one withdrawal and mature phase-two claim in the
+desktop, multisig and Ledger desktop flows, guided post-quantum migration,
+bundled full-node/light-client lifecycle, NFT/Spore and xUDT extensions,
+mempool/replacement history, a real window lock, localizing hints and status
+messages, and packaging/update channel. See `docs/feature-matrix.md` and
+`reviews.md` at the repository root.
 
 Native Shell's window model v2 keeps the host window invisible until the app
 declares its windows, so `App` mounts the shell inside `window().id("main")`.
 
 ## Requirements
 
-- macOS 14 or later for the AppKit backend (Windows 10 1809+ and GTK 4.14+ on
-  those platforms; only macOS is built here).
+- macOS 14+ (AppKit), Windows 10 1809+ (Win32/Direct2D), or Linux with GTK
+  4.14+ (`libgtk-4-dev` + `clang` on Debian/Ubuntu). CI builds and tests all
+  three.
 - Rust 1.100 (the workspace toolchain works for this crate too).
 
 ## Run
@@ -118,7 +121,7 @@ cargo run
 Both variables are optional: the descriptor defaults to the disposable testnet
 fixture path used during development and the node defaults to
 `https://testnet.ckb.dev`. The node can see every address you query, and this
-shell is testnet-only.
+preview is testnet-only: Mainnet reads work but signing is disabled.
 
 ```sh
 cargo test          # pure helpers: CKB parsing, formatting, address elision

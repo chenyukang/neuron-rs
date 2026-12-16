@@ -35,10 +35,12 @@ token metadata are saved under
 ### First steps
 
 1. **Create or import a wallet.** The wizard generates a 24-word English
-   BIP-39 phrase straight into an encrypted vault, or imports a Neuron/Lumos v3
-   keystore. The phrase and password fields are masked and cleared after use.
-   The desktop never displays the generated phrase: reveal and write it down
-   offline with `cargo run -p neuron-cli -- wallet phrase-export PATH`.
+   BIP-39 phrase, **shows the words once on the wizard's backup step** (with
+   three hidden words to type back on the next step) and writes them straight
+   into an encrypted vault; the later phrase and password fields are masked and
+   cleared after use. Do not screenshot or copy the seed screen: write the 24
+   words down by hand, or reveal them later in a private terminal with
+   `cargo run -p neuron-cli -- wallet phrase-export PATH`.
 2. **Write down the phrase first, then fund the address.** Back up the
    encrypted vault and its password separately. Also keep the original
    keystore and password until the copied vault passes a recovery check.
