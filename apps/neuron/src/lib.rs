@@ -673,8 +673,57 @@ fn review_context(address: &str, net_kind: usize, node: &str) -> String {
     )
 }
 
-fn review_key(address: &str, net_kind: usize, node: &str, hash: ckb_types::H256) -> String {
-    format!("{}|{hash:#x}", review_context(address, net_kind, node))
+/// What the user reviewed: the exact inputs, outputs (capacity, including
+/// change), fee, and hash, so a signer can tell the plan apart from an edited
+/// or re-planned one.
+fn review_details(
+    tx: &ckb_jsonrpc_types::TransactionView,
+    fee: u64,
+    selected: &[ckb_types::packed::OutPoint],
+) -> String {
+    let inputs: Vec<String> = tx
+        .inner
+        .inputs
+        .iter()
+        .map(|input| {
+            let point = &input.previous_output;
+            format!("{:#x}:{}", point.tx_hash, point.index.value())
+        })
+        .collect();
+    let outputs: Vec<String> = tx
+        .inner
+        .outputs
+        .iter()
+        .map(|output| dump_ckb(output.capacity.value()))
+        .collect();
+    let selected: Vec<String> = selected
+        .iter()
+        .map(|point| format!("{:#x}:{}", point.tx_hash(), point.index()))
+        .collect();
+    format!(
+        "fee {} shannons · {} inputs [{}] · outputs [{}] · selected [{}] · hash {:#x}",
+        fee,
+        inputs.len(),
+        inputs.join(", "),
+        outputs.join(", "),
+        selected.join(", "),
+        tx.hash
+    )
+}
+
+fn plan_key(
+    address: &str,
+    net_kind: usize,
+    node: &str,
+    tx: &ckb_jsonrpc_types::TransactionView,
+    fee: u64,
+    selected: &[ckb_types::packed::OutPoint],
+) -> String {
+    format!(
+        "{}|{}",
+        review_context(address, net_kind, node),
+        review_details(tx, fee, selected)
+    )
 }
 
 fn format_token_amount(amount: &str, type_args: &str, metas: &[TokenMeta]) -> String {
@@ -1099,7 +1148,10 @@ pub fn Shell() -> impl IntoElement {
                 Ok(prepared) => {
                     let transaction = prepared.transaction();
                     let fee = prepared.fee_shannons;
-                    reviewed_send.set(format!("{review_prefix}|{:#x}", transaction.hash));
+                    reviewed_send.set(format!(
+                        "{review_prefix}|{}",
+                        review_details(&transaction, fee, &[])
+                    ));
                     pending_plan.replace(Some(prepared));
                     plan.set(format!(
                         "amount {} CKB · fee {} shannons · {} inputs · {} outputs\nhash {:#x}",
@@ -1164,7 +1216,10 @@ pub fn Shell() -> impl IntoElement {
                         .first()
                         .map(|output| output.capacity.value())
                         .unwrap_or(0);
-                    reviewed_send.set(format!("{review_prefix}|{:#x}", transaction.hash));
+                    reviewed_send.set(format!(
+                        "{review_prefix}|{}",
+                        review_details(&transaction, fee, &[])
+                    ));
                     pending_plan.replace(Some(prepared));
                     plan.set(format!(
                         "send all · amount {} CKB · fee {} shannons · {} inputs · {:#x}",
@@ -1193,7 +1248,15 @@ pub fn Shell() -> impl IntoElement {
             status.set("Review a transfer before signing it.".to_owned());
             return;
         };
-        if reviewed_send.get() != review_key(&watch, net_kind.get(), &url, plan.transaction().hash)
+        if reviewed_send.get()
+            != plan_key(
+                &watch,
+                net_kind.get(),
+                &url,
+                &plan.transaction(),
+                plan.fee_shannons,
+                &[],
+            )
         {
             status.set(
                 "The reviewed transfer no longer matches this account, network, or node; review it again."
@@ -1928,7 +1991,10 @@ pub fn Shell() -> impl IntoElement {
                 Ok(prepared) => {
                     let transaction = prepared.transaction();
                     let fee = prepared.fee_shannons;
-                    reviewed_token.set(format!("{review_prefix}|{:#x}", transaction.hash));
+                    reviewed_token.set(format!(
+                        "{review_prefix}|{}",
+                        review_details(&transaction, fee, &[])
+                    ));
                     pending_token.replace(Some(prepared));
                     token_plan.set(format!(
                         "{} units · fee {} shannons · {} inputs · {} outputs\nhash {:#x}",
@@ -1957,7 +2023,15 @@ pub fn Shell() -> impl IntoElement {
             status.set("Review the token transfer before signing it.".to_owned());
             return;
         };
-        if reviewed_token.get() != review_key(&watch, net_kind.get(), &url, plan.transaction().hash)
+        if reviewed_token.get()
+            != plan_key(
+                &watch,
+                net_kind.get(),
+                &url,
+                &plan.transaction(),
+                plan.fee_shannons,
+                &[],
+            )
         {
             status.set(
                 "The reviewed token transfer no longer matches this account, network, or node; review it again."
@@ -2451,7 +2525,10 @@ pub fn Shell() -> impl IntoElement {
                 Ok(prepared) => {
                     let transaction = prepared.transaction();
                     let fee = prepared.fee_shannons;
-                    reviewed_token.set(format!("{review_prefix}|{:#x}", transaction.hash));
+                    reviewed_token.set(format!(
+                        "{review_prefix}|{}",
+                        review_details(&transaction, fee, &[])
+                    ));
                     pending_token.replace(Some(prepared));
                     token_plan.set(format!(
                         "{} units · fee {} shannons · {} inputs · {} outputs\nhash {:#x}",
@@ -2480,7 +2557,15 @@ pub fn Shell() -> impl IntoElement {
             status.set("Review the token transfer before signing it.".to_owned());
             return;
         };
-        if reviewed_token.get() != review_key(&watch, net_kind.get(), &url, plan.transaction().hash)
+        if reviewed_token.get()
+            != plan_key(
+                &watch,
+                net_kind.get(),
+                &url,
+                &plan.transaction(),
+                plan.fee_shannons,
+                &[],
+            )
         {
             status.set(
                 "The reviewed token transfer no longer matches this account, network, or node; review it again."
@@ -2677,7 +2762,10 @@ pub fn Shell() -> impl IntoElement {
                         transaction.inner.inputs.len(),
                         transaction.hash
                     ));
-                    reviewed_acp.set(format!("{review_prefix}|{:#x}", transaction.hash));
+                    reviewed_acp.set(format!(
+                        "{review_prefix}|{}",
+                        review_details(&transaction, plan.fee_shannons, &[])
+                    ));
                     pending_acp.replace(Some((plan, mode)));
                 }
                 Err(error) => acp_plan.set(format!("Could not plan the ACP transaction: {error}")),
@@ -2698,7 +2786,16 @@ pub fn Shell() -> impl IntoElement {
             status.set("Review the ACP transaction first.".to_owned());
             return;
         };
-        if reviewed_acp.get() != review_key(&watch, net_kind.get(), &url, plan.transaction().hash) {
+        if reviewed_acp.get()
+            != plan_key(
+                &watch,
+                net_kind.get(),
+                &url,
+                &plan.transaction(),
+                plan.fee_shannons,
+                &[],
+            )
+        {
             status.set(
                 "The reviewed ACP transaction no longer matches this account, network, or node; review it again."
                     .to_owned(),
@@ -2821,7 +2918,10 @@ pub fn Shell() -> impl IntoElement {
                         transaction.inner.inputs.len(),
                         transaction.hash
                     ));
-                    reviewed_cheque.set(format!("{review_prefix}|{:#x}", transaction.hash));
+                    reviewed_cheque.set(format!(
+                        "{review_prefix}|{}",
+                        review_details(&transaction, plan.fee_shannons, &[])
+                    ));
                     pending_cheque.replace(Some((plan, mode)));
                 }
                 Err(error) => cheque_plan.set(format!("Could not plan the cheque: {error}")),
@@ -2843,7 +2943,14 @@ pub fn Shell() -> impl IntoElement {
             return;
         };
         if reviewed_cheque.get()
-            != review_key(&watch, net_kind.get(), &url, plan.transaction().hash)
+            != plan_key(
+                &watch,
+                net_kind.get(),
+                &url,
+                &plan.transaction(),
+                plan.fee_shannons,
+                &[],
+            )
         {
             status.set(
                 "The reviewed Cheque transaction no longer matches this account, network, or node; review it again."
@@ -3276,7 +3383,10 @@ pub fn Shell() -> impl IntoElement {
                 Ok(prepared) => {
                     let transaction = prepared.transaction();
                     let fee = prepared.fee_shannons;
-                    reviewed_pq.set(format!("{review_prefix}|{:#x}", transaction.hash));
+                    reviewed_pq.set(format!(
+                        "{review_prefix}|{}",
+                        review_details(&transaction, fee, &[])
+                    ));
                     pending_pq.replace(Some(prepared));
                     pq_plan.set(format!(
                         "amount {} CKB · fee {} shannons · {} inputs · {:#x}",
@@ -3304,7 +3414,16 @@ pub fn Shell() -> impl IntoElement {
             status.set("Review the PQ transfer before signing it.".to_owned());
             return;
         };
-        if reviewed_pq.get() != review_key(&sender, net_kind.get(), &url, plan.transaction().hash) {
+        if reviewed_pq.get()
+            != plan_key(
+                &sender,
+                net_kind.get(),
+                &url,
+                &plan.transaction(),
+                plan.fee_shannons,
+                &[],
+            )
+        {
             status.set(
                 "The reviewed post-quantum transfer no longer matches this account, network, or node; review it again."
                     .to_owned(),
@@ -3753,8 +3872,8 @@ pub fn Shell() -> impl IntoElement {
                         prepared.fee_shannons
                     ));
                     reviewed_dao.set(format!(
-                        "{review_prefix}|{:#x}",
-                        prepared.transaction().hash
+                        "{review_prefix}|{}",
+                        review_details(&prepared.transaction(), prepared.fee_shannons, &[])
                     ));
                     pending_dao.replace(Some(prepared));
                 }
@@ -3776,7 +3895,16 @@ pub fn Shell() -> impl IntoElement {
             status.set("Plan the deposit first.".to_owned());
             return;
         };
-        if reviewed_dao.get() != review_key(&watch, net_kind.get(), &url, plan.transaction().hash) {
+        if reviewed_dao.get()
+            != plan_key(
+                &watch,
+                net_kind.get(),
+                &url,
+                &plan.transaction(),
+                plan.fee_shannons,
+                &[],
+            )
+        {
             status.set(
                 "The reviewed DAO deposit no longer matches this account, network, or node; review it again."
                     .to_owned(),
@@ -4228,6 +4356,7 @@ pub fn Shell() -> impl IntoElement {
                                         load_acp,
                                         move || page.set(TOKENS_PAGE),
                                         token_metas,
+                                        invalidate_send,
                                     )
                                 },
                             ))
@@ -4250,6 +4379,7 @@ pub fn Shell() -> impl IntoElement {
                                         load_account_dao,
                                         plan_dao_deposit,
                                         send_dao_deposit,
+                                        invalidate_send,
                                     )
                                 },
                             ))
@@ -4388,6 +4518,7 @@ pub fn Shell() -> impl IntoElement {
                                         import,
                                         review,
                                         send,
+                                        invalidate_send,
                                     )
                                 },
                             ))
@@ -5096,6 +5227,7 @@ fn dao_page(
     load_account: impl Fn() + Clone + 'static,
     plan_deposit: impl Fn() + Clone + 'static,
     send_deposit: impl Fn() + Clone + 'static,
+    invalidate: impl Fn() + Clone + 'static,
 ) -> View {
     let tab_deposits = tab;
     view()
@@ -5153,7 +5285,7 @@ fn dao_page(
                                 .child(body("Deposit"))
                                 .child(muted("Deposit Rules ›")),
                         )
-                        .child(field(amount, "Amount in CKB"))
+                        .child(field_changed(amount, "Amount in CKB", invalidate.clone()))
                         .child(
                             view()
                                 .flex_row()
@@ -5291,6 +5423,7 @@ fn assets_page(
     load_acp: impl Fn() + Clone + 'static,
     open_tokens: impl Fn() + 'static,
     metas: Signal<Vec<TokenMeta>>,
+    invalidate: impl Fn() + Clone + 'static,
 ) -> View {
     let make_acp = plan_acp.clone();
     let deposit_acp = plan_acp.clone();
@@ -5372,7 +5505,11 @@ fn assets_page(
                 .child(muted(
                     "Creates, funds, or closes the owner's single plain ACP cell. ACP cell creation uses the CKB amount below.",
                 ))
-                .child(field(acp_amount, "Amount in CKB (create / deposit)"))
+                .child(field_changed(
+                    acp_amount,
+                    "Amount in CKB (create / deposit)",
+                    invalidate.clone(),
+                ))
                 .child(
                     view()
                         .flex_row()
@@ -5403,14 +5540,30 @@ fn assets_page(
                 .child(muted(
                     "Issue puts tokens in an ordered Cheque lock; the receiver claims it; the sender can withdraw after six epochs.",
                 ))
-                .child(field(cheque_args, "Type args in hex"))
+                .child(field_changed(
+                    cheque_args,
+                    "Type args in hex",
+                    invalidate.clone(),
+                ))
                 .child(
                     view()
                         .flex_row()
                         .gap(px(8.0))
-                        .child(field(cheque_receiver, "Other party's standard address"))
-                        .child(field(cheque_sender, "Cheque sender (for claims)"))
-                        .child(field(cheque_amount, "Token units")),
+                        .child(field_changed(
+                            cheque_receiver,
+                            "Other party's standard address",
+                            invalidate.clone(),
+                        ))
+                        .child(field_changed(
+                            cheque_sender,
+                            "Cheque sender (for claims)",
+                            invalidate.clone(),
+                        ))
+                        .child(field_changed(
+                            cheque_amount,
+                            "Token units",
+                            invalidate.clone(),
+                        )),
                 )
                 .child(
                     view()
@@ -5600,6 +5753,7 @@ fn pq_page(
     import: impl Fn() + 'static,
     review: impl Fn() + 'static,
     send: impl Fn() + 'static,
+    invalidate: impl Fn() + Clone + 'static,
 ) -> View {
     view()
         .gap(px(12.0))
@@ -5634,8 +5788,16 @@ fn pq_page(
                     view()
                         .flex_row()
                         .gap(px(8.0))
-                        .child(field(pq_receiver, "Receiver address"))
-                        .child(field(pq_amount, "Amount in CKB"))
+                        .child(field_changed(
+                            pq_receiver,
+                            "Receiver address",
+                            invalidate.clone(),
+                        ))
+                        .child(field_changed(
+                            pq_amount,
+                            "Amount in CKB",
+                            invalidate.clone(),
+                        ))
                         .child(primary_button("Review PQ transfer", review)),
                 )
                 .child(mono(move || pq_plan.get()))

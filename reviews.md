@@ -122,9 +122,14 @@ established as product regressions. No physical Ledger device was available.
   to sign when the current account, network, node, or plan hash differs from the
   recorded review. Remaining: ACP, Cheque, post-quantum, and DAO deposit plans now record and check the
   same reviewed context at sign time too (account/PQ address, network, node, hash).
-  Remaining: invalidate DAO/ACP/Cheque/PQ plans when their form fields change,
-  record recipient/amount/fee/selected inputs in the reviewed context, and show
-  exact outputs, change, and fee in the reviewed text.
+  Plan fields for DAO deposit, ACP, Cheque, and PQ now trigger the same
+  invalidation on edit. The reviewed context now stores the exact transaction
+  inputs, output capacities (including change), fee, hash, account, network, and
+  node (`review_details` / `plan_key`), and signing recomputes and compares all
+  of it. Remaining for R02: surface the exact outputs/change/fee list in the
+  visible review text (the plan summary still shows amounts, fee, and in/out
+  counts), and cover recipient/amount/rate as explicit context fields in the
+  summary text.
 - **R04 (in progress):** root `README.md` now states that the creation wizard shows
   the 24 words once on its backup step (it does not claim the desktop never shows
   the phrase), and the app README matches the actual wizard. Remaining: clean-profile
