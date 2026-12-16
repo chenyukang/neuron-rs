@@ -1,43 +1,76 @@
-name: Rust checks
+name: CI
 
 on:
   push:
+    branches: [main, nsh-ui]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+
 jobs:
-  core-and-cli:
+  workspace:
+    name: workspace (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          components: rustfmt, clippy
+          cache-workspaces: |
+            . -> target
+      - name: Format
+        if: runner.os == 'Linux'
+        run: cargo fmt --all -- --check
+      - name: Test workspace
+        run: cargo test --workspace --locked
+      - name: Lint workspace
+        if: runner.os == 'macOS'
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  app:
+    name: app (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
         os: [macos-15, macos-15-intel, ubuntu-24.04, windows-2022]
     runs-on: ${{ matrix.os }}
-    env:
-      CARGO_INCREMENTAL: "0"
+    defaults:
+      run:
+        working-directory: apps/neuron
     steps:
       - uses: actions/checkout@v4
-      - name: Check formatting
-        if: matrix.os == 'macos-15'
+      - name: Install GTK 4 development files
+        if: runner.os == 'Linux'
+        working-directory: .
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev clang
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          components: rustfmt, clippy
+          cache-workspaces: |
+            apps/neuron -> apps/neuron/target
+      - name: Format
+        if: runner.os == 'Linux'
         run: cargo fmt --all -- --check
-      - name: Test workspace
-        run: cargo test --workspace --locked
-      - name: Lint workspace
-        if: matrix.os == 'macos-15'
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-
-  app:
-    # The Native Shell app is a standalone crate (apps/neuron); it is built
-    # on macOS only for now, with the AppKit backend.
-    runs-on: macos-15
-    env:
-      CARGO_INCREMENTAL: "0"
-    steps:
-      - uses: actions/checkout@v4
-      - name: Test the nsh app
-        working-directory: apps/neuron
+      - name: Test the app
         run: cargo test --locked
-      - name: Build the nsh app
-        working-directory: apps/neuron
-        run: cargo build --locked
+      - name: Build the app
+        run: cargo build --release --locked
+      - name: Lint the app
+        if: runner.os == 'macOS'
+        run: cargo clippy --all-targets --locked -- -D warnings

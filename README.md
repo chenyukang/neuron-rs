@@ -1,5 +1,7 @@
 # Neuron Rust
 
+[![CI](https://github.com/chenyukang/neuron-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/chenyukang/neuron-rs/actions/workflows/ci.yml)
+
 An early Rust rewrite of the [Neuron](https://github.com/nervosnetwork/neuron)
 CKB desktop wallet. The desktop app is a Native Shell (nsh) application in
 [`apps/neuron`](apps/neuron); a CLI in `crates/neuron-cli` covers the same
@@ -126,8 +128,16 @@ cargo build --release
 ./target/debug/neuron                 # dev binary
 ```
 
-CI runs two jobs: `core-and-cli` (workspace tests + clippy) and `app` (macOS,
-the nsh app). The Ledger paths build with
+CI (`.github/workflows/ci.yml`) runs on macOS 15 (arm64 + Intel), Ubuntu 24.04,
+and Windows 2022:
+
+- `workspace` — `cargo test --workspace --locked` on all three platforms, with
+  `rustfmt --check` and `clippy -D warnings` on the Linux and macOS runners.
+- `app` — the standalone nsh app: `cargo test`, `cargo build --release`, and
+  `clippy -D warnings`. Linux installs `libgtk-4-dev` + `clang` for the GTK 4
+  backend; Windows builds the Win32/Direct2D backend.
+
+The Ledger paths build with
 `cargo build -p neuron-cli --features ledger-hid`; they pass mock-device
 fixtures but no physical device acceptance. See [docs/ledger.md](docs/ledger.md).
 

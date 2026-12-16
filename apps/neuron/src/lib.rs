@@ -5,19 +5,26 @@
 //! unsigned CKB transfer plan. Signing and broadcasting stay in the CLI until
 //! this UI grows a review flow.
 
-use nsh_base::{button, theme};
-use nsh_core::element::desktop::window as app_window;
-use nsh_core::element::{AdaptiveColor, rgb};
-use nsh_core::prelude::*;
 use neuron_core::{
     AccountDescriptor, Branch, DescriptorNetwork, IndexerAddressSource, NeuronAccount,
     PreparedTransfer, TransferRequest,
 };
 use neuron_journal::{Journal, Submission};
 use neuron_vault::{VaultError, unlock, unlock_neuron_master_key};
+use nsh_base::{button, theme};
+use nsh_core::element::desktop::window as app_window;
+use nsh_core::element::{AdaptiveColor, rgb};
+use nsh_core::prelude::*;
 use zeroize::Zeroizing;
 
-const PAGES: [&str; 6] = ["Overview", "History", "Nervos DAO", "Settings", "Special Assets", "sUDT"];
+const PAGES: [&str; 6] = [
+    "Overview",
+    "History",
+    "Nervos DAO",
+    "Settings",
+    "Special Assets",
+    "sUDT",
+];
 static NETWORK_KIND: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
 
 /// The network the app reads and addresses derive for. Signing stays testnet
@@ -37,7 +44,6 @@ fn set_network(kind: ckb_sdk::types::NetworkType) {
     };
     NETWORK_KIND.store(value, std::sync::atomic::Ordering::Relaxed);
 }
-
 
 fn signing_allowed() -> Result<(), String> {
     if network() == ckb_sdk::types::NetworkType::Testnet {
@@ -110,7 +116,10 @@ const ZH: &[(&str, &str)] = &[
     ("Change", "更改"),
     ("Toggle", "切换"),
     ("Lock window password", "锁屏密码"),
-    ("Keep the screen awake during synchronization", "同步时保持屏幕常亮"),
+    (
+        "Keep the screen awake during synchronization",
+        "同步时保持屏幕常亮",
+    ),
     ("Testnet only", "仅测试网"),
     ("Mainnet read-only", "主网只读"),
     ("Save settings", "保存设置"),
@@ -124,7 +133,10 @@ const ZH: &[(&str, &str)] = &[
     ("Create a New Wallet", "创建新钱包"),
     ("Next", "下一步"),
     ("Finish Create", "完成创建"),
-    ("Your new wallet seed has been generated", "新的钱包助记词已生成"),
+    (
+        "Your new wallet seed has been generated",
+        "新的钱包助记词已生成",
+    ),
     ("Replenish your seed", "补全助记词"),
     ("Copy address", "复制地址"),
     ("Close", "关闭"),
@@ -168,9 +180,7 @@ fn clear_signal(signal: &Signal<String>) {
 /// Re-encode an address in the legacy full format (the original wallet's
 /// address-format toggle).
 fn full_address(address: &str) -> String {
-    let Ok(parsed) =
-        <ckb_sdk::types::Address as std::str::FromStr>::from_str(address)
-    else {
+    let Ok(parsed) = <ckb_sdk::types::Address as std::str::FromStr>::from_str(address) else {
         return address.to_owned();
     };
     ckb_sdk::types::Address::new(parsed.network(), parsed.payload().clone(), false).to_string()
@@ -260,7 +270,7 @@ fn dump_ckb(shannons: u64) -> String {
     let digits = whole.to_string();
     let mut grouped = String::new();
     for (position, ch) in digits.chars().enumerate() {
-        if position > 0 && (digits.len() - position) % 3 == 0 {
+        if position > 0 && (digits.len() - position).is_multiple_of(3) {
             grouped.push(',');
         }
         grouped.push(ch);
@@ -353,7 +363,11 @@ fn secondary_button(
         .border_1()
         .border_color(move || theme().border)
         .on_press(action)
-        .child(text(label).text_size(px(13.0)).text_color(move || theme().foreground))
+        .child(
+            text(label)
+                .text_size(px(13.0))
+                .text_color(move || theme().foreground),
+        )
 }
 
 fn card() -> View {
@@ -405,7 +419,6 @@ fn field(value: Signal<String>, placeholder: impl Into<String>) -> Input {
         .on_change(move |typed: &str| value.set(typed.to_owned()))
 }
 
-
 const RAIL: AdaptiveColor = rail(0x22252a, 0x1b1d21);
 const RAIL_SELECTED: AdaptiveColor = rail(0x353a36, 0x3a3f3c);
 const RAIL_TEXT: AdaptiveColor = rail(0xa8b0aa, 0xa8b0aa);
@@ -442,13 +455,7 @@ fn rail_item(
         .px(px(12.0))
         .py(px(8.0))
         .rounded(move || theme().radius)
-        .bg(move || {
-            if selected() {
-                RAIL_SELECTED
-            } else {
-                RAIL
-            }
-        })
+        .bg(move || if selected() { RAIL_SELECTED } else { RAIL })
         .on_press(move || page.set(index))
         .child(
             view()
@@ -456,20 +463,19 @@ fn rail_item(
                 .gap(px(10.0))
                 .items_center()
                 .child(
-                    text(rail_glyph(index)).text_size(px(15.0)).text_color(move || {
-                        if selected() { theme().card } else { RAIL_FAINT }
-                    }),
+                    text(rail_glyph(index))
+                        .text_size(px(15.0))
+                        .text_color(move || if selected() { theme().card } else { RAIL_FAINT }),
                 )
                 .child(
                     text(localized(language, label))
                         .text_size(px(14.0))
-                        .text_color(move || {
-                            if selected() { theme().card } else { RAIL_TEXT }
-                        }),
+                        .text_color(move || if selected() { theme().card } else { RAIL_TEXT }),
                 ),
         )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sidebar(
     page: Signal<usize>,
     address: Signal<String>,
@@ -481,8 +487,8 @@ fn sidebar(
     language: Signal<String>,
 ) -> View {
     let mut items: Vec<AnyElement> = Vec::new();
-    for index in 0..4usize {
-        items.push(rail_item(page, index, PAGES[index], language).into_element());
+    for (index, label) in PAGES.iter().enumerate().take(4) {
+        items.push(rail_item(page, index, label, language).into_element());
     }
     let open = move || experimental_open.get();
     items.push(
@@ -491,13 +497,7 @@ fn sidebar(
             .px(px(14.0))
             .py(px(9.0))
             .rounded(move || theme().radius)
-            .bg(move || {
-                if page.get() >= 4 {
-                    RAIL_SELECTED
-                } else {
-                    RAIL
-                }
-            })
+            .bg(move || if page.get() >= 4 { RAIL_SELECTED } else { RAIL })
             .on_press(move || experimental_open.set(!experimental_open.get()))
             .child(
                 view()
@@ -509,11 +509,7 @@ fn sidebar(
                             .flex_row()
                             .gap(px(10.0))
                             .items_center()
-                            .child(
-                                text("⚗")
-                                    .text_size(px(15.0))
-                                    .text_color(move || RAIL_FAINT),
-                            )
+                            .child(text("⚗").text_size(px(15.0)).text_color(move || RAIL_FAINT))
                             .child(
                                 text(localized(language, "Experimental"))
                                     .text_size(px(14.0))
@@ -534,16 +530,19 @@ fn sidebar(
             )
             .into_element(),
     );
-    items.push(when(move || open(), move || {
-        view()
-            .gap(px(2.0))
-            .pl(px(10.0))
-            .child(rail_item(page, 4, "Special Assets", language))
-            .child(rail_item(page, 5, "sUDT", language))
-            .child(rail_item(page, 10, "Messages", language))
-            .child(rail_item(page, 11, "Post-quantum", language))
-            .child(rail_item(page, 12, "Offline packages", language))
-    }).into_element());
+    items.push(
+        when(open, move || {
+            view()
+                .gap(px(2.0))
+                .pl(px(10.0))
+                .child(rail_item(page, 4, "Special Assets", language))
+                .child(rail_item(page, 5, "sUDT", language))
+                .child(rail_item(page, 10, "Messages", language))
+                .child(rail_item(page, 11, "Post-quantum", language))
+                .child(rail_item(page, 12, "Offline packages", language))
+        })
+        .into_element(),
+    );
     view()
         .w(px(200.0))
         .flex_col()
@@ -597,10 +596,7 @@ fn sidebar(
                 .child(
                     text(move || {
                         let current = descriptor_path.get();
-                        let index = descriptors
-                            .get()
-                            .iter()
-                            .position(|path| path == &current);
+                        let index = descriptors.get().iter().position(|path| path == &current);
                         match index {
                             Some(index) => display_name(&wallet_names.get(), index, &current),
                             None => "Wallet".to_owned(),
@@ -622,7 +618,11 @@ fn sidebar(
             text(move || {
                 format!(
                     "{} · node in Settings",
-                    if net_kind.get() == 1 { "Mainnet" } else { "Testnet" }
+                    if net_kind.get() == 1 {
+                        "Mainnet"
+                    } else {
+                        "Testnet"
+                    }
                 )
             })
             .text_size(px(11.0))
@@ -1248,7 +1248,10 @@ pub fn Shell() -> impl IntoElement {
             return;
         }
         if !password_ok(&password) {
-            status.set("Use at least 8 characters with three of: digits, lowercase, uppercase, symbols.".to_owned());
+            status.set(
+                "Use at least 8 characters with three of: digits, lowercase, uppercase, symbols."
+                    .to_owned(),
+            );
             return;
         }
         if password.as_str() != confirm {
@@ -1329,35 +1332,33 @@ pub fn Shell() -> impl IntoElement {
         }
     };
 
-    let load_journal = move || {
-        match Journal::open_local().and_then(|journal| journal.list()) {
-            Ok(records) => {
-                journal_rows.set(
-                    records
-                        .iter()
-                        .map(|record| {
-                            format!(
-                                "{} · {} · {}",
-                                short(&format!("{:#x}", record.tx_hash), 18, 8),
-                                record
-                                    .chain_status
-                                    .as_ref()
-                                    .map(|status| format!("{status:?}").to_ascii_lowercase())
-                                    .unwrap_or_else(|| "not checked".to_owned()),
-                                match record.submission {
-                                    Submission::Requested => "requested",
-                                    Submission::Accepted => "accepted",
-                                },
-                            )
-                            .trim_end()
-                            .to_owned()
-                        })
-                        .collect::<Vec<_>>(),
-                );
-                status.set(format!("Loaded {} local submissions.", records.len()));
-            }
-            Err(error) => status.set(format!("Could not read the journal: {error}")),
+    let load_journal = move || match Journal::open_local().and_then(|journal| journal.list()) {
+        Ok(records) => {
+            journal_rows.set(
+                records
+                    .iter()
+                    .map(|record| {
+                        format!(
+                            "{} · {} · {}",
+                            short(&format!("{:#x}", record.tx_hash), 18, 8),
+                            record
+                                .chain_status
+                                .as_ref()
+                                .map(|status| format!("{status:?}").to_ascii_lowercase())
+                                .unwrap_or_else(|| "not checked".to_owned()),
+                            match record.submission {
+                                Submission::Requested => "requested",
+                                Submission::Accepted => "accepted",
+                            },
+                        )
+                        .trim_end()
+                        .to_owned()
+                    })
+                    .collect::<Vec<_>>(),
+            );
+            status.set(format!("Loaded {} local submissions.", records.len()));
         }
+        Err(error) => status.set(format!("Could not read the journal: {error}")),
     };
 
     let refresh_journal = move || {
@@ -1710,8 +1711,8 @@ pub fn Shell() -> impl IntoElement {
             }
         })
     };
-    let select_action: std::rc::Rc<dyn Fn(String, u32, bool)> = std::rc::Rc::new(
-        move |hash: String, index: u32, select: bool| {
+    let select_action: std::rc::Rc<dyn Fn(String, u32, bool)> =
+        std::rc::Rc::new(move |hash: String, index: u32, select: bool| {
             let Ok(h256) = hash.parse::<ckb_types::H256>() else {
                 status.set("Invalid cell hash.".to_owned());
                 return;
@@ -1728,8 +1729,7 @@ pub fn Shell() -> impl IntoElement {
             }
             selected_count.set(points.len());
             selected_cells.replace(points);
-        },
-    );
+        });
 
     let load_dao = move || {
         let watch = address.get();
@@ -1782,10 +1782,7 @@ pub fn Shell() -> impl IntoElement {
                             .positions
                             .iter()
                             .filter(|position| {
-                                matches!(
-                                    position.phase,
-                                    neuron_core::DaoPhase::PreparingWithdrawal
-                                )
+                                matches!(position.phase, neuron_core::DaoPhase::PreparingWithdrawal)
                             })
                             .map(row)
                             .collect::<Vec<_>>(),
@@ -1843,7 +1840,9 @@ pub fn Shell() -> impl IntoElement {
                 }
                 .map_err(|error| error.to_string())?;
                 neuron_journal::CellProtection::open_local()
-                    .and_then(|protection| protection.ensure_unprotected("testnet", &prepared.transaction()))
+                    .and_then(|protection| {
+                        protection.ensure_unprotected("testnet", &prepared.transaction())
+                    })
                     .map_err(|error| error.to_string())?;
                 Ok::<_, String>(prepared)
             })
@@ -1901,9 +1900,7 @@ pub fn Shell() -> impl IntoElement {
                 Ok(hash) => {
                     if let Ok(expected) = hash.parse::<ckb_types::H256>() {
                         let _ = neuron_journal::Journal::open_local()
-                            .and_then(|journal| {
-                                journal.set_note(&expected, &description.get())
-                            });
+                            .and_then(|journal| journal.set_note(&expected, &description.get()));
                     }
                     token_hash.set(hash.clone());
                     status.set(format!("Token transaction {hash} submitted and journaled."));
@@ -1931,7 +1928,10 @@ pub fn Shell() -> impl IntoElement {
             return;
         }
         if !password_ok(&new_password) {
-            status.set("Use at least 8 characters with three of: digits, lowercase, uppercase, symbols.".to_owned());
+            status.set(
+                "Use at least 8 characters with three of: digits, lowercase, uppercase, symbols."
+                    .to_owned(),
+            );
             return;
         }
         let path = wallet_vault_path();
@@ -1952,9 +1952,8 @@ pub fn Shell() -> impl IntoElement {
             ) {
                 Ok(master) => {
                     match neuron_vault::create_neuron_master_key(&path, &master, &new_password) {
-                        Ok(()) => {
-                            NeuronAccount::from_master_key(&master).map_err(|error| error.to_string())
-                        }
+                        Ok(()) => NeuronAccount::from_master_key(&master)
+                            .map_err(|error| error.to_string()),
                         Err(error) => Err(error.to_string()),
                     }
                 }
@@ -2004,7 +2003,10 @@ pub fn Shell() -> impl IntoElement {
                     language: language.get(),
                 });
                 page.set(0);
-                status.set(format!("{name} imported at {}. Back up the vault file and its password.", path.display()));
+                status.set(format!(
+                    "{name} imported at {}. Back up the vault file and its password.",
+                    path.display()
+                ));
             }
             Err(error) => status.set(format!("Could not save the descriptor: {error}")),
         }
@@ -2216,8 +2218,8 @@ pub fn Shell() -> impl IntoElement {
             }
         })
     };
-    let select_action: std::rc::Rc<dyn Fn(String, u32, bool)> = std::rc::Rc::new(
-        move |hash: String, index: u32, select: bool| {
+    let select_action: std::rc::Rc<dyn Fn(String, u32, bool)> =
+        std::rc::Rc::new(move |hash: String, index: u32, select: bool| {
             let Ok(h256) = hash.parse::<ckb_types::H256>() else {
                 status.set("Invalid cell hash.".to_owned());
                 return;
@@ -2234,8 +2236,7 @@ pub fn Shell() -> impl IntoElement {
             }
             selected_count.set(points.len());
             selected_cells.replace(points);
-        },
-    );
+        });
 
     let load_dao = move || {
         let watch = address.get();
@@ -2288,10 +2289,7 @@ pub fn Shell() -> impl IntoElement {
                             .positions
                             .iter()
                             .filter(|position| {
-                                matches!(
-                                    position.phase,
-                                    neuron_core::DaoPhase::PreparingWithdrawal
-                                )
+                                matches!(position.phase, neuron_core::DaoPhase::PreparingWithdrawal)
                             })
                             .map(row)
                             .collect::<Vec<_>>(),
@@ -2349,7 +2347,9 @@ pub fn Shell() -> impl IntoElement {
                 }
                 .map_err(|error| error.to_string())?;
                 neuron_journal::CellProtection::open_local()
-                    .and_then(|protection| protection.ensure_unprotected("testnet", &prepared.transaction()))
+                    .and_then(|protection| {
+                        protection.ensure_unprotected("testnet", &prepared.transaction())
+                    })
                     .map_err(|error| error.to_string())?;
                 Ok::<_, String>(prepared)
             })
@@ -2407,9 +2407,7 @@ pub fn Shell() -> impl IntoElement {
                 Ok(hash) => {
                     if let Ok(expected) = hash.parse::<ckb_types::H256>() {
                         let _ = neuron_journal::Journal::open_local()
-                            .and_then(|journal| {
-                                journal.set_note(&expected, &description.get())
-                            });
+                            .and_then(|journal| journal.set_note(&expected, &description.get()));
                     }
                     token_hash.set(hash.clone());
                     status.set(format!("Token transaction {hash} submitted and journaled."));
@@ -2437,7 +2435,10 @@ pub fn Shell() -> impl IntoElement {
             return;
         }
         if !password_ok(&new_password) {
-            status.set("Use at least 8 characters with three of: digits, lowercase, uppercase, symbols.".to_owned());
+            status.set(
+                "Use at least 8 characters with three of: digits, lowercase, uppercase, symbols."
+                    .to_owned(),
+            );
             return;
         }
         let path = wallet_vault_path();
@@ -2601,10 +2602,8 @@ pub fn Shell() -> impl IntoElement {
         busy.set(true);
         status.set("Signing and submitting the ACP transaction…".to_owned());
         spawn(async move {
-            let joined = blocking(move || {
-                sign_and_send(&plan, &watch, &vault, &password, &url, mode)
-            })
-            .await;
+            let joined =
+                blocking(move || sign_and_send(&plan, &watch, &vault, &password, &url, mode)).await;
             let result = match joined {
                 Ok(inner) => inner,
                 Err(error) => Err(error.to_string()),
@@ -2738,10 +2737,8 @@ pub fn Shell() -> impl IntoElement {
         busy.set(true);
         status.set("Signing and submitting the Cheque transaction…".to_owned());
         spawn(async move {
-            let joined = blocking(move || {
-                sign_and_send(&plan, &watch, &vault, &password, &url, mode)
-            })
-            .await;
+            let joined =
+                blocking(move || sign_and_send(&plan, &watch, &vault, &password, &url, mode)).await;
             let result = match joined {
                 Ok(inner) => inner,
                 Err(error) => Err(error.to_string()),
@@ -2767,16 +2764,14 @@ pub fn Shell() -> impl IntoElement {
         dark_mode.set(next_dark);
     };
 
-    let verify_message = move || {
-        match neuron_core::verify_neuron_message(
-            &msg_address.get(),
-            &msg_text.get(),
-            &msg_signature.get(),
-        ) {
-            Ok(Some(format)) => msg_result.set(format!("Valid signature ({format:?}).")),
-            Ok(None) => msg_result.set("Signature does not match this address.".to_owned()),
-            Err(error) => msg_result.set(format!("Could not verify: {error}")),
-        }
+    let verify_message = move || match neuron_core::verify_neuron_message(
+        &msg_address.get(),
+        &msg_text.get(),
+        &msg_signature.get(),
+    ) {
+        Ok(Some(format)) => msg_result.set(format!("Valid signature ({format:?}).")),
+        Ok(None) => msg_result.set("Signature does not match this address.".to_owned()),
+        Err(error) => msg_result.set(format!("Could not verify: {error}")),
     };
 
     let sign_message = move || {
@@ -2871,7 +2866,10 @@ pub fn Shell() -> impl IntoElement {
                     sync_label.set(if progress.synced {
                         format!("Synced {}%", progress.percent)
                     } else {
-                        format!("Syncing {}% · {} behind", progress.percent, progress.blocks_behind)
+                        format!(
+                            "Syncing {}% · {} behind",
+                            progress.percent, progress.blocks_behind
+                        )
                     });
                 }
                 Ok(Err(error)) => {
@@ -3028,7 +3026,10 @@ pub fn Shell() -> impl IntoElement {
             return;
         }
         if !password_ok(&password) {
-            status.set("Use at least 8 characters with three of: digits, lowercase, uppercase, symbols.".to_owned());
+            status.set(
+                "Use at least 8 characters with three of: digits, lowercase, uppercase, symbols."
+                    .to_owned(),
+            );
             return;
         }
         let path = wallet_vault_path();
@@ -3044,21 +3045,21 @@ pub fn Shell() -> impl IntoElement {
                     neuron_vault::create_post_quantum_key(&path, &key.secret_bytes(), &password)
                         .map_err(|error| error.to_string());
                 match (created, key.descriptor(DescriptorNetwork::Testnet)) {
-                    (Ok(()), Ok(descriptor)) => {
-                        match descriptor.post_quantum_address() {
-                            Ok(pq) => {
-                                pq_address.set(pq);
-                                pq_vault_path.set(path.display().to_string());
-                                status.set(format!(
+                    (Ok(()), Ok(descriptor)) => match descriptor.post_quantum_address() {
+                        Ok(pq) => {
+                            pq_address.set(pq);
+                            pq_vault_path.set(path.display().to_string());
+                            status.set(format!(
                                     "Post-quantum key created at {}. Back up the vault and its password.",
                                     path.display()
                                 ));
-                            }
-                            Err(error) => status.set(format!("Could not derive PQ address: {error}")),
                         }
-                    }
+                        Err(error) => status.set(format!("Could not derive PQ address: {error}")),
+                    },
                     (Err(error), _) => status.set(format!("Could not create PQ key: {error}")),
-                    (_, Err(error)) => status.set(format!("Could not derive PQ descriptor: {error}")),
+                    (_, Err(error)) => {
+                        status.set(format!("Could not derive PQ descriptor: {error}"))
+                    }
                 }
             }
             Err(error) => status.set(format!("Could not generate a PQ key: {error}")),
@@ -3072,7 +3073,10 @@ pub fn Shell() -> impl IntoElement {
             return;
         }
         if !password_ok(&password) {
-            status.set("Use at least 8 characters with three of: digits, lowercase, uppercase, symbols.".to_owned());
+            status.set(
+                "Use at least 8 characters with three of: digits, lowercase, uppercase, symbols."
+                    .to_owned(),
+            );
             return;
         }
         let mut secret = Zeroizing::new([0u8; 64]);
@@ -3100,10 +3104,7 @@ pub fn Shell() -> impl IntoElement {
                     Ok(pq) => {
                         pq_address.set(pq);
                         pq_vault_path.set(path.display().to_string());
-                        status.set(format!(
-                            "Post-quantum key restored at {}.",
-                            path.display()
-                        ));
+                        status.set(format!("Post-quantum key restored at {}.", path.display()));
                     }
                     Err(error) => status.set(format!("Could not derive PQ address: {error}")),
                 },
@@ -3188,17 +3189,14 @@ pub fn Shell() -> impl IntoElement {
         status.set("Signing and submitting the post-quantum transfer…".to_owned());
         spawn(async move {
             let joined = blocking(move || {
-                let secret = neuron_vault::unlock_post_quantum_key(
-                    std::path::Path::new(&vault),
-                    &password,
-                )
-                .map_err(|error| error.to_string())?;
+                let secret =
+                    neuron_vault::unlock_post_quantum_key(std::path::Path::new(&vault), &password)
+                        .map_err(|error| error.to_string())?;
                 let key = neuron_core::PostQuantumKey::from_secret_bytes(&secret)
                     .map_err(|error| error.to_string())?;
-                let signed = neuron_core::sign_prepared_post_quantum_transfer(
-                    plan, &key, &sender, &url,
-                )
-                .map_err(|error| error.to_string())?;
+                let signed =
+                    neuron_core::sign_prepared_post_quantum_transfer(plan, &key, &sender, &url)
+                        .map_err(|error| error.to_string())?;
                 submit_signed(signed.transaction, &url)
             })
             .await;
@@ -3499,16 +3497,16 @@ pub fn Shell() -> impl IntoElement {
             return;
         };
         if watch.is_empty() || pq_receiver.get().is_empty() || path.is_empty() || busy.get() {
-            pq_pkg_text.set("Create a PQ account, then fill the receiver and output path.".to_owned());
+            pq_pkg_text
+                .set("Create a PQ account, then fill the receiver and output path.".to_owned());
             return;
         }
         let to = pq_receiver.get();
         busy.set(true);
         spawn(async move {
-            let joined = blocking(move || {
-                plan_pq_package(&url, &watch, &to, amount_shannons, 1_000, &path)
-            })
-            .await;
+            let joined =
+                blocking(move || plan_pq_package(&url, &watch, &to, amount_shannons, 1_000, &path))
+                    .await;
             busy.set(false);
             match joined {
                 Ok(Ok(review)) => pq_pkg_text.set(review),
@@ -3561,7 +3559,6 @@ pub fn Shell() -> impl IntoElement {
                     descriptor_index.set(0);
                     persist_accounts();
                     status.set("Saved account forgotten.".to_owned());
-                    return;
                 }
                 Err(error) => status.set(format!("Could not read the next descriptor: {error}")),
             }
@@ -3654,16 +3651,26 @@ pub fn Shell() -> impl IntoElement {
             let joined = blocking(move || {
                 let signed = match unlock(std::path::Path::new(&vault), &password) {
                     Ok(phrase) => neuron_core::sign_prepared_dao_deposit(
-                        plan, &phrase, Branch::Receiving, 0, network(), &watch, &url,
+                        plan,
+                        &phrase,
+                        Branch::Receiving,
+                        0,
+                        network(),
+                        &watch,
+                        &url,
                     ),
                     Err(VaultError::InvalidFormat) => {
-                        let master = unlock_neuron_master_key(
-                            std::path::Path::new(&vault),
-                            &password,
-                        )
-                        .map_err(|error| error.to_string())?;
+                        let master =
+                            unlock_neuron_master_key(std::path::Path::new(&vault), &password)
+                                .map_err(|error| error.to_string())?;
                         neuron_core::sign_prepared_dao_deposit_from_master(
-                            plan, &master, Branch::Receiving, 0, network(), &watch, &url,
+                            plan,
+                            &master,
+                            Branch::Receiving,
+                            0,
+                            network(),
+                            &watch,
+                            &url,
                         )
                     }
                     Err(error) => return Err(error.to_string()),
@@ -3726,7 +3733,10 @@ pub fn Shell() -> impl IntoElement {
         let enable = !keep_awake.get();
         keep_awake.set(enable);
         if enable {
-            match std::process::Command::new("caffeinate").args(["-d", "-i"]).spawn() {
+            match std::process::Command::new("caffeinate")
+                .args(["-d", "-i"])
+                .spawn()
+            {
                 Ok(child) => {
                     awake_process.replace(Some(child));
                     status.set("Screen-awake assertion on while this preview runs.".to_owned());
@@ -3781,7 +3791,11 @@ pub fn Shell() -> impl IntoElement {
     };
 
     let add_token_meta = move || {
-        let args = token_args_input.get().trim().trim_start_matches("0x").to_ascii_lowercase();
+        let args = token_args_input
+            .get()
+            .trim()
+            .trim_start_matches("0x")
+            .to_ascii_lowercase();
         let symbol = token_symbol_input.get().trim().to_owned();
         let Ok(decimals) = token_decimals_input.get().trim().parse::<u8>() else {
             status.set("Token decimals must be a whole number from 0 to 38.".to_owned());
@@ -3793,7 +3807,11 @@ pub fn Shell() -> impl IntoElement {
         }
         let mut metas = token_metas.get();
         metas.retain(|meta| meta.type_args != args);
-        metas.push(TokenMeta { type_args: args, symbol: symbol.clone(), decimals });
+        metas.push(TokenMeta {
+            type_args: args,
+            symbol: symbol.clone(),
+            decimals,
+        });
         token_metas.set(metas.clone());
         token_args_input.set(String::new());
         token_symbol_input.set(String::new());
@@ -3822,8 +3840,7 @@ pub fn Shell() -> impl IntoElement {
     // wallet) start on their own; only `address` is tracked so the effect does
     // not re-run on the status and busy writes the refresh makes.
     {
-        let refresh_wallet = refresh_wallet.clone();
-        let sync = refresh_sync.clone();
+        let sync = refresh_sync;
         effect(move || {
             let watch = address.get();
             let _node = node.get();
@@ -3837,12 +3854,21 @@ pub fn Shell() -> impl IntoElement {
     }
     let tokens_load = load_assets.clone();
     let assets_load = load_assets.clone();
-    let refresh_for_header = refresh_all.clone();
+    let refresh_for_header = refresh_all;
     view()
         .flex_1()
         .flex_row()
         .bg(move || theme().background)
-        .child(sidebar(page, address, descriptor_path, descriptors, experimental_open, net_kind, wallet_names, language))
+        .child(sidebar(
+            page,
+            address,
+            descriptor_path,
+            descriptors,
+            experimental_open,
+            net_kind,
+            wallet_names,
+            language,
+        ))
         .child(
             view()
                 .flex_1()
@@ -3869,9 +3895,9 @@ pub fn Shell() -> impl IntoElement {
                                     text(move || {
                                         tr(&language.get(), page_title(page.get())).to_owned()
                                     })
-                                        .text_size(px(18.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(move || theme().foreground),
+                                    .text_size(px(18.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(move || theme().foreground),
                                 ),
                         )
                         .child(
@@ -3892,7 +3918,11 @@ pub fn Shell() -> impl IntoElement {
                                             .to_owned();
                                         format!(
                                             "{} {}",
-                                            if net_kind.get() == 1 { "Mainnet" } else { "Testnet" },
+                                            if net_kind.get() == 1 {
+                                                "Mainnet"
+                                            } else {
+                                                "Testnet"
+                                            },
                                             host
                                         )
                                     })
@@ -3935,7 +3965,7 @@ pub fn Shell() -> impl IntoElement {
                                         .border_1()
                                         .border_color(move || theme().border)
                                         .disabled(move || refreshing.get())
-                                        .on_press(move || refresh_for_header())
+                                        .on_press(refresh_for_header)
                                         .child(
                                             text(move || {
                                                 let key = if refreshing.get() {
@@ -3964,271 +3994,322 @@ pub fn Shell() -> impl IntoElement {
                         .child(muted(move || status.get())),
                 )
                 .child(
-                    scroll()
-                        .flex_1()
-                        .child(view().p(px(20.0)).gap(px(12.0))
-                        .child(when(move || page.get() == 0, move || overview(
-                            address,
-                            total,
-                            dao_locked,
-                            history,
-                            hide_balance,
-                            receive_open,
-                            refresh_balance.clone(),
-                            move || page.set(SEND_PAGE),
-                            move || page.set(2),
-                            move || page.set(1),
-                            next_receive_address,
-                            wallet_names,
-                            address_full,
-                            language,
-                            refreshing,
-                        )))
-
-                        .child(when(move || page.get() == 6, move || send_page(
-                            receiver,
-                            amount,
-                            fee_rate,
-                            plan,
-                            vault_path,
-                            vault_password,
-                            signed_hash,
-                            token_standard,
-                            token_args,
-                            token_receiver,
-                            token_amount,
-                            token_plan,
-                            token_hash,
-                            total,
-                            description,
-                            review_send.clone(),
-                            review_send_all.clone(),
-                            sign_send.clone(),
-                            review_token.clone(),
-                            send_token.clone(),
-                            advanced_open,
-                            invalidate_send.clone(),
-                        )))
-                        .child(when(move || page.get() == TOKENS_PAGE, move || {
-                            let load = tokens_load.clone();
-                            tokens_page(token_rows, token_metas, load)
-                        }))
-                        .child(when(move || page.get() == 4, move || {
-                            let load = assets_load.clone();
-                            let protect = protect_action.clone();
-                            let select = select_action.clone();
-                            let plan_acp = plan_acp.clone();
-                            let send_acp = send_acp.clone();
-                            let plan_cheque = plan_cheque.clone();
-                            let send_cheque = send_cheque.clone();
-                            assets_page(
-                                token_rows,
-                                cell_rows,
-                                selected_count,
-                                load,
-                                protect,
-                                select,
-                                acp_amount,
-                                acp_plan,
-                                acp_hash,
-                                cheque_sender,
-                                cheque_receiver,
-                                cheque_args,
-                                cheque_amount,
-                                cheque_plan,
-                                cheque_hash,
-                                vault_path,
-                                vault_password,
-                                plan_acp,
-                                send_acp,
-                                plan_cheque,
-                                send_cheque,
-                                account_capacity,
-                                account_token_rows,
-                                acp_rows,
-                                load_account_assets.clone(),
-                                load_acp.clone(),
-                                move || page.set(TOKENS_PAGE),
-                                token_metas,
-                            )
-                        }))
-                        .child(when(move || page.get() == 2, move || dao_page(
-                            dao_deposit_rows,
-                            dao_withdraw_rows,
-                            account_dao_rows,
-                            dao_tab,
-                            dao_available,
-                            dao_locked,
-                            dao_amount,
-                            dao_plan,
-                            dao_hash,
-                            vault_path,
-                            vault_password,
-                            load_dao.clone(),
-                            load_account_dao.clone(),
-                            plan_dao_deposit.clone(),
-                            send_dao_deposit.clone(),
-                        )))
-                        .child(when(move || page.get() == 1, move || history_page(
-                            history,
-                            history_selected,
-                            history_page_no,
-                            history_filter,
-                            history_query,
-                            account_history_rows,
-                            journal_rows,
-                            load_journal.clone(),
-                            refresh_journal.clone(),
-                            load_account_history.clone(),
-                        )))
-                        .child(when(move || page.get() == 3, move || settings_page(
-                            node,
-                            descriptor_path,
-                            descriptors,
-                            address,
-                            wallet_names,
-                            start_wizard.clone(),
-                            save_settings_action.clone(),
-                            manage_accounts.clone(),
-                            open_import.clone(),
-                            select_account.clone(),
-                            dark_mode,
-                            fee_baseline,
-                            fee_minimum,
-                            fee_median,
-                            toggle_theme.clone(),
-                            read_fees.clone(),
-                            use_baseline.clone(),
-                            move || page.set(MESSAGES_PAGE),
-                            move || page.set(PQ_PAGE),
-                            move || page.set(OFFLINE_PAGE),
-                            backup_vault,
-                            backup_password,
-                            backup_result,
-                            check_backup_action.clone(),
-                            add_menu_open,
-                            add_network_open,
-                            net_kind,
-                            select_network.clone(),
-                            refresh_journal.clone(),
-                            node,
-                            reset_node.clone(),
-                            keep_awake,
-                            toggle_keep_awake.clone(),
-                            language,
-                            rename_input,
-                            rename_wallet.clone(),
-                            token_metas,
-                            token_args_input,
-                            token_symbol_input,
-                            token_decimals_input,
-                            add_token_meta.clone(),
-                            status,
-                        )))
-                        .child(when(move || page.get() == ACCOUNTS_PAGE, move || {
-                            let load = load_descriptor.clone();
-                            let scan = scan_account.clone();
-                            let switch = select_account.clone();
-                            accounts_page(
-                                descriptor_path,
-                                load_path,
-                                descriptors,
-                                wallet_names,
-                                account_rows,
-                                next_receive,
-                                load,
-                                scan,
-                                switch,
-                                forget_account.clone(),
-                            )
-                        }))
-                        .child(when(move || page.get() == OFFLINE_PAGE, move || {
-                            offline_page(OfflineActions {
-                                plain_path: plain_pkg_path,
-                                plain_signed: plain_signed_path,
-                                plain_text: plain_pkg_text,
-                                token_path: token_pkg_path,
-                                token_signed: token_signed_path,
-                                token_text: token_pkg_text,
-                                pq_path: pq_pkg_path,
-                                pq_signed: pq_signed_path,
-                                pq_text: pq_pkg_text,
-                                plain_plan: std::rc::Rc::new(plain_pkg_plan.clone()),
-                                plain_verify: std::rc::Rc::new(plain_pkg_verify.clone()),
-                                plain_sign: std::rc::Rc::new(plain_pkg_sign.clone()),
-                                plain_submit: std::rc::Rc::new(plain_pkg_submit.clone()),
-                                token_plan: std::rc::Rc::new(token_pkg_plan.clone()),
-                                token_verify: std::rc::Rc::new(token_pkg_verify.clone()),
-                                token_sign: std::rc::Rc::new(token_pkg_sign.clone()),
-                                token_submit: std::rc::Rc::new(token_pkg_submit.clone()),
-                                pq_plan: std::rc::Rc::new(pq_pkg_plan.clone()),
-                                pq_verify: std::rc::Rc::new(pq_pkg_verify.clone()),
-                                pq_sign: std::rc::Rc::new(pq_pkg_sign.clone()),
-                                pq_submit: std::rc::Rc::new(pq_pkg_submit.clone()),
-                            })
-                        }))
-                        .child(when(move || page.get() == PQ_PAGE, move || {
-                            let generate = pq_generate.clone();
-                            let import = pq_import.clone();
-                            let review = pq_review.clone();
-                            let send = pq_send.clone();
-                            pq_page(
-                                pq_vault_path,
-                                pq_password,
-                                pq_confirm,
-                                pq_recovery,
-                                pq_address,
-                                pq_receiver,
-                                pq_amount,
-                                pq_plan,
-                                pq_hash,
-                                generate,
-                                import,
-                                review,
-                                send,
-                            )
-                        }))
-                        .child(when(move || page.get() == MESSAGES_PAGE, move || {
-                            let verify = verify_message.clone();
-                            let sign = sign_message.clone();
-                            messages_page(
-                                msg_address,
-                                msg_text,
-                                msg_signature,
-                                msg_result,
-                                vault_path,
-                                vault_password,
-                                verify,
-                                sign,
-                            )
-                        }))
-                        .child(when(move || page.get() == IMPORT_PAGE, move || {
-                            let import = import_wallet.clone();
-                            import_page(
-                                import_mode,
-                                import_phrase,
-                                import_keystore,
-                                import_source_password,
-                                import_new_password,
-                                import_confirm,
-                                import,
-                            )
-                        }))
-                        .child(when(move || page.get() == WIZARD_PAGE, move || wallet_wizard(
-                            wizard_step,
-                            seed_words,
-                            seed_blanks,
-                            word_a,
-                            word_b,
-                            word_c,
-                            wallet_name,
-                            wallet_password,
-                            wallet_confirm,
-                            generate_seed_words.clone(),
-                            verify_seed.clone(),
-                            finish_wizard.clone(),
-                        ))),
-                        ),
+                    scroll().flex_1().child(
+                        view()
+                            .p(px(20.0))
+                            .gap(px(12.0))
+                            .child(when(
+                                move || page.get() == 0,
+                                move || {
+                                    overview(
+                                        address,
+                                        total,
+                                        dao_locked,
+                                        history,
+                                        hide_balance,
+                                        receive_open,
+                                        refresh_balance,
+                                        move || page.set(SEND_PAGE),
+                                        move || page.set(2),
+                                        move || page.set(1),
+                                        next_receive_address,
+                                        wallet_names,
+                                        address_full,
+                                        language,
+                                        refreshing,
+                                    )
+                                },
+                            ))
+                            .child(when(
+                                move || page.get() == 6,
+                                move || {
+                                    send_page(
+                                        receiver,
+                                        amount,
+                                        fee_rate,
+                                        plan,
+                                        vault_path,
+                                        vault_password,
+                                        signed_hash,
+                                        token_standard,
+                                        token_args,
+                                        token_receiver,
+                                        token_amount,
+                                        token_plan,
+                                        token_hash,
+                                        total,
+                                        description,
+                                        review_send,
+                                        review_send_all,
+                                        sign_send,
+                                        review_token,
+                                        send_token,
+                                        advanced_open,
+                                        invalidate_send,
+                                    )
+                                },
+                            ))
+                            .child(when(
+                                move || page.get() == TOKENS_PAGE,
+                                move || {
+                                    let load = tokens_load.clone();
+                                    tokens_page(token_rows, token_metas, load)
+                                },
+                            ))
+                            .child(when(
+                                move || page.get() == 4,
+                                move || {
+                                    let load = assets_load.clone();
+                                    let protect = protect_action.clone();
+                                    let select = select_action.clone();
+                                    let plan_acp = plan_acp;
+                                    let send_acp = send_acp;
+                                    let plan_cheque = plan_cheque;
+                                    let send_cheque = send_cheque;
+                                    assets_page(
+                                        token_rows,
+                                        cell_rows,
+                                        selected_count,
+                                        load,
+                                        protect,
+                                        select,
+                                        acp_amount,
+                                        acp_plan,
+                                        acp_hash,
+                                        cheque_sender,
+                                        cheque_receiver,
+                                        cheque_args,
+                                        cheque_amount,
+                                        cheque_plan,
+                                        cheque_hash,
+                                        vault_path,
+                                        vault_password,
+                                        plan_acp,
+                                        send_acp,
+                                        plan_cheque,
+                                        send_cheque,
+                                        account_capacity,
+                                        account_token_rows,
+                                        acp_rows,
+                                        load_account_assets,
+                                        load_acp,
+                                        move || page.set(TOKENS_PAGE),
+                                        token_metas,
+                                    )
+                                },
+                            ))
+                            .child(when(
+                                move || page.get() == 2,
+                                move || {
+                                    dao_page(
+                                        dao_deposit_rows,
+                                        dao_withdraw_rows,
+                                        account_dao_rows,
+                                        dao_tab,
+                                        dao_available,
+                                        dao_locked,
+                                        dao_amount,
+                                        dao_plan,
+                                        dao_hash,
+                                        vault_path,
+                                        vault_password,
+                                        load_dao,
+                                        load_account_dao,
+                                        plan_dao_deposit,
+                                        send_dao_deposit,
+                                    )
+                                },
+                            ))
+                            .child(when(
+                                move || page.get() == 1,
+                                move || {
+                                    history_page(
+                                        history,
+                                        history_selected,
+                                        history_page_no,
+                                        history_filter,
+                                        history_query,
+                                        account_history_rows,
+                                        journal_rows,
+                                        load_journal,
+                                        refresh_journal,
+                                        load_account_history,
+                                    )
+                                },
+                            ))
+                            .child(when(
+                                move || page.get() == 3,
+                                move || {
+                                    settings_page(
+                                        node,
+                                        descriptor_path,
+                                        descriptors,
+                                        address,
+                                        wallet_names,
+                                        start_wizard,
+                                        save_settings_action,
+                                        manage_accounts,
+                                        open_import,
+                                        select_account,
+                                        dark_mode,
+                                        fee_baseline,
+                                        fee_minimum,
+                                        fee_median,
+                                        toggle_theme,
+                                        read_fees,
+                                        use_baseline,
+                                        move || page.set(MESSAGES_PAGE),
+                                        move || page.set(PQ_PAGE),
+                                        move || page.set(OFFLINE_PAGE),
+                                        backup_vault,
+                                        backup_password,
+                                        backup_result,
+                                        check_backup_action,
+                                        add_menu_open,
+                                        add_network_open,
+                                        net_kind,
+                                        select_network,
+                                        refresh_journal,
+                                        node,
+                                        reset_node,
+                                        keep_awake,
+                                        toggle_keep_awake,
+                                        language,
+                                        rename_input,
+                                        rename_wallet,
+                                        token_metas,
+                                        token_args_input,
+                                        token_symbol_input,
+                                        token_decimals_input,
+                                        add_token_meta,
+                                        status,
+                                    )
+                                },
+                            ))
+                            .child(when(
+                                move || page.get() == ACCOUNTS_PAGE,
+                                move || {
+                                    let load = load_descriptor;
+                                    let scan = scan_account;
+                                    let switch = select_account;
+                                    accounts_page(
+                                        descriptor_path,
+                                        load_path,
+                                        descriptors,
+                                        wallet_names,
+                                        account_rows,
+                                        next_receive,
+                                        load,
+                                        scan,
+                                        switch,
+                                        forget_account,
+                                    )
+                                },
+                            ))
+                            .child(when(
+                                move || page.get() == OFFLINE_PAGE,
+                                move || {
+                                    offline_page(OfflineActions {
+                                        plain_path: plain_pkg_path,
+                                        plain_signed: plain_signed_path,
+                                        plain_text: plain_pkg_text,
+                                        token_path: token_pkg_path,
+                                        token_signed: token_signed_path,
+                                        token_text: token_pkg_text,
+                                        pq_path: pq_pkg_path,
+                                        pq_signed: pq_signed_path,
+                                        pq_text: pq_pkg_text,
+                                        plain_plan: std::rc::Rc::new(plain_pkg_plan),
+                                        plain_verify: std::rc::Rc::new(plain_pkg_verify),
+                                        plain_sign: std::rc::Rc::new(plain_pkg_sign),
+                                        plain_submit: std::rc::Rc::new(plain_pkg_submit),
+                                        token_plan: std::rc::Rc::new(token_pkg_plan),
+                                        token_verify: std::rc::Rc::new(token_pkg_verify),
+                                        token_sign: std::rc::Rc::new(token_pkg_sign),
+                                        token_submit: std::rc::Rc::new(token_pkg_submit),
+                                        pq_plan: std::rc::Rc::new(pq_pkg_plan),
+                                        pq_verify: std::rc::Rc::new(pq_pkg_verify),
+                                        pq_sign: std::rc::Rc::new(pq_pkg_sign),
+                                        pq_submit: std::rc::Rc::new(pq_pkg_submit),
+                                    })
+                                },
+                            ))
+                            .child(when(
+                                move || page.get() == PQ_PAGE,
+                                move || {
+                                    let generate = pq_generate;
+                                    let import = pq_import;
+                                    let review = pq_review;
+                                    let send = pq_send;
+                                    pq_page(
+                                        pq_vault_path,
+                                        pq_password,
+                                        pq_confirm,
+                                        pq_recovery,
+                                        pq_address,
+                                        pq_receiver,
+                                        pq_amount,
+                                        pq_plan,
+                                        pq_hash,
+                                        generate,
+                                        import,
+                                        review,
+                                        send,
+                                    )
+                                },
+                            ))
+                            .child(when(
+                                move || page.get() == MESSAGES_PAGE,
+                                move || {
+                                    let verify = verify_message;
+                                    let sign = sign_message;
+                                    messages_page(
+                                        msg_address,
+                                        msg_text,
+                                        msg_signature,
+                                        msg_result,
+                                        vault_path,
+                                        vault_password,
+                                        verify,
+                                        sign,
+                                    )
+                                },
+                            ))
+                            .child(when(
+                                move || page.get() == IMPORT_PAGE,
+                                move || {
+                                    let import = import_wallet;
+                                    import_page(
+                                        import_mode,
+                                        import_phrase,
+                                        import_keystore,
+                                        import_source_password,
+                                        import_new_password,
+                                        import_confirm,
+                                        import,
+                                    )
+                                },
+                            ))
+                            .child(when(
+                                move || page.get() == WIZARD_PAGE,
+                                move || {
+                                    wallet_wizard(
+                                        wizard_step,
+                                        seed_words,
+                                        seed_blanks,
+                                        word_a,
+                                        word_b,
+                                        word_c,
+                                        wallet_name,
+                                        wallet_password,
+                                        wallet_confirm,
+                                        generate_seed_words,
+                                        verify_seed,
+                                        finish_wizard,
+                                    )
+                                },
+                            )),
+                    ),
                 ),
         )
 }
@@ -4287,7 +4368,10 @@ fn eye_icon(hidden: Signal<bool>) -> View {
                 .close_path()
                 .stroke();
             if hide {
-                p.begin_path().move_to(3.0, 3.0).line_to(15.0, 15.0).stroke()
+                p.begin_path()
+                    .move_to(3.0, 3.0)
+                    .line_to(15.0, 15.0)
+                    .stroke()
             } else {
                 p.begin_path()
                     .arc(9.0, 9.0, 2.2, 0.0, std::f32::consts::TAU)
@@ -4323,25 +4407,27 @@ fn overview(
                 .child(muted(localized(language, "No Recent Activities")))
                 .into_element();
         }
-        view().gap(px(2.0)).children(rows.iter().take(8).enumerate().map(|(_position, row)| {
-            view()
-                .flex_row()
-                .gap(px(8.0))
-                .py(px(5.0))
-                .border_b_1()
-                .border_color(move || theme().border)
-                .child(view().w(px(150.0)).child(mono(format_timestamp(row.timestamp_ms))))
-                .child(view().w(px(120.0)).child(mono(row.kind())))
-                .child(view().flex_1().child(mono("CKB")))
-                .child(
-                    view()
-                        .w(px(110.0))
-                        .child(mono("Committed")),
-                )
-                .child(mono(short(&row.hash, 12, 6)))
-                .into_element()
-        }))
-        .into_element()
+        view()
+            .gap(px(2.0))
+            .children(rows.iter().take(8).map(|row| {
+                view()
+                    .flex_row()
+                    .gap(px(8.0))
+                    .py(px(5.0))
+                    .border_b_1()
+                    .border_color(move || theme().border)
+                    .child(
+                        view()
+                            .w(px(150.0))
+                            .child(mono(format_timestamp(row.timestamp_ms))),
+                    )
+                    .child(view().w(px(120.0)).child(mono(row.kind())))
+                    .child(view().flex_1().child(mono("CKB")))
+                    .child(view().w(px(110.0)).child(mono("Committed")))
+                    .child(mono(short(&row.hash, 12, 6)))
+                    .into_element()
+            }))
+            .into_element()
     };
     view()
         .gap(px(12.0))
@@ -4433,7 +4519,7 @@ fn overview(
                                                 .py(px(6.0))
                                                 .rounded(px(999.0))
                                                 .bg(move || theme().secondary)
-                                                .on_press(move || open_dao())
+                                                .on_press(open_dao)
                                                 .child(body(move || {
                                                     format!(
                                                         "{} : {} CKB  ›",
@@ -4460,7 +4546,7 @@ fn overview(
                                         .py(px(12.0))
                                         .rounded(move || theme().radius)
                                         .bg(move || theme().primary)
-                                        .on_press(move || open_send())
+                                        .on_press(open_send)
                                         .child(
                                             text(localized(language, "Send"))
                                                 .text_size(px(13.0))
@@ -4501,7 +4587,7 @@ fn overview(
                                 .border_1()
                                 .border_color(move || theme().border)
                                 .disabled(move || refreshing.get())
-                                .on_press(move || refresh())
+                                .on_press(refresh)
                                 .child(
                                     text(move || {
                                         let key = if refreshing.get() {
@@ -4523,44 +4609,53 @@ fn overview(
                         ),
                 ),
         )
-        .child(when(move || receive_open.get(), move || {
-            card()
-                .child(body("Receive"))
-                .child(muted("Share this address only after confirming the network and account."))
-                .child(when(move || address_full.get(), move || {
-                    qr_code(full_address(&address.get()))
-                }))
-                .child(when(move || !address_full.get(), move || qr_code(address.get())))
-                .child(mono(move || {
-                    let address = address.get();
-                    if address_full.get() {
-                        full_address(&address)
-                    } else {
-                        address
-                    }
-                }))
-                .child(secondary_button(
-                    "Switch address format",
-                    move || address_full.set(!address_full.get()),
-                ))
-                .child(muted(move || {
-                    let next = next_receive_address.get();
-                    if next.is_empty() {
-                        "Scan the account to derive the next unused receiving address.".to_owned()
-                    } else {
-                        format!("Next unused receiving address: {next}")
-                    }
-                }))
-                .child(
-                    view()
-                        .flex_row()
-                        .gap(px(8.0))
-                        .child(secondary_button("Copy address", move || {
-                            let _ = set_clipboard_text(address.get());
-                        }))
-                        .child(secondary_button("Close", move || receive_open.set(false))),
-                )
-        }))
+        .child(when(
+            move || receive_open.get(),
+            move || {
+                card()
+                    .child(body("Receive"))
+                    .child(muted(
+                        "Share this address only after confirming the network and account.",
+                    ))
+                    .child(when(
+                        move || address_full.get(),
+                        move || qr_code(full_address(&address.get())),
+                    ))
+                    .child(when(
+                        move || !address_full.get(),
+                        move || qr_code(address.get()),
+                    ))
+                    .child(mono(move || {
+                        let address = address.get();
+                        if address_full.get() {
+                            full_address(&address)
+                        } else {
+                            address
+                        }
+                    }))
+                    .child(secondary_button("Switch address format", move || {
+                        address_full.set(!address_full.get())
+                    }))
+                    .child(muted(move || {
+                        let next = next_receive_address.get();
+                        if next.is_empty() {
+                            "Scan the account to derive the next unused receiving address."
+                                .to_owned()
+                        } else {
+                            format!("Next unused receiving address: {next}")
+                        }
+                    }))
+                    .child(
+                        view()
+                            .flex_row()
+                            .gap(px(8.0))
+                            .child(secondary_button("Copy address", move || {
+                                let _clipboard = set_clipboard_text(address.get());
+                            }))
+                            .child(secondary_button("Close", move || receive_open.set(false))),
+                    )
+            },
+        ))
         .child(
             card()
                 .child(body(localized(language, "Recent Activities")))
@@ -4571,17 +4666,32 @@ fn overview(
                         .pb(px(4.0))
                         .border_b_1()
                         .border_color(move || theme().border)
-                        .child(view().w(px(150.0)).child(muted(localized(language, "Date"))))
-                        .child(view().w(px(120.0)).child(muted(localized(language, "Type"))))
+                        .child(
+                            view()
+                                .w(px(150.0))
+                                .child(muted(localized(language, "Date"))),
+                        )
+                        .child(
+                            view()
+                                .w(px(120.0))
+                                .child(muted(localized(language, "Type"))),
+                        )
                         .child(view().flex_1().child(muted(localized(language, "Asset"))))
-                        .child(view().w(px(110.0)).child(muted(localized(language, "Status"))))
-                        .child(view().w(px(130.0)).child(muted(localized(language, "Transaction")))),
+                        .child(
+                            view()
+                                .w(px(110.0))
+                                .child(muted(localized(language, "Status"))),
+                        )
+                        .child(
+                            view()
+                                .w(px(130.0))
+                                .child(muted(localized(language, "Transaction"))),
+                        ),
                 )
-                .child(dynamic(move || activities())),
+                .child(dynamic(activities)),
         )
 }
 
-#[allow(clippy::too_many_arguments)]
 #[allow(clippy::too_many_arguments)]
 fn send_page(
     receiver: Signal<String>,
@@ -4635,7 +4745,7 @@ fn send_page(
                         .child(field_changed(
                             receiver,
                             "Please input receiving address",
-                            move || invalid_receiver(),
+                            invalid_receiver,
                         ))
                         .child(
                             view()
@@ -4645,7 +4755,7 @@ fn send_page(
                                 .child(view().flex_1().child(field_changed(
                                     amount,
                                     "Amount (CKB)",
-                                    move || invalid_amount(),
+                                    invalid_amount,
                                 )))
                                 .child(
                                     button()
@@ -4657,7 +4767,7 @@ fn send_page(
                                         .bg(move || theme().card)
                                         .border_1()
                                         .border_color(move || theme().border)
-                                        .on_press(move || max_button())
+                                        .on_press(max_button)
                                         .child(body("Max")),
                                 ),
                         )
@@ -4692,7 +4802,7 @@ fn send_page(
                                 .child(view().flex_1().child(field_changed(
                                     fee_rate,
                                     "shannons/kB",
-                                    move || invalid_fee(),
+                                    invalid_fee,
                                 )))
                                 .child(secondary_button("1,000", move || {
                                     fee_rate.set("1000".to_owned());
@@ -4737,12 +4847,12 @@ fn send_page(
                                 .child(
                                     view()
                                         .flex_1()
-                                        .child(secondary_button("Review", move || review_button())),
+                                        .child(secondary_button("Review", review_button)),
                                 )
                                 .child(
                                     view()
                                         .flex_1()
-                                        .child(primary_button("Send", move || send_button())),
+                                        .child(primary_button("Send", send_button)),
                                 ),
                         )
                         .child(mono(move || {
@@ -4853,7 +4963,8 @@ fn dao_page(
                         .rounded(move || theme().radius)
                         .bg(move || theme().primary)
                         .child(
-                            v_flex_label("Available").text_color(move || theme().primary_foreground),
+                            v_flex_label("Available")
+                                .text_color(move || theme().primary_foreground),
                         )
                         .child(
                             text(move || format!("{} CKB", available.get()))
@@ -4871,7 +4982,8 @@ fn dao_page(
                                 .text_color(move || theme().primary_foreground),
                         )
                         .child(
-                            v_flex_label("Current APC").text_color(move || theme().primary_foreground),
+                            v_flex_label("Current APC")
+                                .text_color(move || theme().primary_foreground),
                         )
                         .child(
                             text("≈ —")
@@ -4924,7 +5036,7 @@ fn dao_page(
                 .child(tab_pill("Deposits", 0usize, tab_deposits))
                 .child(tab_pill("Withdrawing", 1usize, tab_deposits))
                 .child(view().flex_1())
-                .child(secondary_button("Merge account", move || load_account())),
+                .child(secondary_button("Merge account", load_account)),
         )
         .child(
             card()
@@ -4932,8 +5044,10 @@ fn dao_page(
                     view()
                         .flex_row()
                         .gap(px(8.0))
-                        .child(primary_button("Read DAO positions", move || load()))
-                        .child(muted("Nominal capacity; the 180-epoch claim stays a CLI flow.")),
+                        .child(primary_button("Read DAO positions", load))
+                        .child(muted(
+                            "Nominal capacity; the 180-epoch claim stays a CLI flow.",
+                        )),
                 )
                 .child(dynamic(move || {
                     view().gap(px(4.0)).children(
@@ -4942,9 +5056,7 @@ fn dao_page(
                             .map(|row| mono(row).into_element()),
                     )
                 }))
-                .child(
-                    mono_rows(account_dao_rows),
-                ),
+                .child(mono_rows(account_dao_rows)),
         )
 }
 
@@ -4990,15 +5102,13 @@ fn tab_pill(label: &'static str, index: usize, tab: Signal<usize>) -> impl IntoE
             }
         })
         .on_press(move || tab.set(index))
-        .child(
-            text(label).text_size(px(13.0)).text_color(move || {
-                if tab.get() == index {
-                    theme().foreground
-                } else {
-                    theme().muted_foreground
-                }
-            }),
-        )
+        .child(text(label).text_size(px(13.0)).text_color(move || {
+            if tab.get() == index {
+                theme().foreground
+            } else {
+                theme().muted_foreground
+            }
+        }))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -5249,6 +5359,7 @@ struct OfflineActions {
     pq_submit: std::rc::Rc<dyn Fn()>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn package_card(
     title: &'static str,
     unsigned: Signal<String>,
@@ -5345,7 +5456,9 @@ fn pq_page(
         .child(
             card()
                 .child(body("Post-quantum account"))
-                .child(muted("Separate SLH-DSA key; a Neuron mnemonic cannot recover it."))
+                .child(muted(
+                    "Separate SLH-DSA key; a Neuron mnemonic cannot recover it.",
+                ))
                 .child(mono(move || pq_address.get()))
                 .child(mono(move || pq_vault_path.get()))
                 .child(field(pq_password, "New vault password").masked(true))
@@ -5357,12 +5470,16 @@ fn pq_page(
                         .child(primary_button("Create new key", generate))
                         .child(secondary_button("Restore from recovery key", import)),
                 )
-                .child(field(pq_recovery, "Offline recovery key (128 hex characters)").masked(true)),
+                .child(
+                    field(pq_recovery, "Offline recovery key (128 hex characters)").masked(true),
+                ),
         )
         .child(
             card()
                 .child(body("Send from the post-quantum lock"))
-                .child(muted("Chooses plain CKB cells controlled by the PQ key; fee comes from change."))
+                .child(muted(
+                    "Chooses plain CKB cells controlled by the PQ key; fee comes from change.",
+                ))
                 .child(
                     view()
                         .flex_row()
@@ -5404,7 +5521,9 @@ fn messages_page(
         .child(
             card()
                 .child(body("Verify a signature"))
-                .child(muted("Accepts Neuron's current hex form and the earlier base64 form."))
+                .child(muted(
+                    "Accepts Neuron's current hex form and the earlier base64 form.",
+                ))
                 .child(field(msg_address, "Address"))
                 .child(field(msg_text, "Message text"))
                 .child(field(msg_signature, "Signature"))
@@ -5413,7 +5532,9 @@ fn messages_page(
         .child(
             card()
                 .child(body("Sign the message above"))
-                .child(muted("Signs with the selected account's receiving address #0."))
+                .child(muted(
+                    "Signs with the selected account's receiving address #0.",
+                ))
                 .child(
                     view()
                         .flex_row()
@@ -5444,27 +5565,39 @@ fn import_page(
                 .gap(px(8.0))
                 .items_center()
                 .child(mono(move || {
-                    if mode.get() == 0 { "Wallet seed" } else { "Neuron keystore" }
+                    if mode.get() == 0 {
+                        "Wallet seed"
+                    } else {
+                        "Neuron keystore"
+                    }
                 }))
                 .child(secondary_button("Switch source", move || {
                     mode.set(1 - mode.get())
                 })),
         )
-        .child(when(move || mode.get() == 0, move || {
-            card()
-                .flex_1()
-                .child(muted("24-word English phrase on the Neuron account path."))
-                .child(field(phrase, "Recovery phrase"))
-        }))
-        .child(when(move || mode.get() == 1, move || {
-            view()
-                .gap(px(6.0))
-                .child(field(keystore, "Neuron/Lumos v3 keystore file"))
-                .child(field(source_password, "Keystore password").masked(true))
-        }))
+        .child(when(
+            move || mode.get() == 0,
+            move || {
+                card()
+                    .flex_1()
+                    .child(muted("24-word English phrase on the Neuron account path."))
+                    .child(field(phrase, "Recovery phrase"))
+            },
+        ))
+        .child(when(
+            move || mode.get() == 1,
+            move || {
+                view()
+                    .gap(px(6.0))
+                    .child(field(keystore, "Neuron/Lumos v3 keystore file"))
+                    .child(field(source_password, "Keystore password").masked(true))
+            },
+        ))
         .child(field(new_password, "New vault password").masked(true))
         .child(field(confirm, "Repeat new password").masked(true))
-        .child(muted("At least 8 characters with three of: digits, lowercase, uppercase, symbols."))
+        .child(muted(
+            "At least 8 characters with three of: digits, lowercase, uppercase, symbols.",
+        ))
         .child(primary_button("Import", import))
 }
 
@@ -5500,6 +5633,7 @@ fn tokens_page(
         )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn accounts_page(
     descriptor_path: Signal<String>,
     load_path: Signal<String>,
@@ -5537,14 +5671,19 @@ fn accounts_page(
     ));
     card()
         .child(body("Watch-only accounts"))
-        .child(muted(move || format!("Selected descriptor: {}", descriptor_path.get())))
-        .child(field(load_path, "Public account descriptor (absolute path)"))
+        .child(muted(move || {
+            format!("Selected descriptor: {}", descriptor_path.get())
+        }))
+        .child(field(
+            load_path,
+            "Public account descriptor (absolute path)",
+        ))
         .child(
             view()
                 .flex_row()
                 .gap(px(8.0))
-                .child(primary_button("Load descriptor", move || load_button()))
-                .child(secondary_button("Scan account", move || scan_button()))
+                .child(primary_button("Load descriptor", load_button))
+                .child(secondary_button("Scan account", scan_button))
                 .child(secondary_button("Forget account", forget)),
         )
         .child(rows)
@@ -5556,9 +5695,7 @@ fn accounts_page(
                 format!("Next unused receiving index: {next}")
             }
         }))
-        .child(
-            mono_rows(account_rows),
-        )
+        .child(mono_rows(account_rows))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -5630,33 +5767,37 @@ fn history_page(
                 .child(muted("No committed transaction matches this filter."))
                 .into_element();
         }
-        view().gap(px(2.0)).children(rows.iter().enumerate().map(|(index, row)| {
-            button()
-                .w_full()
-                .px(px(8.0))
-                .py(px(5.0))
-                .rounded(move || theme().radius)
-                .bg(move || theme().background)
-                .on_press(move || selected.set(index))
-                .child(
-                    view()
-                        .flex_row()
-                        .gap(px(10.0))
-                        .items_center()
-                        .child(mono(short(&row.hash, 18, 8)))
-                        .child(muted(format!("block {}", row.block)))
-                        .child(muted(format!("{} in · {} out", row.inputs, row.outputs))),
-                )
-                .into_element()
-        }))
-        .into_element()
+        view()
+            .gap(px(2.0))
+            .children(rows.iter().enumerate().map(|(index, row)| {
+                button()
+                    .w_full()
+                    .px(px(8.0))
+                    .py(px(5.0))
+                    .rounded(move || theme().radius)
+                    .bg(move || theme().background)
+                    .on_press(move || selected.set(index))
+                    .child(
+                        view()
+                            .flex_row()
+                            .gap(px(10.0))
+                            .items_center()
+                            .child(mono(short(&row.hash, 18, 8)))
+                            .child(muted(format!("block {}", row.block)))
+                            .child(muted(format!("{} in · {} out", row.inputs, row.outputs))),
+                    )
+                    .into_element()
+            }))
+            .into_element()
     };
     view()
         .gap(px(12.0))
         .child(
             card()
                 .child(body("Committed history"))
-                .child(muted("Through a recorded canonical block; the newest 100 rows are fetched."))
+                .child(muted(
+                    "Through a recorded canonical block; the newest 100 rows are fetched.",
+                ))
                 .child(
                     view()
                         .flex_row()
@@ -5667,7 +5808,7 @@ fn history_page(
                         .child(tab_pill("Receive", 2usize, filter))
                         .child(view().w(px(220.0)).child(field(query, "Search hash"))),
                 )
-                .child(dynamic(move || list()))
+                .child(dynamic(list))
                 .child(
                     view()
                         .flex_row()
@@ -5680,32 +5821,32 @@ fn history_page(
                             page_no.set(page_no.get() + 1)
                         }))
                         .child(muted(move || format!("Page {}", page_no.get() + 1))),
-                )
+                ),
         )
         .child(
             card()
                 .child(body("Account history"))
                 .child(muted("Merges both HD branches; tips are non-atomic."))
-                .child(primary_button("Merge account history", move || load_account_history()))
-                .child(
-                    mono_rows(account_history_rows),
-                ),
+                .child(primary_button("Merge account history", move || {
+                    load_account_history()
+                }))
+                .child(mono_rows(account_history_rows)),
         )
-        .child(dynamic(move || detail()))
+        .child(dynamic(detail))
         .child(
             card()
                 .child(body("Local transactions"))
-                .child(muted("Hashes recorded before broadcast; unknown does not prove a failure."))
+                .child(muted(
+                    "Hashes recorded before broadcast; unknown does not prove a failure.",
+                ))
                 .child(
                     view()
                         .flex_row()
                         .gap(px(8.0))
-                        .child(secondary_button("Load", move || load()))
-                        .child(secondary_button("Refresh statuses", move || refresh())),
+                        .child(secondary_button("Load", load))
+                        .child(secondary_button("Refresh statuses", refresh)),
                 )
-                .child(
-                    mono_rows(journal_rows),
-                ),
+                .child(mono_rows(journal_rows)),
         )
 }
 
@@ -5716,15 +5857,12 @@ fn settings_row(label: impl IntoReactive<SharedString>, content: View) -> View {
         .items_start()
         .py(px(16.0))
         .child(
-            view()
-                .w(px(96.0))
-                .flex_shrink_0()
-                .child(
-                    text(label)
-                        .text_size(px(14.0))
-                        .text_color(move || theme().foreground)
-                        .font_weight(FontWeight::SEMIBOLD),
-                ),
+            view().w(px(96.0)).flex_shrink_0().child(
+                text(label)
+                    .text_size(px(14.0))
+                    .text_color(move || theme().foreground)
+                    .font_weight(FontWeight::SEMIBOLD),
+            ),
         )
         .child(content.flex_1())
 }
@@ -5807,42 +5945,46 @@ fn settings_page(
     // Each row is reconciled against the descriptor list, so switching a
     // wallet updates the check mark and the name in place instead of waiting
     // for the next page rebuild.
-    let wallets = view().gap(px(6.0)).child(each(
-        descriptors,
-        |path: &String| path.clone(),
-        move |path: ReadSignal<String>, index: ReadSignal<usize>| {
-            let switch = switch_list.clone();
-            view()
-                .flex_row()
-                .gap(px(8.0))
-                .items_center()
-                .child(when(
-                    move || current.get() == path.get(),
-                    move || radio_indicator(true),
-                )
-                .otherwise(move || radio_indicator(false)))
-                .child(
-                    button()
-                        .px(px(2.0))
-                        .py(px(2.0))
-                        .on_press(move || switch(index.get()))
-                        .child(
-                            text(move || {
-                                let index = index.get();
-                                display_name(&wallet_names.get(), index, &path.get())
-                            })
-                            .text_size(px(14.0))
-                            .text_color(move || {
-                                if current.get() == path.get() {
-                                    theme().primary
-                                } else {
-                                    theme().foreground
-                                }
-                            }),
-                        ),
-                )
-        },
-    ))
+    let wallets = view()
+        .gap(px(6.0))
+        .child(each(
+            descriptors,
+            |path: &String| path.clone(),
+            move |path: ReadSignal<String>, index: ReadSignal<usize>| {
+                let switch = switch_list.clone();
+                view()
+                    .flex_row()
+                    .gap(px(8.0))
+                    .items_center()
+                    .child(
+                        when(
+                            move || current.get() == path.get(),
+                            move || radio_indicator(true),
+                        )
+                        .otherwise(move || radio_indicator(false)),
+                    )
+                    .child(
+                        button()
+                            .px(px(2.0))
+                            .py(px(2.0))
+                            .on_press(move || switch(index.get()))
+                            .child(
+                                text(move || {
+                                    let index = index.get();
+                                    display_name(&wallet_names.get(), index, &path.get())
+                                })
+                                .text_size(px(14.0))
+                                .text_color(move || {
+                                    if current.get() == path.get() {
+                                        theme().primary
+                                    } else {
+                                        theme().foreground
+                                    }
+                                }),
+                            ),
+                    )
+            },
+        ))
         .child(
             button()
                 .px(px(6.0))
@@ -5855,45 +5997,48 @@ fn settings_page(
                         .text_color(move || theme().muted_foreground),
                 ),
         )
-        .child(when(move || menu.get(), move || {
-            let create = create.clone();
-            let import = import.clone();
-            let manage = manage_menu.clone();
-            view()
-                .gap(px(2.0))
-                .p(px(4.0))
-                .rounded(move || theme().radius)
-                .bg(move || theme().background)
-                .border_1()
-                .border_color(move || theme().border)
-                .child(
-                    button()
-                        .w_full()
-                        .px(px(10.0))
-                        .py(px(5.0))
-                        .rounded(move || theme().radius)
-                        .on_press(move || create())
-                        .child(body("Create a Wallet")),
-                )
-                .child(
-                    button()
-                        .w_full()
-                        .px(px(10.0))
-                        .py(px(5.0))
-                        .rounded(move || theme().radius)
-                        .on_press(move || import())
-                        .child(body("Import Wallet Seed or Keystore")),
-                )
-                .child(
-                    button()
-                        .w_full()
-                        .px(px(10.0))
-                        .py(px(5.0))
-                        .rounded(move || theme().radius)
-                        .on_press(move || manage())
-                        .child(body("Manage watch-only accounts")),
-                )
-        }))
+        .child(when(
+            move || menu.get(),
+            move || {
+                let create = create.clone();
+                let import = import.clone();
+                let manage = manage_menu.clone();
+                view()
+                    .gap(px(2.0))
+                    .p(px(4.0))
+                    .rounded(move || theme().radius)
+                    .bg(move || theme().background)
+                    .border_1()
+                    .border_color(move || theme().border)
+                    .child(
+                        button()
+                            .w_full()
+                            .px(px(10.0))
+                            .py(px(5.0))
+                            .rounded(move || theme().radius)
+                            .on_press(create)
+                            .child(body("Create a Wallet")),
+                    )
+                    .child(
+                        button()
+                            .w_full()
+                            .px(px(10.0))
+                            .py(px(5.0))
+                            .rounded(move || theme().radius)
+                            .on_press(import)
+                            .child(body("Import Wallet Seed or Keystore")),
+                    )
+                    .child(
+                        button()
+                            .w_full()
+                            .px(px(10.0))
+                            .py(px(5.0))
+                            .rounded(move || theme().radius)
+                            .on_press(manage)
+                            .child(body("Manage watch-only accounts")),
+                    )
+            },
+        ))
         .child(muted(move || format!("descriptor {}", current.get())));
 
     let general = view()
@@ -5905,7 +6050,10 @@ fn settings_page(
                 .flex_row()
                 .gap(px(8.0))
                 .items_center()
-                .child(muted(format!("v{} · development preview", env!("CARGO_PKG_VERSION"))))
+                .child(muted(format!(
+                    "v{} · development preview",
+                    env!("CARGO_PKG_VERSION")
+                )))
                 .child(secondary_button("Check for Updates", move || {
                     status.set(
                         "This preview is built from source and has no update channel.".to_owned(),
@@ -5977,11 +6125,15 @@ fn settings_page(
                     .bg(move || theme().card)
                     .border_1()
                     .border_color(move || theme().border)
-                    .on_press(move || toggle_theme())
+                    .on_press(toggle_theme)
                     .child(
                         text(move || {
-                            if dark_mode.get() { "Switch to light" } else { "Switch to dark" }
-                                .to_owned()
+                            if dark_mode.get() {
+                                "Switch to light"
+                            } else {
+                                "Switch to dark"
+                            }
+                            .to_owned()
                         })
                         .text_size(px(12.0))
                         .text_color(move || theme().foreground),
@@ -5993,7 +6145,11 @@ fn settings_page(
             view().child(muted(move || {
                 tr(
                     &language.get(),
-                    if net_kind.get() == 1 { "Mainnet read-only" } else { "Testnet only" },
+                    if net_kind.get() == 1 {
+                        "Mainnet read-only"
+                    } else {
+                        "Testnet only"
+                    },
                 )
                 .to_owned()
             })),
@@ -6016,20 +6172,14 @@ fn settings_page(
             "http://127.0.0.1:8114",
             "Full node",
             move || node_signal.get() == "http://127.0.0.1:8114",
-            {
-                let node_signal = node_signal;
-                move || node_signal.set("http://127.0.0.1:8114".to_owned())
-            },
+            move || node_signal.set("http://127.0.0.1:8114".to_owned()),
         ))
         .child(radio_row(
             "Light Client",
             "http://127.0.0.1:9000",
             "Light client",
             move || node_signal.get() == "http://127.0.0.1:9000",
-            {
-                let node_signal = node_signal;
-                move || node_signal.set("http://127.0.0.1:9000".to_owned())
-            },
+            move || node_signal.set("http://127.0.0.1:9000".to_owned()),
         ))
         .child(radio_row(
             "ckb.dev",
@@ -6049,11 +6199,14 @@ fn settings_page(
                         .text_color(move || theme().muted_foreground),
                 ),
         )
-        .child(when(move || add_network_open.get(), move || {
-            card()
-                .gap(px(8.0))
-                .child(field(node, "Custom full-node RPC URL"))
-        }))
+        .child(when(
+            move || add_network_open.get(),
+            move || {
+                card()
+                    .gap(px(8.0))
+                    .child(field(node, "Custom full-node RPC URL"))
+            },
+        ))
         .child(
             view()
                 .flex_row()
@@ -6075,17 +6228,16 @@ fn settings_page(
     let journal_path = neuron_journal::Journal::open_local()
         .map(|journal| journal.root().display().to_string())
         .unwrap_or_else(|error| format!("unavailable: {error}"));
-    let data = view()
-        .child(
-            view()
-                .flex_row()
-                .gap(px(16.0))
-                .items_center()
-                .child(body("Cache"))
-                .child(muted(journal_path))
-                .child(view().flex_1())
-                .child(secondary_button("Refresh", refresh_journal)),
-        );
+    let data = view().child(
+        view()
+            .flex_row()
+            .gap(px(16.0))
+            .items_center()
+            .child(body("Cache"))
+            .child(muted(journal_path))
+            .child(view().flex_1())
+            .child(secondary_button("Refresh", refresh_journal)),
+    );
     let backup = view()
         .gap(px(8.0))
         .child(muted(
@@ -6218,8 +6370,11 @@ fn radio_row(
                 .gap(px(10.0))
                 .items_center()
                 .child(
-                    when(move || active_for_indicator.get(), move || radio_indicator(true))
-                        .otherwise(move || radio_indicator(false)),
+                    when(
+                        move || active_for_indicator.get(),
+                        move || radio_indicator(true),
+                    )
+                    .otherwise(move || radio_indicator(false)),
                 )
                 .child(
                     text(format!("{label} ({url})"))
@@ -6297,29 +6452,26 @@ fn wallet_wizard(
     let verify_inner = verify.clone();
     let finish_inner = finish.clone();
     let progress = move || {
-        view()
-            .flex_row()
-            .gap(px(6.0))
-            .children((0..3).map(|index| {
-                when(
-                    move || step.get() >= index + 1,
-                    move || {
-                        view()
-                            .w(px(150.0))
-                            .h(px(6.0))
-                            .rounded(px(999.0))
-                            .bg(move || theme().primary)
-                    },
-                )
-                .otherwise(move || {
+        view().flex_row().gap(px(6.0)).children((0..3).map(|index| {
+            when(
+                move || step.get() > index,
+                move || {
                     view()
                         .w(px(150.0))
                         .h(px(6.0))
                         .rounded(px(999.0))
-                        .bg(move || theme().border)
-                })
-                .into_element()
-            }))
+                        .bg(move || theme().primary)
+                },
+            )
+            .otherwise(move || {
+                view()
+                    .w(px(150.0))
+                    .h(px(6.0))
+                    .rounded(px(999.0))
+                    .bg(move || theme().border)
+            })
+            .into_element()
+        }))
     };
     view()
         .w_full()
@@ -6327,130 +6479,147 @@ fn wallet_wizard(
         .gap(px(18.0))
         .pt(px(24.0))
         .child(progress())
-        .child(when(move || step.get() == 0, move || {
-            let generate = generate_inner.clone();
-            card()
+        .child(when(
+            move || step.get() == 0,
+            move || {
+                let generate = generate_inner.clone();
+                card()
                 .child(body("Welcome to Nervos Neuron"))
                 .child(muted(
                     "Testnet preview. A new wallet generates a 24-word seed you write down here.",
                 ))
                 .child(primary_button("Create a New Wallet", generate))
-        }))
-        .child(when(move || step.get() == 1, move || {
-            view()
-                .gap(px(18.0))
-                .items_center()
-                .child(
-                    text("Your new wallet seed has been generated")
-                        .text_size(px(24.0))
-                        .text_color(move || theme().foreground),
-                )
-                .child(
-                    view()
-                        .flex_row()
-                        .gap(px(20.0))
-                        .items_center()
-                        .child(
-                            view()
-                                .flex_row()
-                                .gap(px(6.0))
-                                .items_center()
-                                .child(text("✓").text_size(px(14.0)).text_color(move || theme().primary))
-                                .child(muted("Handwritten transcription recommended")),
-                        )
-                        .child(
-                            view()
-                                .flex_row()
-                                .gap(px(6.0))
-                                .items_center()
-                                .child(text("⚠").text_size(px(14.0)).text_color(move || theme().destructive))
-                                .child(
-                                    text("Do not copy")
-                                        .text_size(px(12.0))
-                                        .text_color(move || theme().destructive),
-                                ),
-                        )
-                        .child(
-                            view()
-                                .flex_row()
-                                .gap(px(6.0))
-                                .items_center()
-                                .child(text("⚠").text_size(px(14.0)).text_color(move || theme().destructive))
-                                .child(
-                                    text("Do not save screenshots")
-                                        .text_size(px(12.0))
-                                        .text_color(move || theme().destructive),
-                                ),
-                        ),
-                )
-                .child(
-                    view()
-                        .w_full()
-                        .p(px(24.0))
-                        .rounded(move || theme().radius)
-                        .bg(move || theme().card)
-                        .child(word_grid(&words.get(), &[])),
-                )
-                .child(
-                    button()
-                        .items_center()
-                        .justify_center()
-                        .w(px(420.0))
-                        .h(px(48.0))
-                        .rounded(move || theme().radius)
-                        .bg(move || theme().primary)
-                        .on_press(move || step.set(2))
-                        .child(
-                            text("Next")
-                                .text_size(px(16.0))
-                                .text_color(move || theme().primary_foreground),
-                        ),
-                )
-                .child(
-                    button()
-                        .px(px(12.0))
-                        .py(px(6.0))
-                        .on_press(move || step.set(0))
-                        .child(
-                            text("Back")
-                                .text_size(px(14.0))
-                                .text_color(move || theme().primary),
-                        ),
-                )
-        }))
-        .child(when(move || step.get() == 2, move || {
-            let verify = verify_inner.clone();
-            let blanks_list = blanks.get();
-            view()
-                .gap(px(18.0))
-                .items_center()
-                .child(
-                    text("Replenish your seed")
-                        .text_size(px(24.0))
-                        .text_color(move || theme().foreground),
-                )
-                .child(muted(move || {
-                    let positions = blanks
-                        .get()
-                        .iter()
-                        .map(|index| (index + 1).to_string())
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    format!("Type the hidden words at positions {positions}, in order.")
-                }))
-                .child(
-                    view()
-                        .w_full()
-                        .p(px(24.0))
-                        .rounded(move || theme().radius)
-                        .bg(move || theme().card)
-                        .child(word_grid(&words.get(), &blanks.get())),
-                )
-                .child(
-                    view()
-                        .flex_row()
-                        .gap(px(8.0))
-                        .children(blanks_list.iter().enumerate().map(|(slot, index)| {
+            },
+        ))
+        .child(when(
+            move || step.get() == 1,
+            move || {
+                view()
+                    .gap(px(18.0))
+                    .items_center()
+                    .child(
+                        text("Your new wallet seed has been generated")
+                            .text_size(px(24.0))
+                            .text_color(move || theme().foreground),
+                    )
+                    .child(
+                        view()
+                            .flex_row()
+                            .gap(px(20.0))
+                            .items_center()
+                            .child(
+                                view()
+                                    .flex_row()
+                                    .gap(px(6.0))
+                                    .items_center()
+                                    .child(
+                                        text("✓")
+                                            .text_size(px(14.0))
+                                            .text_color(move || theme().primary),
+                                    )
+                                    .child(muted("Handwritten transcription recommended")),
+                            )
+                            .child(
+                                view()
+                                    .flex_row()
+                                    .gap(px(6.0))
+                                    .items_center()
+                                    .child(
+                                        text("⚠")
+                                            .text_size(px(14.0))
+                                            .text_color(move || theme().destructive),
+                                    )
+                                    .child(
+                                        text("Do not copy")
+                                            .text_size(px(12.0))
+                                            .text_color(move || theme().destructive),
+                                    ),
+                            )
+                            .child(
+                                view()
+                                    .flex_row()
+                                    .gap(px(6.0))
+                                    .items_center()
+                                    .child(
+                                        text("⚠")
+                                            .text_size(px(14.0))
+                                            .text_color(move || theme().destructive),
+                                    )
+                                    .child(
+                                        text("Do not save screenshots")
+                                            .text_size(px(12.0))
+                                            .text_color(move || theme().destructive),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        view()
+                            .w_full()
+                            .p(px(24.0))
+                            .rounded(move || theme().radius)
+                            .bg(move || theme().card)
+                            .child(word_grid(&words.get(), &[])),
+                    )
+                    .child(
+                        button()
+                            .items_center()
+                            .justify_center()
+                            .w(px(420.0))
+                            .h(px(48.0))
+                            .rounded(move || theme().radius)
+                            .bg(move || theme().primary)
+                            .on_press(move || step.set(2))
+                            .child(
+                                text("Next")
+                                    .text_size(px(16.0))
+                                    .text_color(move || theme().primary_foreground),
+                            ),
+                    )
+                    .child(
+                        button()
+                            .px(px(12.0))
+                            .py(px(6.0))
+                            .on_press(move || step.set(0))
+                            .child(
+                                text("Back")
+                                    .text_size(px(14.0))
+                                    .text_color(move || theme().primary),
+                            ),
+                    )
+            },
+        ))
+        .child(when(
+            move || step.get() == 2,
+            move || {
+                let verify = verify_inner.clone();
+                let blanks_list = blanks.get();
+                view()
+                    .gap(px(18.0))
+                    .items_center()
+                    .child(
+                        text("Replenish your seed")
+                            .text_size(px(24.0))
+                            .text_color(move || theme().foreground),
+                    )
+                    .child(muted(move || {
+                        let positions = blanks
+                            .get()
+                            .iter()
+                            .map(|index| (index + 1).to_string())
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        format!("Type the hidden words at positions {positions}, in order.")
+                    }))
+                    .child(
+                        view()
+                            .w_full()
+                            .p(px(24.0))
+                            .rounded(move || theme().radius)
+                            .bg(move || theme().card)
+                            .child(word_grid(&words.get(), &blanks.get())),
+                    )
+                    .child(view().flex_row().gap(px(8.0)).children(
+                        blanks_list.iter().enumerate().map(|(slot, index)| {
                             let position = index + 1;
                             let input = match slot {
                                 0 => word_a,
@@ -6458,38 +6627,41 @@ fn wallet_wizard(
                                 _ => word_c,
                             };
                             field(input, format!("Word {position}"))
-                        })),
-                )
-                .child(
-                    button()
-                        .items_center()
-                        .justify_center()
-                        .w(px(420.0))
-                        .h(px(48.0))
-                        .rounded(move || theme().radius)
-                        .bg(move || theme().primary)
-                        .on_press(move || verify())
-                        .child(
-                            text("Next")
-                                .text_size(px(16.0))
-                                .text_color(move || theme().primary_foreground),
-                        ),
-                )
-                .child(
-                    button()
-                        .px(px(12.0))
-                        .py(px(6.0))
-                        .on_press(move || step.set(1))
-                        .child(
-                            text("Back")
-                                .text_size(px(14.0))
-                                .text_color(move || theme().primary),
-                        ),
-                )
-        }))
-        .child(when(move || step.get() == 3, move || {
-            let finish = finish_inner.clone();
-            card()
+                        }),
+                    ))
+                    .child(
+                        button()
+                            .items_center()
+                            .justify_center()
+                            .w(px(420.0))
+                            .h(px(48.0))
+                            .rounded(move || theme().radius)
+                            .bg(move || theme().primary)
+                            .on_press(verify)
+                            .child(
+                                text("Next")
+                                    .text_size(px(16.0))
+                                    .text_color(move || theme().primary_foreground),
+                            ),
+                    )
+                    .child(
+                        button()
+                            .px(px(12.0))
+                            .py(px(6.0))
+                            .on_press(move || step.set(1))
+                            .child(
+                                text("Back")
+                                    .text_size(px(14.0))
+                                    .text_color(move || theme().primary),
+                            ),
+                    )
+            },
+        ))
+        .child(when(
+            move || step.get() == 3,
+            move || {
+                let finish = finish_inner.clone();
+                card()
                 .child(body("Set wallet name and password"))
                 .child(field(name, "Wallet name"))
                 .child(field(password, "Password").masked(true))
@@ -6505,7 +6677,8 @@ fn wallet_wizard(
                         .child(primary_button("Finish Create", finish))
                         .child(secondary_button("Back", move || step.set(2))),
                 )
-        }))
+            },
+        ))
 }
 
 #[cfg(test)]
@@ -6690,11 +6863,9 @@ fn inventory_rows(
                     .as_deref()
                     .map(group_units)
                     .unwrap_or_else(|| "—".to_owned()),
-                protected: protected
-                    .iter()
-                    .any(|(protected_hash, protected_index)| {
-                        protected_hash == &hash && *protected_index == index
-                    }),
+                protected: protected.iter().any(|(protected_hash, protected_index)| {
+                    protected_hash == &hash && *protected_index == index
+                }),
                 hash,
                 index,
             }
@@ -6709,7 +6880,7 @@ fn group_units(units: &str) -> String {
     }
     let mut grouped = String::new();
     for (position, ch) in units.chars().enumerate() {
-        if position > 0 && (units.len() - position) % 3 == 0 {
+        if position > 0 && (units.len() - position).is_multiple_of(3) {
             grouped.push(',');
         }
         grouped.push(ch);
@@ -6774,12 +6945,11 @@ fn sign_and_send(
     signing_allowed()?;
     let unlock = match unlock(std::path::Path::new(vault), password) {
         Ok(phrase) => Ok(Secret::Mnemonic(phrase)),
-        Err(VaultError::InvalidFormat) => unlock_neuron_master_key(
-            std::path::Path::new(vault),
-            password,
-        )
-        .map(Secret::Master)
-        .map_err(|error| error.to_string()),
+        Err(VaultError::InvalidFormat) => {
+            unlock_neuron_master_key(std::path::Path::new(vault), password)
+                .map(Secret::Master)
+                .map_err(|error| error.to_string())
+        }
         Err(error) => Err(error.to_string()),
     }?;
     let signed = match (&unlock, mode) {
@@ -6803,17 +6973,15 @@ fn sign_and_send(
                 node_url,
             )
         }
-        (Secret::Mnemonic(phrase), SignMode::AcpDeposit) => {
-            neuron_core::sign_prepared_acp_deposit(
-                plan.clone(),
-                phrase,
-                Branch::Receiving,
-                0,
-                network(),
-                address,
-                node_url,
-            )
-        }
+        (Secret::Mnemonic(phrase), SignMode::AcpDeposit) => neuron_core::sign_prepared_acp_deposit(
+            plan.clone(),
+            phrase,
+            Branch::Receiving,
+            0,
+            network(),
+            address,
+            node_url,
+        ),
         (Secret::Master(master), SignMode::AcpDeposit) => {
             neuron_core::sign_prepared_acp_deposit_from_master(
                 plan.clone(),
@@ -7126,7 +7294,12 @@ fn verify_pq_package(path: &str) -> Result<String, String> {
     ))
 }
 
-fn sign_plain_package(unsigned: &str, vault: &str, password: &str, output: &str) -> Result<String, String> {
+fn sign_plain_package(
+    unsigned: &str,
+    vault: &str,
+    password: &str,
+    output: &str,
+) -> Result<String, String> {
     signing_allowed()?;
     let package: neuron_core::OfflinePlainTransferPackage = read_json(unsigned)?;
     let signed = match unlock(std::path::Path::new(vault), password) {
@@ -7144,7 +7317,12 @@ fn sign_plain_package(unsigned: &str, vault: &str, password: &str, output: &str)
     Ok(format!("signed plain package {output}"))
 }
 
-fn sign_token_package(unsigned: &str, vault: &str, password: &str, output: &str) -> Result<String, String> {
+fn sign_token_package(
+    unsigned: &str,
+    vault: &str,
+    password: &str,
+    output: &str,
+) -> Result<String, String> {
     signing_allowed()?;
     let package: neuron_core::OfflineTokenTransferPackage = read_json(unsigned)?;
     let signed = match unlock(std::path::Path::new(vault), password) {
@@ -7162,7 +7340,12 @@ fn sign_token_package(unsigned: &str, vault: &str, password: &str, output: &str)
     Ok(format!("signed token package {output}"))
 }
 
-fn sign_pq_package(unsigned: &str, vault: &str, password: &str, output: &str) -> Result<String, String> {
+fn sign_pq_package(
+    unsigned: &str,
+    vault: &str,
+    password: &str,
+    output: &str,
+) -> Result<String, String> {
     signing_allowed()?;
     let package: neuron_core::OfflinePostQuantumPackage = read_json(unsigned)?;
     let secret = neuron_vault::unlock_post_quantum_key(std::path::Path::new(vault), password)
@@ -7190,7 +7373,9 @@ fn submit_token_package(path: &str, node_url: &str) -> Result<String, String> {
 fn submit_pq_package(path: &str, node_url: &str) -> Result<String, String> {
     let package: neuron_core::OfflinePostQuantumPackage = read_json(path)?;
     package.review().map_err(|error| error.to_string())?;
-    let transaction = package.signed_transaction().map_err(|error| error.to_string())?;
+    let transaction = package
+        .signed_transaction()
+        .map_err(|error| error.to_string())?;
     submit_signed(transaction, node_url)
 }
 
@@ -7216,11 +7401,9 @@ fn submit_signed(
     node_url: &str,
 ) -> Result<String, String> {
     signing_allowed()?;
-    let node = ckb_sdk::rpc::CkbRpcClient::new_with_timeout(
-        node_url,
-        std::time::Duration::from_secs(30),
-    )
-    .map_err(|error| error.to_string())?;
+    let node =
+        ckb_sdk::rpc::CkbRpcClient::new_with_timeout(node_url, std::time::Duration::from_secs(30))
+            .map_err(|error| error.to_string())?;
     node.estimate_cycles(transaction.inner.clone())
         .map_err(|error| format!("Transaction failed script validation: {error}"))?;
     let expected_hash = transaction.hash.clone();
