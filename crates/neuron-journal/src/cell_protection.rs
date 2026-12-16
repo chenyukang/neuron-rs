@@ -186,6 +186,8 @@ fn valid_network(network: &str) -> Result<(), String> {
 }
 
 fn sync_dir(path: &Path) -> Result<(), String> {
+    #[cfg(not(unix))]
+    let _ = path;
     #[cfg(unix)]
     fs::File::open(path)
         .and_then(|directory| directory.sync_all())
