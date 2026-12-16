@@ -111,10 +111,12 @@ established as product regressions. No physical Ledger device was available.
   clears every pending plan slot plus plan/hash text and is wired into send/token
   field edits, account switching, descriptor loading, and network switching). A
   fresh token review now clears the previous plan before planning, so a failed
-  review cannot leave the old plan signable. Remaining: persist the reviewed
-  context (account, network, node, recipient, amount, fee, selected inputs, hash)
-  with each plan and reject signing when the current context differs; show exact
-  outputs, change, and fee in the reviewed text.
+  review cannot leave the old plan signable. Plain and token reviews now record
+  `review_context(address, network, node)|tx hash` and both signing closures refuse
+  to sign when the current account, network, node, or plan hash differs from the
+  recorded review. Remaining: bind the same context for DAO/ACP/Cheque/PQ plans,
+  record recipient/amount/fee/selected inputs in the reviewed context, and show
+  exact outputs, change, and fee in the reviewed text.
 - **R04 (in progress):** root `README.md` now states that the creation wizard shows
   the 24 words once on its backup step (it does not claim the desktop never shows
   the phrase), and the app README matches the actual wizard. Remaining: clean-profile

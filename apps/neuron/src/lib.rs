@@ -662,6 +662,21 @@ struct TokenMeta {
 }
 
 /// `amount` units with `decimals`, plus the token's symbol when known.
+/// Binds a reviewed plan to the account, network, node, and exact transaction
+/// hash shown at review; signing requires the same key.
+fn review_context(address: &str, net_kind: usize, node: &str) -> String {
+    format!(
+        "{}|{}|{}",
+        address,
+        if net_kind == 1 { "mainnet" } else { "testnet" },
+        node
+    )
+}
+
+fn review_key(address: &str, net_kind: usize, node: &str, hash: ckb_types::H256) -> String {
+    format!("{}|{hash:#x}", review_context(address, net_kind, node))
+}
+
 fn format_token_amount(amount: &str, type_args: &str, metas: &[TokenMeta]) -> String {
     let Ok(units) = amount.parse::<u128>() else {
         return amount.to_owned();
@@ -892,6 +907,8 @@ pub fn Shell() -> impl IntoElement {
     let token_plan = signal(String::new());
     let token_hash = signal(String::new());
     let pending_token = stored(Option::<PreparedTransfer>::None);
+    let reviewed_send = signal(String::new());
+    let reviewed_token = signal(String::new());
     let import_mode = signal(0usize);
     let import_phrase = signal(String::new());
     let import_keystore = signal(String::new());
@@ -1049,6 +1066,7 @@ pub fn Shell() -> impl IntoElement {
         };
         let selected = selected_cells.get();
         busy.set(true);
+        let review_prefix = review_context(&watch, net_kind.get(), &url);
         plan.set("Building the unsigned transfer…".to_owned());
         spawn(async move {
             let joined = blocking(move || {
@@ -1077,6 +1095,7 @@ pub fn Shell() -> impl IntoElement {
                 Ok(prepared) => {
                     let transaction = prepared.transaction();
                     let fee = prepared.fee_shannons;
+                    reviewed_send.set(format!("{review_prefix}|{:#x}", transaction.hash));
                     pending_plan.replace(Some(prepared));
                     plan.set(format!(
                         "amount {} CKB · fee {} shannons · {} inputs · {} outputs\nhash {:#x}",
@@ -1103,6 +1122,7 @@ pub fn Shell() -> impl IntoElement {
         }
         let selected = selected_cells.get();
         busy.set(true);
+        let review_prefix = review_context(&watch, net_kind.get(), &url);
         plan.set("Building the send-all transfer…".to_owned());
         spawn(async move {
             let joined = blocking(move || {
@@ -1140,6 +1160,7 @@ pub fn Shell() -> impl IntoElement {
                         .first()
                         .map(|output| output.capacity.value())
                         .unwrap_or(0);
+                    reviewed_send.set(format!("{review_prefix}|{:#x}", transaction.hash));
                     pending_plan.replace(Some(prepared));
                     plan.set(format!(
                         "send all · amount {} CKB · fee {} shannons · {} inputs · {:#x}",
@@ -1168,6 +1189,14 @@ pub fn Shell() -> impl IntoElement {
             status.set("Review a transfer before signing it.".to_owned());
             return;
         };
+        if reviewed_send.get() != review_key(&watch, net_kind.get(), &url, plan.transaction().hash)
+        {
+            status.set(
+                "The reviewed transfer no longer matches this account, network, or node; review it again."
+                    .to_owned(),
+            );
+            return;
+        }
         busy.set(true);
         status.set("Unlocking the vault, signing, and submitting…".to_owned());
         spawn(async move {
@@ -1442,6 +1471,8 @@ pub fn Shell() -> impl IntoElement {
         pending_acp.with(|slot| slot.take());
         pending_cheque.with(|slot| slot.take());
         pending_pq.with(|slot| slot.take());
+        reviewed_send.set(String::new());
+        reviewed_token.set(String::new());
     };
     let invalidate_send = invalidate_plans;
     let invalidate_on_network = invalidate_plans;
@@ -1851,6 +1882,7 @@ pub fn Shell() -> impl IntoElement {
             return;
         }
         busy.set(true);
+        let review_prefix = review_context(&watch, net_kind.get(), &url);
         token_plan.set("Building the unsigned token transfer…".to_owned());
         spawn(async move {
             let joined = blocking(move || {
@@ -1888,6 +1920,7 @@ pub fn Shell() -> impl IntoElement {
                 Ok(prepared) => {
                     let transaction = prepared.transaction();
                     let fee = prepared.fee_shannons;
+                    reviewed_token.set(format!("{review_prefix}|{:#x}", transaction.hash));
                     pending_token.replace(Some(prepared));
                     token_plan.set(format!(
                         "{} units · fee {} shannons · {} inputs · {} outputs\nhash {:#x}",
@@ -1916,6 +1949,14 @@ pub fn Shell() -> impl IntoElement {
             status.set("Review the token transfer before signing it.".to_owned());
             return;
         };
+        if reviewed_token.get() != review_key(&watch, net_kind.get(), &url, plan.transaction().hash)
+        {
+            status.set(
+                "The reviewed token transfer no longer matches this account, network, or node; review it again."
+                    .to_owned(),
+            );
+            return;
+        }
         busy.set(true);
         status.set("Signing and submitting the token transfer…".to_owned());
         spawn(async move {
@@ -2364,6 +2405,7 @@ pub fn Shell() -> impl IntoElement {
             return;
         }
         busy.set(true);
+        let review_prefix = review_context(&watch, net_kind.get(), &url);
         token_plan.set("Building the unsigned token transfer…".to_owned());
         spawn(async move {
             let joined = blocking(move || {
@@ -2401,6 +2443,7 @@ pub fn Shell() -> impl IntoElement {
                 Ok(prepared) => {
                     let transaction = prepared.transaction();
                     let fee = prepared.fee_shannons;
+                    reviewed_token.set(format!("{review_prefix}|{:#x}", transaction.hash));
                     pending_token.replace(Some(prepared));
                     token_plan.set(format!(
                         "{} units · fee {} shannons · {} inputs · {} outputs\nhash {:#x}",
@@ -2429,6 +2472,14 @@ pub fn Shell() -> impl IntoElement {
             status.set("Review the token transfer before signing it.".to_owned());
             return;
         };
+        if reviewed_token.get() != review_key(&watch, net_kind.get(), &url, plan.transaction().hash)
+        {
+            status.set(
+                "The reviewed token transfer no longer matches this account, network, or node; review it again."
+                    .to_owned(),
+            );
+            return;
+        }
         busy.set(true);
         status.set("Signing and submitting the token transfer…".to_owned());
         spawn(async move {
