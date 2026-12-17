@@ -1150,16 +1150,13 @@ pub fn Shell() -> impl IntoElement {
                     let fee = prepared.fee_shannons;
                     reviewed_send.set(format!(
                         "{review_prefix}|{}",
-                        review_details(&transaction, fee, &[])
+                        review_details(&transaction, fee, &selected_cells.get())
                     ));
                     pending_plan.replace(Some(prepared));
                     plan.set(format!(
-                        "amount {} CKB · fee {} shannons · {} inputs · {} outputs\nhash {:#x}",
+                        "amount {} CKB\n{}",
                         dump_ckb(amount_shannons),
-                        fee,
-                        transaction.inner.inputs.len(),
-                        transaction.inner.outputs.len(),
-                        transaction.hash
+                        review_details(&transaction, fee, &selected_cells.get())
                     ));
                 }
                 Err(error) => plan.set(format!("Could not plan the transfer: {error}")),
@@ -1218,15 +1215,13 @@ pub fn Shell() -> impl IntoElement {
                         .unwrap_or(0);
                     reviewed_send.set(format!(
                         "{review_prefix}|{}",
-                        review_details(&transaction, fee, &[])
+                        review_details(&transaction, fee, &selected_cells.get())
                     ));
                     pending_plan.replace(Some(prepared));
                     plan.set(format!(
-                        "send all · amount {} CKB · fee {} shannons · {} inputs · {:#x}",
+                        "send all · amount {} CKB\n{}",
                         dump_ckb(amount),
-                        fee,
-                        transaction.inner.inputs.len(),
-                        transaction.hash
+                        review_details(&transaction, fee, &selected_cells.get())
                     ));
                 }
                 Err(error) => plan.set(format!("Could not plan the sweep: {error}")),
@@ -1993,16 +1988,13 @@ pub fn Shell() -> impl IntoElement {
                     let fee = prepared.fee_shannons;
                     reviewed_token.set(format!(
                         "{review_prefix}|{}",
-                        review_details(&transaction, fee, &[])
+                        review_details(&transaction, fee, &selected_cells.get())
                     ));
                     pending_token.replace(Some(prepared));
                     token_plan.set(format!(
-                        "{} units · fee {} shannons · {} inputs · {} outputs\nhash {:#x}",
+                        "{} units\n{}",
                         amount,
-                        fee,
-                        transaction.inner.inputs.len(),
-                        transaction.inner.outputs.len(),
-                        transaction.hash
+                        review_details(&transaction, fee, &selected_cells.get())
                     ));
                 }
                 Err(error) => token_plan.set(format!("Could not plan the token transfer: {error}")),
@@ -2527,16 +2519,13 @@ pub fn Shell() -> impl IntoElement {
                     let fee = prepared.fee_shannons;
                     reviewed_token.set(format!(
                         "{review_prefix}|{}",
-                        review_details(&transaction, fee, &[])
+                        review_details(&transaction, fee, &selected_cells.get())
                     ));
                     pending_token.replace(Some(prepared));
                     token_plan.set(format!(
-                        "{} units · fee {} shannons · {} inputs · {} outputs\nhash {:#x}",
+                        "{} units\n{}",
                         amount,
-                        fee,
-                        transaction.inner.inputs.len(),
-                        transaction.inner.outputs.len(),
-                        transaction.hash
+                        review_details(&transaction, fee, &selected_cells.get())
                     ));
                 }
                 Err(error) => token_plan.set(format!("Could not plan the token transfer: {error}")),
@@ -2752,19 +2741,17 @@ pub fn Shell() -> impl IntoElement {
                 Ok((plan, mode)) => {
                     let transaction = plan.transaction();
                     acp_plan.set(format!(
-                        "{} · fee {} shannons · {} inputs · {:#x}",
+                        "{}\n{}",
                         match kind {
                             0 => "create ACP cell",
                             1 => "deposit into ACP",
                             _ => "withdraw ACP cell",
                         },
-                        plan.fee_shannons,
-                        transaction.inner.inputs.len(),
-                        transaction.hash
+                        review_details(&transaction, plan.fee_shannons, &selected_cells.get())
                     ));
                     reviewed_acp.set(format!(
                         "{review_prefix}|{}",
-                        review_details(&transaction, plan.fee_shannons, &[])
+                        review_details(&transaction, plan.fee_shannons, &selected_cells.get())
                     ));
                     pending_acp.replace(Some((plan, mode)));
                 }
@@ -2908,19 +2895,17 @@ pub fn Shell() -> impl IntoElement {
                 Ok((plan, mode)) => {
                     let transaction = plan.transaction();
                     cheque_plan.set(format!(
-                        "{} · fee {} shannons · {} inputs · {:#x}",
+                        "{}\n{}",
                         match kind {
                             0 => "issue cheque",
                             1 => "claim cheque",
                             _ => "withdraw cheque",
                         },
-                        plan.fee_shannons,
-                        transaction.inner.inputs.len(),
-                        transaction.hash
+                        review_details(&transaction, plan.fee_shannons, &selected_cells.get())
                     ));
                     reviewed_cheque.set(format!(
                         "{review_prefix}|{}",
-                        review_details(&transaction, plan.fee_shannons, &[])
+                        review_details(&transaction, plan.fee_shannons, &selected_cells.get())
                     ));
                     pending_cheque.replace(Some((plan, mode)));
                 }
@@ -3385,15 +3370,13 @@ pub fn Shell() -> impl IntoElement {
                     let fee = prepared.fee_shannons;
                     reviewed_pq.set(format!(
                         "{review_prefix}|{}",
-                        review_details(&transaction, fee, &[])
+                        review_details(&transaction, fee, &selected_cells.get())
                     ));
                     pending_pq.replace(Some(prepared));
                     pq_plan.set(format!(
-                        "amount {} CKB · fee {} shannons · {} inputs · {:#x}",
+                        "amount {} CKB\n{}",
                         dump_ckb(amount_shannons),
-                        fee,
-                        transaction.inner.inputs.len(),
-                        transaction.hash
+                        review_details(&transaction, fee, &selected_cells.get())
                     ));
                 }
                 Err(error) => pq_plan.set(format!("Could not plan the PQ transfer: {error}")),
@@ -3867,13 +3850,21 @@ pub fn Shell() -> impl IntoElement {
             match result {
                 Ok(prepared) => {
                     dao_plan.set(format!(
-                        "deposit {} CKB · fee {} shannons",
+                        "deposit {} CKB\n{}",
                         dump_ckb(amount_shannons),
-                        prepared.fee_shannons
+                        review_details(
+                            &prepared.transaction(),
+                            prepared.fee_shannons,
+                            &selected_cells.get()
+                        )
                     ));
                     reviewed_dao.set(format!(
                         "{review_prefix}|{}",
-                        review_details(&prepared.transaction(), prepared.fee_shannons, &[])
+                        review_details(
+                            &prepared.transaction(),
+                            prepared.fee_shannons,
+                            &selected_cells.get()
+                        )
                     ));
                     pending_dao.replace(Some(prepared));
                 }
@@ -4446,6 +4437,7 @@ pub fn Shell() -> impl IntoElement {
                                         token_decimals_input,
                                         add_token_meta,
                                         status,
+                                        invalidate_send,
                                     )
                                 },
                             ))
@@ -6246,6 +6238,7 @@ fn settings_page(
     token_decimals_input: Signal<String>,
     add_token_meta: impl Fn() + 'static,
     status: Signal<String>,
+    invalidate: impl Fn() + Clone + 'static,
 ) -> View {
     let menu = add_menu_open;
     let create = create_wallet.clone();
@@ -6514,9 +6507,11 @@ fn settings_page(
         .child(when(
             move || add_network_open.get(),
             move || {
-                card()
-                    .gap(px(8.0))
-                    .child(field(node, "Custom full-node RPC URL"))
+                card().gap(px(8.0)).child(field_changed(
+                    node,
+                    "Custom full-node RPC URL",
+                    invalidate.clone(),
+                ))
             },
         ))
         .child(
